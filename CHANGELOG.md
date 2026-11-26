@@ -5,9 +5,13 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+### Fixed
+
+- Numbers in tool-call arguments of earlier turns are written into the prompt the way the chat template writes them (`1e3` as `1000.0`, as a server that parses the arguments does), not as the client spelled them.
+
 ### Added
 
-- Ornith-1.5-35B-A3B (ornith-ai, MIT; a 35B mixture of experts on Qwen3.5, about 3B active), first version: `saetta download ornith-35b` (20 GB, from 32 GB of memory), served with its chat template (the Qwen3.5 one) and Qwen's XML tool calls. Checked layer by layer against a numpy reference built from the same weights, on a 24-token and a 5,214-token prompt. Not yet: its MTP head, prompt attention on the M5's neural accelerators. `ornith-122b` is listed for download; its engine is built but not yet checked.
+- Ornith-1.5-35B-A3B (ornith-ai, MIT; a 35B mixture of experts on Qwen3.5, about 3B active), first version: `saetta download ornith-35b` (20 GB, from 32 GB of memory), served with its chat template (the Qwen3.5 one) and Qwen's XML tool calls. Ornith-1.5-122B: `saetta download ornith-122b` (70 GB, from 96 GB of memory), with its own template's spelling of tool arguments. Both checked layer by layer against a numpy reference built from the same weights. Not yet: the MTP head, prompt attention on the M5's neural accelerators, and a 5,214-token check that two layers still miss by a small margin.
 
 ## [0.27.0] - 2026-11-28
 

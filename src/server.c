@@ -2077,7 +2077,7 @@ static Err handle(Engine *e, Arena *a, Conn *c, Req *h, Str body, Fmt fmt, Work 
     TRY(chat_render_as(a, model_info(e->m)->chat, r, &prompt));
     Str forced = S("");
     // a required tool call is forced in Qwen's XML only (Inkling's calls are left to the model)
-    if ((choice == TC_REQUIRED || choice == TC_NAMED) && model_info(e->m)->chat == CHAT_QWEN) {
+    if ((choice == TC_REQUIRED || choice == TC_NAMED) && chat_is_qwen(model_info(e->m)->chat)) {
         if (str_ends(prompt, S("<think>\n"))) prompt = str(arena_printf(a, "%.*s\n</think>\n\n", (int)prompt.len, prompt.ptr));
         // with one declared tool, "required" means that tool
         JValue *tl = field(r, "tools");
@@ -2494,10 +2494,10 @@ static Err engine_open(Arena *arena, const char *dir, const char *const *loras, 
     }
     e->tok = tok;
     qgen_prng_init(&e->rng, (uint64_t)(int64_t)wall_ns());
-    if (model_info(m)->chat == CHAT_QWEN && !tokenizer_token_id(tok, S("</think>"), &e->think_end)) return "BadTokenizer";
+    if (chat_is_qwen(model_info(m)->chat) && !tokenizer_token_id(tok, S("</think>"), &e->think_end)) return "BadTokenizer";
     // message starts (src/chat.c writes "<|im_start|>" before each message): the checkpoints' candidates
     e->im_start = UINT32_MAX;
-    if (model_info(m)->chat == CHAT_QWEN && !tokenizer_token_id(tok, S("<|im_start|>"), &e->im_start)) e->im_start = UINT32_MAX;
+    if (chat_is_qwen(model_info(m)->chat) && !tokenizer_token_id(tok, S("<|im_start|>"), &e->im_start)) e->im_start = UINT32_MAX;
     for (size_t i = 0; i < MAX_CONV; i++) {
         e->gate[i] = GATE_INIT;
         e->depth[i] = DEPTH_INIT;

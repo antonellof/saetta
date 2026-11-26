@@ -805,8 +805,7 @@ Err verify_run(Arena *a, FILE *out, const char *pack_dir, const char *golden, bo
     // prefill path: the whole prompt as one chunk (a golden longer than a chunk: in pieces of one
     // chunk each, the trace of each piece read after it), exact f32 first, then the accelerator path
     bool fast_available = model_fast_prefill(m);
-    // per-layer bound: TOL_LAYER_REL, or TOL_LAYER_REL_LONG for a golden longer than a chunk
-    const float layer_tol = ntok > CH ? TOL_LAYER_REL_LONG : TOL_LAYER_REL;
+    const float layer_tol = TOL_LAYER_REL; // the same bound on every golden, whatever its length
     model_set_fast_prefill(m, false);
     session_reset(s);
     uint32_t *tokens = ARENA_ARRAY(a, uint32_t, ntok);
@@ -922,7 +921,7 @@ Err verify_run(Arena *a, FILE *out, const char *pack_dir, const char *golden, bo
         ornith_set_routes(m, false);
         Session *so;
         FAIL_CLOSE(session_create_kv(m, &g, false, &so));
-        size_t aok = 0, askip = 0, abad = 0;
+        size_t aok = 0, askip = 0, abad = 0, aok2 = 0, abad2 = 0; // 2: positions from CH on
         double okl = 0;
         float olayer = 0;
         for (size_t t = 0; t < ntok; t++) {
@@ -945,10 +944,13 @@ Err verify_run(Arena *a, FILE *out, const char *pack_dir, const char *golden, bo
             const size_t bi = argmax_scan(lg, vocab), want = (size_t)top2_argmax(top2, t);
             const JValue *ref = top2->arr.items[t];
             const double margin = jf(json_get(ref, "top1")) - jf(json_get(ref, "top2"));
-            if (bi == want) aok++;
-            else if (margin < TOL_ARGMAX_MARGIN) askip++;
+            if (bi == want) {
+                aok++;
+                aok2 += t >= CH;
+            } else if (margin < TOL_ARGMAX_MARGIN) askip++;
             else {
                 abad++;
+                abad2 += t >= CH;
                 fmt_fixed(b1, sizeof b1, margin, 4);
                 fprintf(out, "own routing: argmax differs at position %zu: engine %zu, reference %zu (margin %s)\n", t, bi, want, b1);
             }
@@ -957,14 +959,19 @@ Err verify_run(Arena *a, FILE *out, const char *pack_dir, const char *golden, bo
         so->trace_len = 0;
         // a near-tie expert flip moves every later token (an f32 forward of the oracle on its own
         // routes measured below the engine), so: agreement outside near ties, KL printed only
-        const double agree = aok + abad ? (double)aok / (double)(aok + abad) : 1.0;
-        const bool dok = agree >= TOL_MOE_OWN_AGREE;
+        // per region: the first chunk's positions, then the rest (where an early flip has had
+        // longest to spread)
+        const size_t a1 = aok - aok2, d1 = abad - abad2;
+        const double ag1 = a1 + d1 ? (double)a1 / (double)(a1 + d1) : 1.0, ag2 = aok2 + abad2 ? (double)aok2 / (double)(aok2 + abad2) : 1.0;
+        const bool dok = ag1 >= TOL_MOE_OWN_AGREE_FIRST && ag2 >= TOL_MOE_OWN_AGREE;
         ok = ok && dok;
-        fmt_fixed(b3, sizeof b3, agree * 100, 2);
+        char b4[64];
+        fmt_fixed(b3, sizeof b3, ag1 * 100, 2);
+        fmt_fixed(b4, sizeof b4, ag2 * 100, 2);
         fprintf(out,
-                "decode, its own experts: worst layer rel err %s, max KL(ref||engine) %s (neither gated); greedy argmax %zu equal "
-                "(%s%% outside near ties), %zu near ties skipped, %zu different%s\n",
-                e3(b1, olayer), e3d(b2, okl), aok, b3, askip, abad, dok ? "" : "  FAIL");
+                "decode, its own experts: worst layer rel err %s, max KL(ref||engine) %s (neither gated); greedy argmax outside near "
+                "ties equal at %s%% of positions below %d, %s%% from %d on (%zu equal, %zu near ties skipped, %zu different)%s\n",
+                e3(b1, olayer), e3d(b2, okl), b3, CH, b4, CH, aok, askip, abad, dok ? "" : "  FAIL");
         model_set_fast_prefill(m, fast_available);
         Session *sp;
         FAIL_CLOSE(session_create_kv(m, &g, true, &sp));
@@ -972,9 +979,10 @@ Err verify_run(Arena *a, FILE *out, const char *pack_dir, const char *golden, bo
         for (size_t li = 0; li < layers; li++) junk[li] = 0;
         FAIL_CLOSE(prefill_pieces(m, sp, tb, tokens, ntok, piece, poss, xs, layers, width, junk, &olog));
         const double pk = kl(ls + (npos - 1) * vocab, olog, vocab);
-        const bool peq = argmax_scan(olog, vocab) == plast;
-        fprintf(out, "prefill, default, its own experts: last-token KL(ref||engine) %s, argmax %s (not gated)\n", e3d(b1, pk),
-                peq ? "equal" : "different");
+        const bool peq = argmax_scan(olog, vocab) == plast, pok = pk <= TOL_MOE_OWN_LAST_KL;
+        ok = ok && pok;
+        fprintf(out, "prefill, default (serving path, its own experts): last-token KL(ref||engine) %s, argmax %s%s\n", e3d(b1, pk),
+                peq ? "equal" : "different", pok ? "" : "  FAIL");
         ornith_set_routes(m, true);
     }
     verify_fmt_e(b1, sizeof b1, layer_tol, true, -1);

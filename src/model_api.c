@@ -42,18 +42,21 @@ static const char *pack_model_type(Arena *a, const Pack *pack, size_t *hidden) {
 }
 
 // The arch of the pack's model_type; where several share it (the Ornith sizes), the one of its
-// hidden_size.
+// hidden_size, and none when no size matches (the pack is refused as an unknown model).
 static const ModelArch *arch_for(Arena *a, const Pack *pack) {
     size_t hidden;
     const char *mt = pack_model_type(a, pack, &hidden);
     if (!mt) return NULL;
-    const ModelArch *first = NULL;
+    const ModelArch *only = NULL;
+    size_t n = 0;
     for (size_t i = 0; i < COUNT(archs); i++)
         if (!strcmp(mt, archs[i]->info.model_type)) {
             if (archs[i]->info.hidden == hidden) return archs[i];
-            if (!first) first = archs[i];
+            only = archs[i];
+            n++;
         }
-    return first;
+    // a model_type shared by several sizes needs its hidden_size to match one of them
+    return n == 1 ? only : NULL;
 }
 
 Err model_load(Arena *a, const Pack *pack, Gpu *g, Model **out) {

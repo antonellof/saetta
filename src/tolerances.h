@@ -11,11 +11,6 @@
 // relative to the largest |value| of that vector. Measured 1.1e-6 to 5.9e-6 over the 48
 // layers on the golden prompt, 2026-11-14 (CPU small ops, GPU f32 matvecs); about 8x headroom.
 #define TOL_LAYER_REL 5e-5f // f32
-// The same on goldens longer than one prompt chunk (CH tokens; the Ornith 5214-token golden on the
-// oracle's routes): measured 1.6e-4 (layer 39, position 4095; decode, and 1.5e-4 prefill, other
-// positions and layers up to 4.9e-5), with SAETTA_METAL_MATH=safe the same; an f32 run of the
-// oracle there gives 2.0e-5 (numpy's pairwise sums against the GPU's per-lane ones), 2026-11-26.
-#define TOL_LAYER_REL_LONG 5e-4f // f32
 // Logits at the dumped positions, same measure. Measured 1.2e-6.
 #define TOL_LOGITS_REL 5e-5f // f32
 // Greedy argmax may differ only where the reference's top-1 minus top-2 logit is below this.
@@ -203,10 +198,18 @@
 // of order 1e-2, f32 against f64 logits about 1e-6 apart; the 5214-token golden has 3.3% of its
 // (layer, token) margins below 1e-5, down to 2e-10).
 #define TOL_MOE_ROUTE_MARGIN 1e-4f // f32
-// On its own routing: the share of greedy argmax equal to the oracle's outside near ties. A router
+// On its own routing, from position CH on: the share of greedy argmax equal to the oracle's outside
+// near ties. A router
 // near tie that f32 rounding flips changes every later token: on the 5214-token golden an f32 run
-// of the oracle (tools/ref_ornith.py --f32) agrees with the f64 one at 95.8% (4929 of 5145), max
+// of the oracle (its f32 mode) agrees with the f64 one at 95.8% (4929 of 5145), max
 // KL 0.54; the engine at 99.2% (5162 of 5203), max KL 3.2e-3 (2026-11-26).
 #define TOL_MOE_OWN_AGREE 0.95 // f64
+// The same over the first prompt chunk's positions (below CH): the engine 99.58% on
+// the long golden (97.85% from CH on), 100% on the 24-token goldens.
+#define TOL_MOE_OWN_AGREE_FIRST 0.99 // f64
+// The serving path (accelerator or half-tile prefill, f16 KV, its own experts): KL(ref || engine)
+// of the last token. Measured 1.3e-2 on the long golden (a near-tie flip has moved the whole
+// trajectory; the f32 oracle on its own routes 3.5e-4), 2e-8 to 1e-5 on the 24-token goldens.
+#define TOL_MOE_OWN_LAST_KL 5e-2 // f64
 
 #endif

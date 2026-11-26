@@ -2,6 +2,7 @@
 #include "chat.h"
 
 #include <inttypes.h>
+#include <math.h>
 #include <stdlib.h>
 
 #include "unicode.h"
@@ -130,9 +131,13 @@ static Err trimmed_content(Arena *a, const JValue *m, Str *out) {
 // chat_template.jinja, also its MLX conversion's): no reasoning-effort instructions, the system
 // turn written even when empty, every assistant turn with its <think> block (reasoning_content,
 // else what precedes </think> in the content), preserve_thinking not read.
+// Python's repr of a float and of a JSON number after json.loads (the Inkling helpers below;
+// json.dumps spelling: Infinity, NaN).
+static void py_float(Buf *o, double x);
+static void py_number(Buf *o, const JValue *v);
+
 // Python str() of a JSON scalar (the 122B template's `args_value | string`): True, False, None,
-// an integer literal as written (-0 as 0), a float as repr() (shortest digits; exponent form when
-// the decimal point falls before the 4th zero or past 16 digits).
+// numbers as py_number but inf, -inf and nan as str() spells them.
 static void py_str(Buf *o, const JValue *v) {
     if (v->kind == J_BOOL) {
         buf_adds(o, v->b ? "True" : "False");
@@ -142,63 +147,18 @@ static void py_str(Buf *o, const JValue *v) {
         buf_adds(o, "None");
         return;
     }
-    Str t = v->s;
-    bool isint = v->kind == J_INTEGER;
-    if (v->kind == J_NUMBER_STRING) {
-        isint = true;
-        for (size_t i = 0; i < t.len; i++)
-            if (t.ptr[i] == '.' || t.ptr[i] == 'e' || t.ptr[i] == 'E') isint = false;
+    double x = 0;
+    if (v->kind == J_FLOAT) x = v->f;
+    else if (v->kind == J_NUMBER_STRING) {
+        char nb[400];
+        const size_t nl = MIN(v->s.len, sizeof nb - 1);
+        memcpy(nb, v->s.ptr, nl);
+        nb[nl] = 0;
+        x = strtod(nb, NULL);
     }
-    if (isint) {
-        if (v->kind == J_INTEGER) buf_printf(o, "%" PRId64, v->i);
-        else if (str_eqz(t, "-0")) buf_adds(o, "0");
-        else buf_addstr(o, t);
-        return;
-    }
-    char nb[400];
-    size_t nl = MIN(t.len, sizeof nb - 1);
-    memcpy(nb, t.ptr, nl);
-    nb[nl] = 0;
-    double x = v->kind == J_FLOAT ? v->f : strtod(nb, NULL);
-    char d[40];
-    int p = 0;
-    for (; p < 17; p++) {
-        snprintf(d, sizeof d, "%.*e", p, x);
-        if (strtod(d, NULL) == x) break;
-    }
-    // d = [-]D[.DDD]e[+-]XX: digits and the decimal exponent
-    char dig[24];
-    size_t nd = 0;
-    const char *q = d;
-    bool neg = *q == '-';
-    if (neg) q++;
-    for (; *q && *q != 'e'; q++)
-        if (*q != '.') dig[nd++] = *q;
-    while (nd > 1 && dig[nd - 1] == '0') nd--;
-    int e10 = atoi(q + 1), decpt = e10 + 1;
-    if (neg) buf_addc(o, '-');
-    if (decpt > -4 && decpt <= 16) {
-        if (decpt <= 0) {
-            buf_adds(o, "0.");
-            for (int k = 0; k < -decpt; k++) buf_addc(o, '0');
-            buf_add(o, dig, nd);
-        } else if ((size_t)decpt >= nd) {
-            buf_add(o, dig, nd);
-            for (size_t k = nd; k < (size_t)decpt; k++) buf_addc(o, '0');
-            buf_adds(o, ".0");
-        } else {
-            buf_add(o, dig, (size_t)decpt);
-            buf_addc(o, '.');
-            buf_add(o, dig + decpt, nd - (size_t)decpt);
-        }
-    } else {
-        buf_addc(o, dig[0]);
-        if (nd > 1) {
-            buf_addc(o, '.');
-            buf_add(o, dig + 1, nd - 1);
-        }
-        buf_printf(o, "e%c%02d", e10 < 0 ? '-' : '+', e10 < 0 ? -e10 : e10);
-    }
+    if (isnan(x)) buf_adds(o, "nan");
+    else if (isinf(x)) buf_adds(o, x < 0 ? "-inf" : "inf");
+    else py_number(o, v);
 }
 
 static Err render_q(Arena *a, const JValue *req, Buf *o, bool q35, bool pystr) {
@@ -786,7 +746,7 @@ void chat_to_json(Buf *o, const JValue *v) {
         buf_add(o, tmp, MIN((size_t)n, sizeof tmp - 1));
         break;
     }
-    case J_NUMBER_STRING: buf_addstr(o, v->s); break;
+    case J_NUMBER_STRING: py_number(o, v); break; // as the template's tojson writes it after json.loads
     case J_STRING: chat_json_string(o, v->s); break;
     case J_ARRAY:
         buf_addc(o, '[');

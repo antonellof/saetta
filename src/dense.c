@@ -407,7 +407,11 @@ Err model_load(Arena *arena, const Pack *pack, Gpu *g, Model **out) {
         TRY(lin(arena, pack, p, "mlp.switch_mlp.up_proj", &E->eu));
         TRY(lin(arena, pack, p, "mlp.switch_mlp.down_proj", &E->ed));
         E->ne = (uint32_t)E->router.out_features;
-        if (E->ne != NE || E->eg.weight.rank != 3 || E->eg.weight.shape[0] != NE) return "PackShapeMismatch";
+        // hidden and expert widths are compile-time constants: a pack of another size is refused here
+        if (E->ne != NE || E->eg.weight.rank != 3 || E->eg.weight.shape[0] != NE || E->router.in_features != H ||
+            E->eg.out_features != FF || E->eg.in_features != H || E->eu.out_features != FF || E->ed.out_features != H ||
+            E->ed.in_features != FF || E->sg.out_features != SFF || E->sd.in_features != SFF)
+            return "PackShapeMismatch";
 #else
         TRY(lin(arena, pack, p, "mlp.gate_proj", &L->mlp.gate));
         TRY(lin(arena, pack, p, "mlp.up_proj", &L->mlp.up));

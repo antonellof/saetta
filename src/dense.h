@@ -2,10 +2,34 @@
 // includes this; the public API is model.h's. Pre-norm decoder with plain residuals: 64 layers,
 // three Gated DeltaNet blocks then one gated attention block, each followed by a dense SwiGLU
 // MLP.
+// The same decoder with a MoE FFN (Ornith-1.5, model_type qwen3_5_moe: softmax top-k router,
+// SwiGLU experts, a sigmoid-gated shared expert) is dense.c compiled again by a wrapper per size
+// (src/ornith35b.c, src/ornith122b.c), which defines before including dense.c:
+//   DENSE_CONFIG  its generated header (CONFIG_MOE 1)
+//   ARCH_PFX, DENSE_ARCH  the API prefix and the exported ModelArch
+//   DENSE_ID, DENSE_NAME  ModelInfo id and name
+//   DENSE_QH, DENSE_ATTN_FULL, DENSE_ATTN_FULL_H  query heads per kv head and the attn_full
+//     kernels of that width (src/kernels/dense.metal)
+//   DENSE_ATTN_FAST 0  the 27B's 24-over-4-head prompt attention kernels (accelerator and
+//     simdgroup) do not apply
 #ifndef SAETTA_DENSE_H
 #define SAETTA_DENSE_H
 
-#include "config_27b.h"
+#ifndef DENSE_CONFIG
+#define DENSE_CONFIG "config_27b.h"
+#endif
+#include DENSE_CONFIG
+#ifndef CONFIG_MOE
+#define CONFIG_MOE 0
+#endif
+#ifndef DENSE_QH
+#define DENSE_QH 6
+#define DENSE_ATTN_FULL "attn_full_6"
+#define DENSE_ATTN_FULL_H "attn_full_6h"
+#endif
+#ifndef DENSE_ATTN_FAST
+#define DENSE_ATTN_FAST 1
+#endif
 #include "model.h"
 #include "model_arch.h"
 
@@ -44,11 +68,22 @@ typedef struct {
     Linear gate, up, down;
 } Mlp;
 
+// The MoE FFN (CONFIG_MOE): router (num_experts rows) and shared-expert gate, shared expert
+// sg / su / sd, routed experts eg / eu / ed stacked [experts][out][in]; ne: the router's rows.
+typedef struct {
+    uint32_t ne;
+    Linear router, shared_gate, sg, su, sd, eg, eu, ed;
+} Moe;
+
 typedef struct {
     Vec in_norm, post_norm; // plain RMSNorm weights (the pack stores 1 + w)
     Gdn *gdn;               // NULL unless a GDN layer
     Attn *attn;             // NULL unless an attention layer
+#if CONFIG_MOE
+    Moe moe;
+#else
     Mlp mlp;
+#endif
 } Layer;
 
 // The MTP draft head (V27:67-190): x = fc([rms_e(embed(t)) | rms_h(h)]), one gated-attention
@@ -66,8 +101,19 @@ typedef struct {
     X(mv_bf16, "mv_bf16") X(rmsnorm, "rmsnorm") X(add_rmsnorm, "add_rmsnorm") X(gdn_conv, "gdn_conv")               \
     X(gdn_conv_norm, "gdn_conv_norm") X(gdn_qknorm, "gdn_qknorm") X(gdn_step, "gdn_step")                          \
     X(gdn_gnorm, "gdn_gnorm_silu") X(rope, "rope") X(copy_f32, "copy_f32") X(copy_rows, "copy_rows")               \
-    X(copy_rows_h, "copy_rows_h") X(swiglu, "swiglu") X(swiglu_h, "swiglu_h") X(attn_full, "attn_full_6") X(attn_full_h, "attn_full_6h")   \
-    X(attn_merge, "attn_merge") X(mm4, "qmm_4_32") X(mm8, "qmm_8_64")
+    X(copy_rows_h, "copy_rows_h") X(swiglu, "swiglu") X(swiglu_h, "swiglu_h") X(attn_full, DENSE_ATTN_FULL)                \
+    X(attn_full_h, DENSE_ATTN_FULL_H) X(attn_merge, "attn_merge") X(mm4, "qmm_4_32") X(mm8, "qmm_8_64") MOE_PIPES(X)
+
+// The MoE kernels (src/kernels/decode.metal, qmatvec.metal, qmm.metal), as src/model.c uses them.
+#if CONFIG_MOE
+#define MOE_PIPES(X)                                                                                         \
+    X(moe_topk, "moe_topk") X(moe_combine, "moe_combine") X(moe_group, "moe_group") X(gather_rows, "gather_rows") \
+    X(gather_rows_h, "gather_rows_h") X(moe_combine_g, "moe_combine_g") X(qmv8_router_sg, "qmv8_router_sg")        \
+    X(qmv_gate_up, "qmv_gate_up") X(qe4, "qmatvec_expert_4_32") X(mmg4, "qmm_grouped_4_32")                       \
+    X(moe_topk_fixed, "moe_topk_fixed")
+#else
+#define MOE_PIPES(X)
+#endif
 
 typedef struct {
 #define MODEL_PIPE_FIELD(f, k) sx_pipeline *f;
@@ -84,6 +130,7 @@ typedef struct {
     sx_pipeline *dense, *to_half, *dq, *mmh, *dq_bf16;
     sx_pipeline *attn_q6h, *attn_fl;
     uint32_t attn_qb;
+    sx_pipeline *grouped; // MoE: grouped 4-bit group-32 expert matmul (qmmh_g_4_32), else NULL
 } Mpp;
 
 // Run-time (bits, group) kernels (src/qgen.h): the 27B packs are 4-bit group 64 and 8-bit
@@ -95,6 +142,8 @@ typedef struct {
     sx_pipeline *rows[MODEL_SMALL + 1];
     sx_pipeline *qmm;
     sx_pipeline *dq, *qmmh; // NULL when they do not compile
+    // MoE (CONFIG_MOE): routed expert matvec, gate + up + SwiGLU per slot, grouped matmuls
+    sx_pipeline *expert, *gate_up, *qmm_grouped, *qmmh_g; // qmmh_g NULL when it does not compile
 } Gen;
 
 // A LoRA adapter (PEFT format) applied at run time: per target linear y += scale * B (A x).
@@ -149,6 +198,7 @@ struct Model {
     // serve the prompt chunks (off with SAETTA_PREFILL_F32=1; verify turns it off for the exact
     // path, as fast_prefill).
     sx_pipeline *qmmp;
+    sx_pipeline *qmmp_g; // MoE: the grouped expert form of qmmp
     uint32_t qmmp_rows;
     bool plain_half;
     // Prompt-chunk attention without tensor ops (src/attn_sg.h) for the plain path; dir NULL
@@ -171,6 +221,12 @@ struct Model {
     size_t n_lora;
     int lora_on;
     sx_buffer *stage;   // [CH][H] chunk embeddings, written by the host
+    // MoE, verify only (src/ornith.h): the reference's routes [layers][routes_n][8] (u8) and their
+    // margins [layers][routes_n], loaded with SAETTA_DENSE_ROUTES=<golden dir>; routes_on: the
+    // routers take them (moe_topk_fixed); route_cnt: own top-k differences (clear, near ties)
+    sx_buffer *routes, *margins, *route_cnt;
+    size_t routes_n;
+    bool routes_on;
 };
 
 #endif

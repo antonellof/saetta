@@ -3,6 +3,12 @@
 All notable changes to saetta and Saetta Code (`saetta code`), newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions are saetta's.
 
+## [Unreleased]
+
+### Added
+
+- Ornith-1.5-35B-A3B (ornith-ai, MIT; a 35B mixture of experts on Qwen3.5, about 3B active), first version: `saetta download ornith-35b` (20 GB, from 32 GB of memory), served with its chat template (the Qwen3.5 one) and Qwen's XML tool calls. Checked layer by layer against a numpy reference built from the same weights, on a 24-token and a 5,214-token prompt. Not yet: its MTP head, prompt attention on the M5's neural accelerators. `ornith-122b` is listed for download; its engine is built but not yet checked.
+
 ## [0.27.0] - 2026-11-28
 
 ### Added

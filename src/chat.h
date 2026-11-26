@@ -10,10 +10,12 @@
 #include "base.h"
 #include "json.h"
 
-// The chat templates written out here: Qwen3.8's (both Qwen models) and Inkling 2's
+// The chat templates written out here: Qwen3.8's (both Qwen models), Ornith-1.5's (the Qwen3.5
+// template: the same tokens and XML tool calls, see render_q in src/chat.c; _PY the 122B's, with
+// Python str() for scalar tool arguments) and Inkling 2's
 // (HF thinkingmachines/Inkling-2-Mini b85c3cf; role and content special tokens, no
 // generation prompt: the model writes its own <|message_model|>).
-typedef enum { CHAT_QWEN, CHAT_INKLING } ChatFormat;
+typedef enum { CHAT_QWEN, CHAT_INKLING, CHAT_QWEN35, CHAT_QWEN35_PY } ChatFormat;
 
 // Renders the prompt for req (an OpenAI chat completion request, parsed with
 // parse_numbers false so numbers keep their spelling) with the generation prompt.

@@ -9,6 +9,7 @@
 #include "inkling.h"
 #include "json.h"
 #include "model.h"
+#include "ornith.h"
 #include "tolerances.h"
 #include "weights.h"
 
@@ -665,6 +666,24 @@ static Err verify_inkling(Arena *a, FILE *out, const Pack *pack, const char *pac
     return OK;
 }
 
+// The prefill of tokens in pieces of `piece` tokens (one prompt chunk each), the worst per-layer
+// error at the dumped positions into worst[] (max with what it holds); the last logits in *plog.
+static Err prefill_pieces(Model *m, Session *s, sx_buffer *tb, const uint32_t *tokens, size_t ntok, size_t piece,
+                          const JValue *poss, const float *xs, size_t layers, size_t width, float *worst, float **plog) {
+    for (size_t t0 = 0; t0 < ntok; t0 += piece) {
+        const size_t n = MIN(piece, ntok - t0);
+        TRY(model_prefill(m, s, tokens + t0, n, tb, plog));
+        const float *tr = gpu_floats(tb);
+        for (size_t i = 0; i < poss->arr.len; i++) {
+            const size_t t = (size_t)poss->arr.items[i]->i;
+            if (t < t0 || t >= t0 + n) continue;
+            for (size_t li = 0; li < layers; li++)
+                worst[li] = fmaxf(worst[li], rel(tr + (li * n + t - t0) * width, xs + (i * layers + li) * width, width));
+        }
+    }
+    return OK;
+}
+
 Err verify_run(Arena *a, FILE *out, const char *pack_dir, const char *golden, bool *okp) {
     JValue *man;
     TRY(read_json(a, golden, "manifest.json", &man));
@@ -716,7 +735,15 @@ Err verify_run(Arena *a, FILE *out, const char *pack_dir, const char *golden, bo
         }                                \
     } while (0)
     Model *m;
-    FAIL_CLOSE(model_load(a, &pack, &g, &m));
+    // Ornith-1.5 with the oracle's routes in the golden: replay them on the exact checks (src/ornith.h)
+    const bool moe_routes = pre && strcmp(pre->model_type, "qwen3_5_moe_text") == 0 &&
+                            access(path_join(a, golden, "routes.u8"), R_OK) == 0 &&
+                            access(path_join(a, golden, "margins.f32"), R_OK) == 0;
+    if (moe_routes) setenv("SAETTA_DENSE_ROUTES", golden, 1);
+    Err le = model_load(a, &pack, &g, &m);
+    unsetenv("SAETTA_DENSE_ROUTES");
+    FAIL_CLOSE(le);
+    if (moe_routes) fprintf(out, "routes: the oracle's experts on the checks below, then the engine's own\n");
     const ModelInfo *mi = model_info(m);
     if (layers != mi->layers || width != mi->width || vocab != mi->vocab) FAIL_CLOSE("GoldenShapeMismatch");
     fprintf(out, "model: %s, pack %s\n", mi->name, pack_dir);
@@ -737,6 +764,9 @@ Err verify_run(Arena *a, FILE *out, const char *pack_dir, const char *golden, bo
     float *trace = ARENA_ARRAY(a, float, layers * width);
 
     float *worst_layer = ARENA_ARRAY(a, float, layers);
+    // diagnostic: the decode streams at the dumped positions, in x_layers.f32's layout
+    const char *vdump_path = getenv("SAETTA_VERIFY_DUMP");
+    FILE *vdump = vdump_path ? fopen(vdump_path, "wb") : NULL;
     float worst_logits = 0;
     size_t argmax_ok = 0, argmax_skip = 0, argmax_bad = 0;
     for (size_t t = 0; t < ntok; t++) {
@@ -752,6 +782,7 @@ Err verify_run(Arena *a, FILE *out, const char *pack_dir, const char *golden, bo
         float *logits;
         FAIL_CLOSE(model_step(m, s, (uint32_t)toks->arr.items[t]->i, &logits));
         if (has_pi) {
+            if (vdump) fwrite(trace, sizeof(float), layers * width, vdump);
             for (size_t li = 0; li < layers; li++)
                 worst_layer[li] = fmaxf(worst_layer[li], rel(trace + li * width, xs + (pi * layers + li) * width, width));
             worst_logits = fmaxf(worst_logits, rel(logits, ls + pi * vocab, vocab));
@@ -770,24 +801,26 @@ Err verify_run(Arena *a, FILE *out, const char *pack_dir, const char *golden, bo
             fprintf(out, "argmax differs at position %zu: engine %zu, reference %zu (margin %s)\n", t, best, want, b1);
         }
     }
-    // prefill path: the whole prompt as one chunk, exact f32 first, then the accelerator path
-    if (ntok > CH) FAIL_CLOSE("GoldenLongerThanChunk");
+    if (vdump) fclose(vdump);
+    // prefill path: the whole prompt as one chunk (a golden longer than a chunk: in pieces of one
+    // chunk each, the trace of each piece read after it), exact f32 first, then the accelerator path
     bool fast_available = model_fast_prefill(m);
+    // per-layer bound: TOL_LAYER_REL, or TOL_LAYER_REL_LONG for a golden longer than a chunk
+    const float layer_tol = ntok > CH ? TOL_LAYER_REL_LONG : TOL_LAYER_REL;
     model_set_fast_prefill(m, false);
     session_reset(s);
     uint32_t *tokens = ARENA_ARRAY(a, uint32_t, ntok);
     for (size_t t = 0; t < ntok; t++) tokens[t] = (uint32_t)toks->arr.items[t]->i;
+    const size_t piece = MIN(ntok, (size_t)CH);
     sx_buffer *tb;
-    FAIL_CLOSE(gpu_new_buffer(&g, layers * ntok * width * 4, &tb));
+    FAIL_CLOSE(gpu_new_buffer(&g, layers * piece * width * 4, &tb));
     float *plog;
-    FAIL_CLOSE(model_prefill(m, s, tokens, ntok, tb, &plog));
-    const float *tr = gpu_floats(tb);
     float *pworst = ARENA_ARRAY(a, float, layers);
-    for (size_t i = 0; i < npos; i++) {
-        size_t t = (size_t)poss->arr.items[i]->i;
-        for (size_t li = 0; li < layers; li++)
-            pworst[li] = fmaxf(pworst[li], rel(tr + (li * ntok + t) * width, xs + (i * layers + li) * width, width));
-    }
+    for (size_t li = 0; li < layers; li++) pworst[li] = 0;
+    FAIL_CLOSE(prefill_pieces(m, s, tb, tokens, ntok, piece, poss, xs, layers, width, pworst, &plog));
+    // the routers' differences on the exact passes only (the half-precision ones below move them)
+    OrnithRouteStats exact_routes = {0};
+    if (moe_routes && ornith_has_routes(m)) exact_routes = ornith_route_stats(m);
     float plogit = rel(plog, ls + (npos - 1) * vocab, vocab);
     size_t pbest = argmax_scan(plog, vocab);
     size_t plast = (size_t)top2_argmax(top2, ntok - 1);
@@ -795,10 +828,14 @@ Err verify_run(Arena *a, FILE *out, const char *pack_dir, const char *golden, bo
     bool ok = true;
     float pmax = pworst[0];
     for (size_t li = 1; li < layers; li++) pmax = fmaxf(pmax, pworst[li]);
-    fprintf(out, "prefill (one chunk of %zu): worst layer rel err %s, last-token logits %s, argmax %s\n", ntok, e3(b1, pmax),
-            e3(b2, plogit), pbest == plast ? "equal" : "DIFFERENT");
+    if (ntok <= CH)
+        fprintf(out, "prefill (one chunk of %zu): worst layer rel err %s, last-token logits %s, argmax %s\n", ntok, e3(b1, pmax),
+                e3(b2, plogit), pbest == plast ? "equal" : "DIFFERENT");
+    else
+        fprintf(out, "prefill (%zu tokens in chunks of %zu): worst layer rel err %s, last-token logits %s, argmax %s\n", ntok, piece,
+                e3(b1, pmax), e3(b2, plogit), pbest == plast ? "equal" : "DIFFERENT");
     for (size_t li = 0; li < layers; li++)
-        if (pworst[li] > TOL_LAYER_REL) {
+        if (pworst[li] > layer_tol) {
             ok = false;
             fprintf(out, "  prefill layer %zu: %s  FAIL\n", li, e3(b1, pworst[li]));
         }
@@ -812,14 +849,10 @@ Err verify_run(Arena *a, FILE *out, const char *pack_dir, const char *golden, bo
         Session *sf;
         FAIL_CLOSE(session_create_kv(m, &g, true, &sf)); // the default: f16 KV cache
         float *flog;
-        FAIL_CLOSE(model_prefill(m, sf, tokens, ntok, tb, &flog));
         float fworst = 0;
         float *flayer = ARENA_ARRAY(a, float, layers);
-        for (size_t i = 0; i < npos; i++) {
-            size_t t = (size_t)poss->arr.items[i]->i;
-            for (size_t li = 0; li < layers; li++)
-                flayer[li] = fmaxf(flayer[li], rel(tr + (li * ntok + t) * width, xs + (i * layers + li) * width, width));
-        }
+        for (size_t li = 0; li < layers; li++) flayer[li] = 0;
+        FAIL_CLOSE(prefill_pieces(m, sf, tb, tokens, ntok, piece, poss, xs, layers, width, flayer, &flog));
         for (size_t li = 0; li < layers; li++) fworst = fmaxf(fworst, flayer[li]);
         if (getenv("SAETTA_VERIFY_LAYERS") != NULL)
             for (size_t li = 0; li < layers; li++) fprintf(out, "  accel layer %2zu: %s\n", li, e3(b1, flayer[li]));
@@ -869,7 +902,7 @@ Err verify_run(Arena *a, FILE *out, const char *pack_dir, const char *golden, bo
     }
     fprintf(out, "decode:\nlayer  max rel err (residual streams, %zu positions)\n", npos);
     for (size_t li = 0; li < layers; li++) {
-        bool bad = worst_layer[li] > TOL_LAYER_REL;
+        bool bad = worst_layer[li] > layer_tol;
         ok = ok && !bad;
         fprintf(out, "%5zu  %s%s\n", li, e3(b1, worst_layer[li]), bad ? "  FAIL" : "");
     }
@@ -877,7 +910,74 @@ Err verify_run(Arena *a, FILE *out, const char *pack_dir, const char *golden, bo
     ok = ok && !lbad && argmax_bad == 0;
     fprintf(out, "logits max rel err %s%s\n", e3(b1, worst_logits), lbad ? "  FAIL" : "");
     fprintf(out, "greedy argmax: %zu equal, %zu near ties skipped, %zu different\n", argmax_ok, argmax_skip, argmax_bad);
-    verify_fmt_e(b1, sizeof b1, TOL_LAYER_REL, true, -1);
+    if (moe_routes && ornith_has_routes(m)) {
+        (void)ornith_route_stats(m); // drops the half-precision passes' counts
+        const OrnithRouteStats st = exact_routes;
+        verify_fmt_e(b1, sizeof b1, TOL_MOE_ROUTE_MARGIN, true, -1);
+        fprintf(out, "routers (exact passes): own top-8 differs from the oracle's at %u (layer, token) pairs with margin over %s%s, %u at near ties\n",
+                st.sure, b1, st.sure ? "  FAIL" : "", st.near);
+        ok = ok && st.sure == 0;
+        // the engine's own routing, as served: greedy argmax outside near ties, KL at the dumped
+        // positions (decode, f32 KV) and of the last token (default prefill, f16 KV)
+        ornith_set_routes(m, false);
+        Session *so;
+        FAIL_CLOSE(session_create_kv(m, &g, false, &so));
+        size_t aok = 0, askip = 0, abad = 0;
+        double okl = 0;
+        float olayer = 0;
+        for (size_t t = 0; t < ntok; t++) {
+            bool has_pi = false;
+            size_t pi = 0;
+            for (size_t i = 0; i < npos; i++)
+                if ((size_t)poss->arr.items[i]->i == t) {
+                    pi = i;
+                    has_pi = true;
+                }
+            so->trace = has_pi ? trace : NULL;
+            so->trace_len = has_pi ? layers * width : 0;
+            float *lg;
+            FAIL_CLOSE(model_step(m, so, tokens[t], &lg));
+            if (has_pi) {
+                okl = fmax(okl, kl(ls + pi * vocab, lg, vocab));
+                for (size_t li = 0; li < layers; li++)
+                    olayer = fmaxf(olayer, rel(trace + li * width, xs + (pi * layers + li) * width, width));
+            }
+            const size_t bi = argmax_scan(lg, vocab), want = (size_t)top2_argmax(top2, t);
+            const JValue *ref = top2->arr.items[t];
+            const double margin = jf(json_get(ref, "top1")) - jf(json_get(ref, "top2"));
+            if (bi == want) aok++;
+            else if (margin < TOL_ARGMAX_MARGIN) askip++;
+            else {
+                abad++;
+                fmt_fixed(b1, sizeof b1, margin, 4);
+                fprintf(out, "own routing: argmax differs at position %zu: engine %zu, reference %zu (margin %s)\n", t, bi, want, b1);
+            }
+        }
+        so->trace = NULL;
+        so->trace_len = 0;
+        // a near-tie expert flip moves every later token (an f32 forward of the oracle on its own
+        // routes measured below the engine), so: agreement outside near ties, KL printed only
+        const double agree = aok + abad ? (double)aok / (double)(aok + abad) : 1.0;
+        const bool dok = agree >= TOL_MOE_OWN_AGREE;
+        ok = ok && dok;
+        fmt_fixed(b3, sizeof b3, agree * 100, 2);
+        fprintf(out,
+                "decode, its own experts: worst layer rel err %s, max KL(ref||engine) %s (neither gated); greedy argmax %zu equal "
+                "(%s%% outside near ties), %zu near ties skipped, %zu different%s\n",
+                e3(b1, olayer), e3d(b2, okl), aok, b3, askip, abad, dok ? "" : "  FAIL");
+        model_set_fast_prefill(m, fast_available);
+        Session *sp;
+        FAIL_CLOSE(session_create_kv(m, &g, true, &sp));
+        float *olog, *junk = ARENA_ARRAY(a, float, layers);
+        for (size_t li = 0; li < layers; li++) junk[li] = 0;
+        FAIL_CLOSE(prefill_pieces(m, sp, tb, tokens, ntok, piece, poss, xs, layers, width, junk, &olog));
+        const double pk = kl(ls + (npos - 1) * vocab, olog, vocab);
+        const bool peq = argmax_scan(olog, vocab) == plast;
+        fprintf(out, "prefill, default, its own experts: last-token KL(ref||engine) %s, argmax %s (not gated)\n", e3d(b1, pk),
+                peq ? "equal" : "different");
+        ornith_set_routes(m, true);
+    }
+    verify_fmt_e(b1, sizeof b1, layer_tol, true, -1);
     verify_fmt_e(b2, sizeof b2, TOL_LOGITS_REL, true, -1);
     fmt_f64(b3, sizeof b3, TOL_ARGMAX_MARGIN);
     fprintf(out, "verify: %s (tolerances: layer %s, logits %s, tie margin %s)\n", ok ? "PASS" : "FAIL", b1, b2, b3);

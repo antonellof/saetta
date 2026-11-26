@@ -1,6 +1,6 @@
 // The model API (model.h) over the models in this binary: model_load picks Flash-Next,
-// Qwen3.8-27B, DeepSeek-V4-Flash or Inkling 2 (registered, not run yet) by the pack's
-// config.json model_type, and every call goes to that model's ModelArch (src/model_arch.h).
+// Qwen3.8-27B, DeepSeek-V4-Flash, Inkling 2 or Ornith-1.5 (35B-A3B, 122B) by the pack's
+// config.json model_type (and hidden_size where two sizes share one), and every call goes to that model's ModelArch (src/model_arch.h).
 // Also the functions the models share (they depend on no model constant): model_argmax,
 // restore-point and prefix-point matching.
 #include "model.h"
@@ -11,15 +11,19 @@
 #include "fit.h"
 #include "json.h"
 #include "model_arch.h"
+#include "model_ids.h"
+#include "ornith.h"
 #include "xcache.h"
 
-static const ModelArch *const archs[] = {&flash_arch, &dense_arch, &dsv4_arch, &inkling_arch};
+static const ModelArch *const archs[] = {&flash_arch, &dense_arch, &dsv4_arch, &inkling_arch, &ornith35b_arch, &ornith122b_arch};
 
 // Model starts with its ModelArch pointer in both implementations.
 static const ModelArch *arch_of(const Model *m) { return *(const ModelArch *const *)m; }
 
-// The text model_type of the pack (config.json text_config.model_type, else model_type).
-static const char *pack_model_type(Arena *a, const Pack *pack) {
+// The text model_type of the pack (config.json text_config.model_type, else model_type), and
+// its hidden_size in *hidden (0 when absent).
+static const char *pack_model_type(Arena *a, const Pack *pack, size_t *hidden) {
+    *hidden = 0;
     char *text;
     size_t len;
     if (read_file(path_join(a, pack->dir, "config.json"), 4u << 20, &text, &len)) return NULL;
@@ -30,21 +34,32 @@ static const char *pack_model_type(Arena *a, const Pack *pack) {
     const JValue *tc = json_get(root, "text_config");
     const JValue *mt = tc ? json_get(tc, "model_type") : NULL;
     if (!mt) mt = json_get(root, "model_type");
+    const JValue *hs = tc ? json_get(tc, "hidden_size") : NULL;
+    if (!hs) hs = json_get(root, "hidden_size");
+    uint64_t hv;
+    if (hs && hs->kind == J_NUMBER_STRING && !parse_u64(hs->s, &hv)) *hidden = (size_t)hv;
     return mt && mt->kind == J_STRING ? arena_strndup(a, mt->s.ptr, mt->s.len) : NULL;
 }
 
+// The arch of the pack's model_type; where several share it (the Ornith sizes), the one of its
+// hidden_size.
 static const ModelArch *arch_for(Arena *a, const Pack *pack) {
-    const char *mt = pack_model_type(a, pack);
+    size_t hidden;
+    const char *mt = pack_model_type(a, pack, &hidden);
     if (!mt) return NULL;
+    const ModelArch *first = NULL;
     for (size_t i = 0; i < COUNT(archs); i++)
-        if (!strcmp(mt, archs[i]->info.model_type)) return archs[i];
-    return NULL;
+        if (!strcmp(mt, archs[i]->info.model_type)) {
+            if (archs[i]->info.hidden == hidden) return archs[i];
+            if (!first) first = archs[i];
+        }
+    return first;
 }
 
 Err model_load(Arena *a, const Pack *pack, Gpu *g, Model **out) {
     const ModelArch *A = arch_for(a, pack);
     if (!A) {
-        dbg("model: %s is not a Qwen3.8-Flash-Next, Qwen3.8-27B, DeepSeek-V4-Flash or Inkling 2 pack\n", pack->dir);
+        dbg("model: %s is not a Qwen3.8-Flash-Next, Qwen3.8-27B, DeepSeek-V4-Flash, Inkling 2 or Ornith-1.5 pack\n", pack->dir);
         return "UnknownModelType";
     }
     return A->load(a, pack, g, out);
@@ -81,6 +96,13 @@ const ModelInfo *model_info_for(Arena *a, const Pack *pack) {
 const ModelInfo *model_info_dir(Arena *a, const char *dir) {
     Pack p = {.dir = dir};
     return model_info_for(a, &p);
+}
+bool model_ids_dir(Arena *a, const char *dir, const char **id, const char **name) {
+    const ModelInfo *mi = model_info_dir(a, dir);
+    if (!mi) return false;
+    *id = mi->id;
+    *name = mi->name;
+    return true;
 }
 size_t model_check_pack(Arena *a, const Pack *pack, FILE *out) {
     const ModelArch *A = arch_for(a, pack);
@@ -379,4 +401,20 @@ void session_invalidate_from(Session *s, size_t n) {
     for (int i = 0; i < 2; i++)
         if (s->ck[i].tokens.len > n) s->ck[i].tokens.len = 0;
     session_keep_points(s, n);
+}
+
+// Ornith-1.5: the reference's routes (src/ornith.h), by size.
+bool ornith_has_routes(const Model *m) {
+    if (arch_of(m) == &ornith35b_arch) return ornith35b_has_routes(m);
+    if (arch_of(m) == &ornith122b_arch) return ornith122b_has_routes(m);
+    return false;
+}
+void ornith_set_routes(Model *m, bool replay) {
+    if (arch_of(m) == &ornith35b_arch) ornith35b_set_routes(m, replay);
+    if (arch_of(m) == &ornith122b_arch) ornith122b_set_routes(m, replay);
+}
+OrnithRouteStats ornith_route_stats(Model *m) {
+    if (arch_of(m) == &ornith35b_arch) return ornith35b_route_stats(m);
+    if (arch_of(m) == &ornith122b_arch) return ornith122b_route_stats(m);
+    return (OrnithRouteStats){0};
 }

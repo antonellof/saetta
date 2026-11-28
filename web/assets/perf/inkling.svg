@@ -23,17 +23,17 @@
 <text x="470" y="60" class="c">4,096-token prompt, tokens per second</text>
 <rect x="470" y="70" width="114" height="18" rx="4" fill="#ff8a2b" fill-opacity="0.14"/>
 <text x="476" y="83" class="b">↑ higher is better</text>
-<text x="470" y="111" class="nw">Strata</text>
-<rect x="620" y="100" width="187.7" height="14" rx="2" fill="#8a8a95"/>
-<text x="813.7" y="111" class="vw">2,963</text>
-<text x="856.2" y="111" class="w">BEST</text>
-<text x="470" y="139" class="n">Saetta</text>
-<rect x="620" y="128" width="151.7" height="14" rx="2" fill="url(#g)"/>
-<text x="777.7" y="139" class="v">2,396</text>
+<text x="470" y="111" class="nw">Saetta 0.28</text>
+<rect x="620" y="100" width="171.4" height="14" rx="2" fill="url(#g)"/>
+<text x="797.4" y="111" class="vw">2,707</text>
+<text x="839.9" y="111" class="w">BEST</text>
+<text x="470" y="139" class="n">Strata</text>
+<rect x="620" y="128" width="164.8" height="14" rx="2" fill="#8a8a95"/>
+<text x="790.8" y="139" class="v">2,602</text>
 <text x="470" y="167" class="n">llama.cpp</text>
 <rect x="620" y="156" width="43.4" height="14" rx="2" fill="#8a8a95"/>
 <text x="669.4" y="167" class="v">685</text>
-<text x="30" y="258" class="f">M5 Max 128 GB, 4,096-token prompt, 128 answer tokens, median of 3 interleaved runs, 2026-11-27. Weights differ: Saetta mlx-community 4-bit (17 GB),</text>
-<text x="30" y="276" class="f">llama.cpp Unsloth UD-Q4_K_XL (17.6 GB), Strata lossless SQ-20 (19.3 GB). Saetta reads Inkling prompts on the M5's tensor ops since 0.22.</text>
-<text x="30" y="294" class="f">Prompt lookup's gain depends on the prompt; Strata's DSpark row ran on its synthetic benchmark prompt.</text>
+<text x="30" y="258" class="f">M5 Max 128 GB. Answering: 128 tokens, median of 3 interleaved runs, 2026-11-27. Prompt reading: saetta 0.28 against Strata at its</text>
+<text x="30" y="276" class="f">correct 1,024-token chunk (its 2,048-token chunk overwrites its sliding window before reading it), median of 5, 2026-11-28.</text>
+<text x="30" y="294" class="f">Weights differ: Saetta mlx-community 4-bit (17 GB), llama.cpp Unsloth UD-Q4_K_XL (17.6 GB), Strata lossless SQ-20 (19.3 GB).</text>
 </svg>

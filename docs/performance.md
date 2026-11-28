@@ -54,7 +54,15 @@ Packs with an MTP head (Flash-Next, and the 27B fine-tunes marked "with MTP" on 
 
 ![Inkling 2 Mini on an M5 Max at a 4K prompt: Saetta, llama.cpp and Strata](../web/assets/perf/inkling.svg)
 
-The same 4,096-token prompt and 128 answer tokens, median of 3 interleaved runs (2026-11-27). Saetta answers at 58.7 tokens/s (71.5 with its default prompt lookup), Strata at 54.2 (36.7 with DSpark, on its synthetic benchmark prompt), llama.cpp at 47.3. Strata reads prompts at 2,963 tokens/s, Saetta at 2,396, llama.cpp at 685. Since 0.22 Saetta runs Inkling's prompt on the M5's tensor ops (half-precision activations, f32 sums; checked against the reference by KL), up from 473 tokens/s; on M1 to M4 and with `SAETTA_NO_ACCEL=1` it keeps the f32 kernels. Prompt lookup's gain depends on the answer: on this synthetic prompt 0.21 fell into a repetition loop that lookup sped up (85.3 tokens/s). Each engine uses its own weights: Saetta the mlx-community 4-bit pack (17 GB), llama.cpp Unsloth's UD-Q4_K_XL (17.6 GB), Strata its lossless SQ-20 (19.3 GB).
+Answering, the same 4,096-token prompt and 128 answer tokens, median of 3 interleaved runs (2026-11-27): Saetta 58.7 tokens/s (71.5 with its default prompt lookup), Strata 54.2 (36.7 with DSpark, on its synthetic benchmark prompt), llama.cpp 47.3.
+
+Prompt reading since 0.28, Saetta's 4K prompt, median of 5 (2026-11-28): Saetta 2,707 tokens/s, Strata 2,602 at its correct 1,024-token chunk (its 2,048-token chunk reads 2,858 but overwrites its sliding window before reading it), llama.cpp 685 (2026-11-27). Each engine uses its own weights: Saetta the mlx-community 4-bit pack (17 GB), llama.cpp Unsloth's UD-Q4_K_XL (17.6 GB), Strata its lossless SQ-20 (19.3 GB).
+
+## First token against Strata, Qwen3.8-Flash-Next
+
+![Time to the first token, Qwen3.8-Flash-Next full pack against Strata](../web/assets/perf/ttft.svg)
+
+The full pack against Strata on UD-Q4_K_XL, single runs (2026-11-28): 1.77 s against 1.90 on a cold 4K prompt, 8.50 against 8.88 at 16K, 38.4 against 39.8 at 64K, 8.29 against 9.07 on a first agent turn and 9.66 against 10.25 on a 400-token edit; a follow-up turn is a tie (0.184 against 0.186 s). Single runs move by several percent at 4K.
 
 ## M1 to M4
 

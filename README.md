@@ -47,11 +47,13 @@ Since 0.27 Saetta Code reasons in full only on the turn you start and after a fa
 
 <p align="center"><img src="web/assets/perf/resume.svg" width="900" alt="Time to the first token with the Coder pack: 37.31 s on a cold 64K prompt, 8.24 s on a cold 16K prompt, 0.20 s on a follow-up turn"></p>
 
-<p align="center"><img src="web/assets/perf/inkling.svg" width="900" alt="Inkling 2 Mini on an M5 Max, 4K prompt: answering at 71.5 tokens/s in Saetta with prompt lookup and 58.7 without, Strata 54.2, llama.cpp 47.3, Strata with DSpark 36.7; prompt reading Strata 2,963, Saetta 2,396, llama.cpp 685 tokens/s"></p>
+<p align="center"><img src="web/assets/perf/ttft.svg" width="900" alt="Time to the first token, Qwen3.8-Flash-Next full pack against Strata: 4K 1.77 against 1.90 s, 16K 8.50 against 8.88, 64K 38.4 against 39.8, first agent turn 8.29 against 9.07, edit 9.66 against 10.25"></p>
+
+<p align="center"><img src="web/assets/perf/inkling.svg" width="900" alt="Inkling 2 Mini on an M5 Max, 4K prompt: answering at 71.5 tokens/s in Saetta with prompt lookup and 58.7 without, Strata 54.2, llama.cpp 47.3, Strata with DSpark 36.7; prompt reading Saetta 0.28 2,707, Strata 2,602, llama.cpp 685 tokens/s"></p>
 
 <p align="center"><img src="web/assets/perf/m14.svg" width="900" alt="Prompt reading at 4K on the M1 to M4 kernels, measured on the M5 Max: 27B 152 before 0.18, 256 now, 961 with the M5's accelerators; Coder 487, 742 and 1,538"></p>
 
-Since 0.22 Saetta reads Inkling prompts on the M5's tensor ops too, 5 times faster than before; Strata is still 19% ahead there. M1 to M4 are not measured on real hardware yet (reports welcome). Details: [Performance](docs/performance.md). What running the agent and the model in one process buys, against an agent talking to a server over HTTP (Saetta, mlx-lm, llama.cpp, Strata): [Integration evaluation](docs/integration-eval.md).
+Since 0.28 Saetta reads Inkling prompts faster than Strata (2,707 against 2,602 tokens/s at 4K) and gets the first token sooner on Qwen3.8-Flash-Next prompts from 4K to 64K and on agent turns. M1 to M4 are not measured on real hardware yet (reports welcome). Details: [Performance](docs/performance.md). What running the agent and the model in one process buys, against an agent talking to a server over HTTP (Saetta, mlx-lm, llama.cpp, Strata): [Integration evaluation](docs/integration-eval.md).
 
 ## Models
 

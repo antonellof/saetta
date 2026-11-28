@@ -1930,8 +1930,11 @@ static PleRow ple_row_linear(const Ple *P, uint64_t row) {
 }
 
 // Starts reading the weight, scale and bias bytes of an n-gram row (the table is demand
-// paged, not warmed).
+// paged, not warmed); nothing once the server's pre-read has put the table through the file
+// cache (pack_preread_start): the pages are then in memory and the three syscalls per row
+// (48 per token) would cost more than the reads.
 static void ple_row_prefetch(const Pack *pack, const Ple *P, uint64_t row) {
+    if (pack_preread_done(pack)) return;
     PleRow r = ple_row_linear(P, row);
     size_t wb = NG_DIM * r.lin.bits / 8;
     size_t sb = NG_DIM / r.lin.group_size * 2; // bf16 per group

@@ -2,8 +2,12 @@
 #include "weights.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <math.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 #include "config_flash.h" // the compiled-in fallback table: the Flash-Next pack's
 #include "json.h"
@@ -114,7 +118,135 @@ Err pack_open(Arena *a, const char *dir, Pack *out) {
 }
 
 void pack_close(Pack *p) {
+    // a pre-read still running writes p->preread when it ends
+    while (__atomic_load_n(&p->preread, __ATOMIC_ACQUIRE) == 1) usleep(10000);
     for (size_t i = 0; i < p->nfiles; i++) sx_unmap_file(p->files[i].bytes, p->files[i].len);
+}
+
+// ---- background pre-read (pack_preread_start) ----
+
+#define PREREAD_PIECE ((size_t)8 << 20)
+#define PREREAD_THREADS 4
+
+typedef struct {
+    int fd;
+    uint64_t off, len;
+} PrPiece;
+
+typedef struct {
+    Pack *p;
+    int *fds;
+    size_t nfds;
+    PrPiece *pieces;
+    size_t npieces;
+    atomic_size_t next;
+    atomic_uint_fast64_t bytes;
+} PrJob;
+
+static void *preread_worker(void *arg) {
+    PrJob *j = arg;
+    uint8_t *buf = malloc(PREREAD_PIECE);
+    if (!buf) return NULL;
+    for (;;) {
+        size_t i = atomic_fetch_add_explicit(&j->next, 1, memory_order_relaxed);
+        if (i >= j->npieces) break;
+        const PrPiece *pc = &j->pieces[i];
+        uint64_t done = 0;
+        while (done < pc->len) {
+            ssize_t r = pread(pc->fd, buf, (size_t)(pc->len - done), (off_t)(pc->off + done));
+            if (r <= 0) {
+                if (r < 0 && errno == EINTR) continue;
+                break;
+            }
+            done += (uint64_t)r;
+        }
+        atomic_fetch_add_explicit(&j->bytes, done, memory_order_relaxed);
+    }
+    free(buf);
+    return NULL;
+}
+
+static void *preread_main(void *arg) {
+    PrJob *j = arg;
+    uint64_t t0 = now_ns();
+    pthread_t th[PREREAD_THREADS];
+    size_t started = 0;
+    for (size_t i = 0; i < PREREAD_THREADS; i++)
+        if (pthread_create(&th[started], NULL, preread_worker, j) == 0) started++;
+    if (started == 0) preread_worker(j);
+    for (size_t i = 0; i < started; i++) pthread_join(th[i], NULL);
+    double secs = (double)(now_ns() - t0) * 1e-9;
+    uint64_t bytes = atomic_load(&j->bytes);
+    dbg("pack: %.1f GB of row-read tables pre-read in %.1f s\n", (double)bytes / 1e9, secs);
+    for (size_t i = 0; i < j->nfds; i++)
+        if (j->fds[i] >= 0) close(j->fds[i]);
+    __atomic_store_n(&j->p->preread, 2, __ATOMIC_RELEASE);
+    free(j->fds);
+    free(j->pieces);
+    free(j);
+    return NULL;
+}
+
+bool pack_preread_start(Pack *p, const char *substr) {
+    if (__atomic_load_n(&p->preread, __ATOMIC_ACQUIRE) != 0) return false;
+    size_t slen = strlen(substr), npieces = 0, cap = 0;
+    PrPiece *pieces = NULL;
+    int *fds = malloc((p->nfiles ? p->nfiles : 1) * sizeof *fds);
+    if (!fds) return false;
+    for (size_t i = 0; i < p->nfiles; i++) fds[i] = -1;
+    Str key;
+    void *val;
+    for (size_t it = 0; strmap_next(&p->tensors, &it, &key, &val);) {
+        if (str_find(key, str_n(substr, slen), 0) < 0) continue;
+        const TensorInfo *t = val;
+        if (fds[t->file] < 0) {
+            char path[4096];
+            snprintf(path, sizeof path, "%s/%s", p->dir, p->files[t->file].name);
+            fds[t->file] = open(path, O_RDONLY);
+            if (fds[t->file] < 0) continue;
+        }
+        for (uint64_t o = 0; o < t->nbytes; o += PREREAD_PIECE) {
+            if (npieces == cap) {
+                cap = cap ? cap * 2 : 256;
+                PrPiece *np = realloc(pieces, cap * sizeof *np);
+                if (!np) {
+                    free(pieces);
+                    for (size_t k = 0; k < p->nfiles; k++)
+                        if (fds[k] >= 0) close(fds[k]);
+                    free(fds);
+                    return false;
+                }
+                pieces = np;
+            }
+            uint64_t len = t->nbytes - o < PREREAD_PIECE ? t->nbytes - o : PREREAD_PIECE;
+            pieces[npieces++] = (PrPiece){fds[t->file], t->offset + o, len};
+        }
+    }
+    PrJob *j = npieces ? calloc(1, sizeof *j) : NULL;
+    if (!j) {
+        free(pieces);
+        for (size_t k = 0; k < p->nfiles; k++)
+            if (fds[k] >= 0) close(fds[k]);
+        free(fds);
+        return false;
+    }
+    j->p = p, j->fds = fds, j->nfds = p->nfiles, j->pieces = pieces, j->npieces = npieces;
+    __atomic_store_n(&p->preread, 1, __ATOMIC_RELEASE);
+    pthread_t th;
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    bool ok = pthread_create(&th, &at, preread_main, j) == 0;
+    pthread_attr_destroy(&at);
+    if (!ok) {
+        __atomic_store_n(&p->preread, 0, __ATOMIC_RELEASE);
+        for (size_t k = 0; k < p->nfiles; k++)
+            if (fds[k] >= 0) close(fds[k]);
+        free(fds);
+        free(pieces);
+        free(j);
+    }
+    return ok;
 }
 
 Quant pack_quant_of(const Pack *p, Str module) {

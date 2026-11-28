@@ -316,7 +316,8 @@ Err model_load(Arena *arena, const Pack *pack, Gpu *g, Model **out) {
         }
     }
     // the kernels dispatched above 384 threads (the M1/M2 floor at high register use)
-    sx_pipeline *const big[] = {pipes.ix_select, pipes.ix_select_rx, pipes.ix_select_t, pipes.moe_group, pipes.hc_add_norm};
+    sx_pipeline *const big[] = {pipes.ix_select, pipes.ix_select_rx, pipes.ix_select_t, pipes.ix_select_rx_t, pipes.moe_group,
+                                pipes.hc_add_norm};
     for (size_t i = 0; i < COUNT(big); i++) TRY(gpu_require_threads(big[i], 1024));
     TRY(gpu_require_threads(pipes.moe_topk, CONFIG_NUM_EXPERTS)); // one thread per expert (trunk and MTP head)
     if (getenv("SAETTA_ATTN_SG_OLD") == NULL && attn_sg_load_fn(g, &m->attn_sg)) {
@@ -1476,7 +1477,10 @@ static void enc_attn_t_at(Enc *e, const Attn *A, Session *s, size_t T, size_t po
             uint32_t ms = MAXSEL + 13;
             sx_arg c[] = {barg(s->scores, 0), barg(b, B_sel + q0 * (MAXSEL + 13)), barg(b, B_cnt + q0), gpu_bytes_arg(pp, 16),
                           BYTES(ms)};
-            D(e, m->p.ix_select_t, c, tb, 1, 1024);
+            // the radix select (4 passes over scores held in registers; same lists) unless
+            // SAETTA_IX_OLD; the 32-pass search re-read each row 32 times
+            bool rx = getenv("SAETTA_IX_OLD") == NULL && nb_end <= 1024 * 64;
+            D(e, rx ? m->p.ix_select_rx_t : m->p.ix_select_t, c, tb, 1, 1024);
         }
     }
     sx_pipeline *tr = m->mpp ? m->mpp->qsa : NULL;

@@ -98,6 +98,7 @@ typedef struct {
     X(qmv_gate_up_sh, "qmv_gate_up_sh") X(qmv8_router_sg, "qmv8_router_sg")                      \
     X(gdn_conv_norm, "gdn_conv_norm") X(attn_prep_dec, "attn_prep_dec") X(mv_bf16, "mv_bf16")      \
     X(ix_score_sg, "ix_score_sg") X(ix_select_rx, "ix_select_rx") X(qmv_down_sh, "qmv_down_sh")    \
+    X(ix_select_rx_t, "ix_select_rx_t")                                                            \
     X(add_streams, "add_streams") X(bcast_streams, "bcast_streams") X(hc_add_norm, "hc_add_norm")  \
     X(qe4, "qmatvec_expert_4_32") X(rmsnorm, "rmsnorm") X(silu_scale, "silu_scale")                \
     X(hc_mix, "hc_mix") X(hc_add, "hc_add") X(gdn_conv, "gdn_conv") X(gdn_qknorm, "gdn_qknorm")    \

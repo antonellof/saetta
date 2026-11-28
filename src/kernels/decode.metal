@@ -62,40 +62,6 @@ kernel void hc_mix(device const float *mix [[buffer(0)]], device const float *xn
     a[i] = s / float(p.y);
 }
 
-// Prompt chunks: a block's hyper-connection add and the next residual's norm in one pass over
-// the f32 streams. Threadgroup (stream k, token t), 256 threads as enc_normw runs rmsnorm. p.z:
-// first X[t][k] += 2 sigmoid(r[t][k] / HC) y[t] (hc_add's arithmetic); then the stream's norm,
-// as rmsnorm computes it (plus1 weights w[k]), written only as half to xh (the copy the next
-// GEMM reads; to_half rounded rmsnorm's f32 output the same way) and its reciprocal rms to
-// rr[t][k] (hc_up_mix rebuilds the f32 xn from X and rr). The f32 xn is never written. The
-// fusion (the residual write folded into the next norm, the up output never written) is oMLX's
-// hyper-connection prefill (github.com/jundot/omlx, Apache-2.0, Copyright 2025 oMLX contributors,
-// cf6abf1: patches/mlx_vlm_qwen4_exp_compat/.../qwen4_exp/hc_fused.py, hc_prefill_nax.py); the
-// kernels are saetta's, on its f32 streams with rmsnorm's and hc_mix's arithmetic.
-kernel void hc_add_norm_h(device float *X [[buffer(0)]], device const float *y [[buffer(1)]], device const float *r [[buffer(2)]],
-                          device const float *w [[buffer(3)]], device half *xh [[buffer(4)]], device float *rr [[buffer(5)]],
-                          constant uint4 &p [[buffer(6)]] /* H, HC, add, 0 */, constant float &eps [[buffer(7)]],
-                          uint2 kt [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],
-                          uint2 ntv [[threads_per_threadgroup]]) {
-    threadgroup float sh[32];
-    const uint nt = ntv.x, H = p.x, hc = p.y, k = kt.x, t = kt.y;
-    device float *xr = X + ((ulong)t * hc + k) * H;
-    float ss = 0;
-    if (p.z) {
-        const float gk = 2.0f * sigm(r[t * hc + k] / float(hc));
-        device const float *yr = y + (ulong)t * H;
-        for (uint j = tid; j < H; j += nt) { const float v = xr[j] + gk * yr[j]; xr[j] = v; ss += v * v; }
-    } else {
-        for (uint j = tid; j < H; j += nt) { const float v = xr[j]; ss += v * v; }
-    }
-    ss = tg_sum(ss, sh, tid, nt);
-    const float q = 1.0f / sqrt(ss / float(H) + eps);
-    if (tid == 0) rr[t * hc + k] = q;
-    device const float *wr = w + k * H;
-    device half *o = xh + ((ulong)t * hc + k) * H;
-    for (uint j = tid; j < H; j += nt) o[j] = half(xr[j] * q * (1.0f + wr[j]));
-}
-
 // X[k*H + j] += 2 * sigmoid(r[k] / HC) * y[j]
 kernel void hc_add(device float *X [[buffer(0)]], device const float *y [[buffer(1)]], device const float *r [[buffer(2)]],
                    constant uint3 &p [[buffer(3)]] /* H, HC, T; r is [T][HC] */, uint i [[thread_position_in_grid]]) {

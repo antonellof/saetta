@@ -109,8 +109,7 @@ typedef struct {
     X(ix_select, "ix_select") X(ix_score_t, "ix_score_t") X(ix_select_t, "ix_select_t")            \
     X(moe_group, "moe_group") X(gather_rows, "gather_rows") X(gather_rows_h, "gather_rows_h")      \
     X(swiglu_h, "swiglu_h") X(moe_combine_g, "moe_combine_g") X(mmg4, "qmm_grouped_4_32")         \
-    X(moe_combine_gh, "moe_combine_gh") X(hc_add_norm_h, "hc_add_norm_h")                          \
-    X(gdn_step_t, "gdn_step_t")                                                                    \
+    X(moe_combine_gh, "moe_combine_gh") X(gdn_step_t, "gdn_step_t")                                \
     X(attn_split, "attn_split") X(attn_split_g, "attn_split_g") X(attn_split_gh, "attn_split_gh")  \
     X(copy_rows_h, "copy_rows_h") X(attn_merge, "attn_merge") X(mm4, "qmm_4_32") X(mm8, "qmm_8_64")
 
@@ -127,7 +126,6 @@ typedef struct {
 typedef struct {
     sx_pipeline *dense, *grouped, *to_half, *qsa, *dq, *mmh, *dq_bf16, *mmh_pair, *grouped_gu;
     sx_pipeline *split_half, *ix_mma; // indexer scores of prompt chunks (NULL: ix_score_t)
-    sx_pipeline *hc_up_mix;           // hyper-connection up projection + stream mix (NULL: mmh_dense + hc_mix)
 } Mpp;
 
 // Run-time (bits, group) kernels (src/qgen.h) for tensors outside the 4/32 and 8/64 fast

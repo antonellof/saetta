@@ -453,52 +453,6 @@ kernel void mmh_dense_pair(device half *X [[buffer(0)]], device half *Wh [[buffe
     op.run(mX, mW, mY);
 }
 
-// The hyper-connection up projection and stream mix of a prompt chunk in one pass (the f32 up
-// output [T][HC * H] is never written): a[t][j] = (1 / HC) sum_s sigmoid(mix[t][s][j]) xn[t][s][j]
-// with mix = low . Wh^T (low half [T][K], Wh the up weights unpacked to f16, [HC * H][K]) and xn
-// = X[t][s][j] * rr[t][s] * (1 + w[s][j]) rebuilt in f32 as rmsnorm computes it (rr from
-// hc_add_norm_h). Simdgroup s computes stream s's 64 x 32 tile of mix as mmh_dense does (one
-// simdgroup, K dynamic); the four terms are added in stream order, as hc_mix adds them, so a
-// equals mmh_dense + hc_mix's. grid (H / 32, ceil(T / 64)) x 32 * HC; d = (K, H, HC, T).
-inline float sigm_mp(float x) { return 1.0f / (1.0f + exp(-x)); }
-
-kernel void hc_up_mix(device half *L [[buffer(0)]], device half *Wh [[buffer(1)]], device const float *X [[buffer(2)]],
-                      device const float *rr [[buffer(3)]], device const float *w [[buffer(4)]], device float *a [[buffer(5)]],
-                      constant uint4 &d [[buffer(6)]], uint2 tg [[threadgroup_position_in_grid]],
-                      ushort sg [[simdgroup_index_in_threadgroup]], uint tid [[thread_index_in_threadgroup]]) {
-    using T2 = dextents<int32_t, 2>;
-    threadgroup float acc[64 * 32];
-    const int K = d.x, H = d.y, hc = d.z, M = d.w;
-    const uint t0 = tg.y * 64, j0 = tg.x * 32;
-    tensor<device half, T2, tensor_inline> tX(L, T2(K, M));
-    tensor<device half, T2, tensor_inline> tW(Wh, T2(K, hc * H));
-    constexpr auto desc = matmul2d_descriptor(64, 32, static_cast<int>(dynamic_extent), false, true, false);
-    matmul2d<desc, execution_simdgroups<1>> op;
-    auto mX = tX.slice(0, t0);
-    auto mW = tW.slice(0, (int)(sg * H + j0));
-    auto c = op.template get_destination_cooperative_tensor<decltype(mX), decltype(mW), float>();
-    op.run(mX, mW, c);
-    for (int s = 0; s < hc; s++) {
-        if ((int)sg == s) {
-            for (uint16_t i = 0; i < c.get_capacity(); ++i)
-                if (c.is_valid_element(i)) {
-                    const auto ix = c.get_multidimensional_index(i);
-                    const uint n = ix[0], m = ix[1], t = t0 + m;
-                    if (t >= (uint)M) continue;
-                    const uint j = j0 + n;
-                    const float xn = X[((ulong)t * hc + s) * H + j] * rr[t * hc + s] * (1.0f + w[s * H + j]);
-                    const float v = sigm_mp(c[i]) * xn;
-                    acc[m * 32 + n] = (s == 0 ? 0.0f : acc[m * 32 + n]) + v;
-                }
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
-    for (uint e = tid; e < 64 * 32; e += 32 * hc) {
-        const uint m = e / 32, n = e % 32, t = t0 + m;
-        if (t < (uint)M) a[(ulong)t * H + j0 + n] = acc[e] / float(hc);
-    }
-}
-
 // A BF16 matrix [N][K] to f16 (the prompt-reading f16 GEMM reads it): exact for values in the
 // f16 normal range (routers). dims = (K, N).
 kernel void dq_bf16_f16(device const uchar *w [[buffer(0)]], device half *wh [[buffer(1)]], constant uint2 &d [[buffer(2)]],

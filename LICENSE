@@ -635,12 +635,11 @@ SOFTWARE.
 Portions are adapted from oMLX (github.com/jundot/omlx, cf6abf1), licensed under the
 Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0): the routed
 experts' single-expert row tiles, gate / up row pairing, row-mapped activations and SwiGLU
-epilogue (src/kernels/qmoe_mpp.metal, from omlx/patches/m5_gather_qmm_nax.py), the
-hyper-connection prefill fusion (src/kernels/decode.metal hc_add_norm_h, src/kernels/qmm_mpp.metal
-hc_up_mix, from qwen4_exp/hc_fused.py and hc_prefill_nax.py) and the staged GDN prompt kernel
+epilogue (src/kernels/qmoe_mpp.metal, from omlx/patches/m5_gather_qmm_nax.py), and
+the staged GDN prompt kernel
 (src/kernels/decode.metal gdn_step_t, from omlx/custom_kernels/attention/gated_delta.py).
 Changes: rewritten in saetta's kernels (its tile table, unaligned packs, half dequantization,
-f32 hyper-connection streams, f32 GDN inputs and decay); no file is copied. Its notice:
+f32 GDN inputs and decay); no file is copied. Its notice:
 
    Copyright 2025 oMLX contributors
 

@@ -24,7 +24,6 @@ static const char *const engine_env_rows[] = {
     "SAETTA_QN_OFF",
     "SAETTA_ED_F32",
     "SAETTA_GATHER",
-    "SAETTA_HC_OLD",
     "SAETTA_GDN_OLD",
 };
 

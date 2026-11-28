@@ -170,8 +170,7 @@ constexpr size_t B_iqs = B_vx + CH * NKV * HD; // indexer queries [CH][IXH][IXD]
 constexpr size_t B_xh = B_iqs + CH * IXH * IXD; // half copy of a matmul input
 constexpr size_t B_qh = B_xh + MAX(CH * HCW, CH * TOPK * H) / 2 + 16; // half copy of the chunk's queries
 constexpr size_t B_wh = B_qh + CH * NQ * HD / 2 + 16; // f16 copy of one dense weight matrix (prompt matmuls)
-constexpr size_t B_rr = B_wh + 12288 * 2560 / 2 + 16; // [CH][HC] reciprocal rms of the streams (hc_add_norm_h)
-constexpr size_t B_total = B_rr + CH * HC;
+constexpr size_t B_total = B_wh + 12288 * 2560 / 2 + 16;
 
 static const char kernel_src[] = {
 #embed "kernels/qmatvec.metal"
@@ -268,7 +267,6 @@ Err model_load(Arena *arena, const Pack *pack, Gpu *g, Model **out) {
             if (gpu_pipeline(g, mpp_src, "split_half", &mp.split_half) || gpu_pipeline(g, mpp_src, "ix_score_mma", &mp.ix_mma))
                 mp.split_half = mp.ix_mma = NULL;
             TRY(gpu_pipeline(g, mpp_src, "to_half", &mp.to_half));
-            if (gpu_pipeline(g, mpp_src, "hc_up_mix", &mp.hc_up_mix)) mp.hc_up_mix = NULL;
             mp.qsa = getenv("SAETTA_QSA_SIMD") != NULL ? NULL : qsa;
             if (getenv("SAETTA_DENSE_FUSED") == NULL) {
                 if (gpu_pipeline(g, mpp_src, "dq_f16_4_32", &mp.dq)) mp.dq = NULL;
@@ -1556,61 +1554,6 @@ static void enc_mm(Enc *e, const Linear *l, sx_arg x, sx_arg y, size_t T) {
 }
 
 // ---- prefill (T tokens) ----
-
-// Whether every residual of the trunk takes the fused prompt-chunk path (hc_add_norm_h, then
-// enc_residual_tf): the streams' norm written only as the half copy the GEMMs read, the up
-// projection and stream mix in one kernel. SAETTA_HC_OLD=1 keeps rmsnorm, to_half, the up
-// matmul's f32 output, hc_mix and hc_add (the same results).
-static bool hc_fused_ok(const Model *m, const Residual *R, size_t T) {
-    return R->has_inject && unpacks_f16(m, &R->down, T) && unpacks_f16(m, &R->inject, T) && unpacks_f16(m, &R->up, T) &&
-           R->down.in_features == HCW && R->inject.in_features == HCW && R->up.in_features == LOW && R->up.out_features == HCW &&
-           (size_t)HCW * (R->down.out_features + R->inject.out_features) <= 12288 * 2560;
-}
-static bool hc_fused(const Model *m, size_t T) {
-    static int old = -1;
-    if (old < 0) old = getenv("SAETTA_HC_OLD") != NULL && strcmp(getenv("SAETTA_HC_OLD"), "0") != 0;
-    if (old || skip.dense || T <= SMALL || !m->fast_prefill || m->mpp == NULL || m->mpp->hc_up_mix == NULL ||
-        m->mpp->mmh_pair == NULL)
-        return false;
-    for (size_t li = 0; li < NLAYERS; li++)
-        if (!hc_fused_ok(m, &m->layers[li].attn_hc, T) || !hc_fused_ok(m, &m->layers[li].mlp_hc, T)) return false;
-    return true;
-}
-
-// add: X += the block output B.y with the gates of B.r (hc_add); then next's norm of the streams
-// into B.xh (half) and B.rr (hc_add_norm_h).
-static void enc_hc_norm_h(Enc *e, const Residual *next, size_t T, bool add) {
-    sx_buffer *b = e->m->bscratch;
-    uint32_t p[4] = {(uint32_t)H, (uint32_t)HC, add ? 1u : 0u, 0};
-    float eps = EPS;
-    sx_arg a[] = {barg(b, B_X), barg(b, B_y), barg(b, B_r), barg(e->m->params.buf, next->norm.off), barg(b, B_xh), barg(b, B_rr),
-                  gpu_bytes_arg(p, 16), BYTES(eps)};
-    D(e, e->m->p.hc_add_norm_h, a, HC, T, 256);
-    e->xh_set = false; // B.xh holds the normed streams, which no f32 buffer does
-}
-
-// The residual of a prompt chunk from the normed streams in B.xh / B.rr (enc_hc_norm_h): down
-// and inject in one f16 GEMM, silu, then the up projection and the stream mix into B.a.
-static void enc_residual_tf(Enc *e, const Residual *R, size_t T) {
-    Model *m = e->m;
-    sx_buffer *b = m->bscratch;
-    enc_unpack_f16(e, &R->down, 0);
-    enc_unpack_f16(e, &R->inject, R->down.out_features);
-    uint32_t dims[4] = {(uint32_t)HCW, (uint32_t)R->down.out_features, (uint32_t)R->inject.out_features, (uint32_t)T};
-    sx_arg c[] = {barg(b, B_xh), barg(b, B_wh), barg(b, B_low), barg(b, B_r), gpu_bytes_arg(dims, 16)};
-    D(e, m->mpp->mmh_pair, c, (dims[1] + 31) / 32 + (dims[2] + 31) / 32, (T + 63) / 64, 32);
-    uint32_t n = (uint32_t)(T * LOW);
-    float scale = 1.0f / (float)HC;
-    sx_arg a[] = {barg(b, B_low), BYTES(n), BYTES(scale)};
-    D1(e, m->p.silu_scale, a, T * LOW);
-    enc_to_half(e, barg(b, B_low), T * LOW);
-    enc_unpack_f16(e, &R->up, 0);
-    uint32_t d[4] = {(uint32_t)LOW, (uint32_t)H, (uint32_t)HC, (uint32_t)T};
-    sx_arg u[] = {barg(b, B_xh), barg(b, B_wh), barg(b, B_X), barg(b, B_rr), barg(m->params.buf, R->norm.off), barg(b, B_a),
-                  gpu_bytes_arg(d, 16)};
-    D(e, m->mpp->hc_up_mix, u, H / 32, (T + 63) / 64, 32 * HC);
-}
-
 static void enc_residual_t(Enc *e, const Residual *R, size_t T) {
     sx_buffer *b = e->m->bscratch;
     enc_normw(e, barg(b, B_X), R->norm, barg(b, B_xn), T * HC, H, H, H, H, true, HC);
@@ -2482,18 +2425,13 @@ static Err chunk_encode(Model *m, Session *s, size_t T, sx_buffer *trace, bool a
     if (ple != NULL) enc_copy(ep, barg(stg, CH * H), barg(m->bscratch, B_pe), T * CONFIG_PLE_EMBED_DIM);
     // small chunks (verification, SAETTA_SMALL_FUSED=0 to compare): the decode fusions
     bool small = T <= SMALL && trace == NULL && small_fused();
-    // prompt chunks: each block's stream add fused with the next residual's norm (hc_fused)
-    bool fused = !small && hc_fused(m, T);
     bool normed = false;
     for (size_t li = 0; li < NLAYERS; li++) {
         const Layer *L = &m->layers[li];
         if (L->ple) enc_ple_t(ep, L->ple, s, T);
         if (small)
             enc_residual_s(ep, &L->attn_hc, T, normed);
-        else if (fused) {
-            if (!normed) enc_hc_norm_h(ep, &L->attn_hc, T, false);
-            enc_residual_tf(ep, &L->attn_hc, T);
-        } else
+        else
             enc_residual_t(ep, &L->attn_hc, T);
         if (L->gdn)
             enc_gdn_t(ep, L->gdn, s, T);
@@ -2502,21 +2440,16 @@ static Err chunk_encode(Model *m, Session *s, size_t T, sx_buffer *trace, bool a
         if (small) {
             enc_hc_add_norm_s(ep, &L->mlp_hc, T);
             enc_residual_s(ep, &L->mlp_hc, T, true);
-        } else if (fused) {
-            enc_hc_norm_h(ep, &L->mlp_hc, T, true);
-            enc_residual_tf(ep, &L->mlp_hc, T);
         } else {
             enc_hc_add_t(ep, T);
             enc_residual_t(ep, &L->mlp_hc, T);
         }
         enc_moe_t(ep, &L->moe, T);
-        if (small || fused) {
+        if (small) {
             const Residual *nxt =
                 li + 1 < NLAYERS ? (m->layers[li + 1].ple == NULL ? &m->layers[li + 1].attn_hc : NULL) : NULL;
-            if (nxt && small)
+            if (nxt)
                 enc_hc_add_norm_s(ep, nxt, T);
-            else if (nxt)
-                enc_hc_norm_h(ep, nxt, T, true);
             else
                 enc_hc_add_t(ep, T);
             normed = nxt != NULL;

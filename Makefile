@@ -86,8 +86,10 @@ verify: $(BIN)
 	@for g in $(GOLDENS_INKLING); do d="$(dir $(abspath $(GOLDEN)))$$g"; \
 	  if [ -d "$$d" ] && [ -d "$(INKLING_PACK)" ]; then echo "verify: $$d"; SAETTA_PACK="$(INKLING_PACK)" $(BIN) verify "$$d" || exit 1; \
 	  elif [ -d "$$d" ]; then echo "verify: no Inkling pack at $(INKLING_PACK), $$g skipped"; fi; done
-	@for g in $(GOLDENS_ORNITH); do d="$(dir $(abspath $(GOLDEN)))$$g"; \
-	  if [ -d "$$d" ]; then echo "verify: $$d"; env -u SAETTA_PACK $(BIN) verify "$$d" || exit 1; fi; done
+	@for g in $(GOLDENS_ORNITH); do d="$(dir $(abspath $(GOLDEN)))$$g"; [ -d "$$d" ] || continue; \
+	  p=$$(sed -n 's/.*"pack_path": *"\([^"]*\)".*/\1/p' "$$d/manifest.json" | head -1); \
+	  if [ -n "$$p" ] && [ ! -d "$(MODELS)/$$p" ]; then echo "verify: no pack at $(MODELS)/$$p, $$g skipped"; continue; fi; \
+	  echo "verify: $$d"; env -u SAETTA_PACK $(BIN) verify "$$d" || exit 1; done
 
 # The commit hook's check: one golden per model family in QUICK (flash, 27b, inkling, ornith;
 # default all four), the fastest of each: the Coder (or GOLDEN, the full Flash-Next, without the

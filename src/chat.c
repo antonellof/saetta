@@ -150,6 +150,14 @@ static void py_str(Buf *o, const JValue *v) {
     double x = 0;
     if (v->kind == J_FLOAT) x = v->f;
     else if (v->kind == J_NUMBER_STRING) {
+        // an integer literal past f64's range is still an int in Python: its digits, not inf
+        bool is_float = false;
+        for (size_t i = 0; i < v->s.len; i++)
+            if (v->s.ptr[i] == '.' || v->s.ptr[i] == 'e' || v->s.ptr[i] == 'E') is_float = true;
+        if (!is_float) {
+            py_number(o, v);
+            return;
+        }
         char nb[400];
         const size_t nl = MIN(v->s.len, sizeof nb - 1);
         memcpy(nb, v->s.ptr, nl);

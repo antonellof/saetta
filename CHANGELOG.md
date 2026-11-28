@@ -7,7 +7,7 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ### Fixed
 
-- Long prompts on the models with Gated DeltaNet layers (Qwen3.8-Flash-Next, Qwen3.8-27B, Ornith-1.5): the layers' state decay is applied without the rounding of exp(g) to 32 bits, which, for the heads that keep their state over hundreds of thousands of tokens, pushed the state the same way at every token. On a 5,214-token prompt the largest layer error against the reference fell from 1.6e-4 to 7.5e-6 (Ornith-1.5-35B-A3B).
+- Long prompts on the models with Gated DeltaNet layers: the layers' state decay is applied without rounding exp(g) to 32 bits, which, for the heads that keep their state over hundreds of thousands of tokens, pushed the state the same way at every token. On a 5,214-token prompt with Ornith-1.5-35B-A3B, the largest layer error against the reference fell from 1.6e-4 to 7.5e-6 while decoding and from 1.5e-4 to 1.3e-5 while reading the prompt. The kernel is the same for Qwen3.8-Flash-Next and Qwen3.8-27B, whose checks pass as before; their long prompts were not measured.
 - Numbers in tool-call arguments of earlier turns are written into the prompt the way the chat template writes them (`1e3` as `1000.0`, as a server that parses the arguments does), not as the client spelled them.
 
 ### Added

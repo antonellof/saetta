@@ -111,6 +111,17 @@ void sx_cmd_commit(sx_cmd *c);
 int sx_cmd_wait(sx_cmd *c, char *err, size_t err_cap);
 void sx_cmd_discard(sx_cmd *c);
 
+// Buffer to buffer copies on the GPU (one blit pass on the device's queue, after the command
+// buffers committed before it), committed and waited for. Returns 0, or nonzero with err set.
+typedef struct {
+    sx_buffer *src;
+    size_t src_off;
+    sx_buffer *dst;
+    size_t dst_off;
+    size_t len;
+} sx_copy;
+int sx_copy_sync(sx_device *d, const sx_copy *ops, size_t n, char *err, size_t err_cap);
+
 // --- events (MTLSharedEvent) --------------------------------------------------
 // A counter shared by the GPU and the CPU, for a command buffer that stops mid-way until the
 // host has done something (streamed experts: the host maps the router's choice to cache slots

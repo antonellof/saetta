@@ -850,13 +850,8 @@ kernel void ix_score_sg(device const float *q [[buffer(0)]], device const float 
 // ix_select_row: the K-th largest value is the same threshold the 32-pass bitwise search
 // finds, so the selected set and its order are identical. nb <= 1024 * RS_MAX.
 constant constexpr uint RS_MAX = 64;
-kernel void ix_select_rx(device const float *scores [[buffer(0)]], device uint *sel [[buffer(1)]], device uint *cnt [[buffer(2)]],
-                         constant uint4 &p [[buffer(3)]] /* nb, k, ratio, n tokens */,
-                         uint tid [[thread_position_in_threadgroup]], uint nt [[threads_per_threadgroup]]) {
-    threadgroup uint sh[32];
-    threadgroup atomic_uint hist[256];
-    threadgroup uint pick[2];
-    const uint nb = p.x, K = p.y, cr = p.z, n = p.w;
+inline void ix_select_rx_row(device const float *scores, device uint *sel, device uint *cnt, uint nb, uint K, uint cr, uint n,
+                             uint tid, uint nt, threadgroup uint *sh, threadgroup atomic_uint *hist, threadgroup uint *pick) {
     const uint per = (nb + nt - 1) / nt, lo = min(nb, tid * per), hi = min(nb, lo + per);
     uint v[RS_MAX];
     for (uint i = 0; i < hi - lo; i++) v[i] = ordered(scores[lo + i]);
@@ -903,4 +898,27 @@ kernel void ix_select_rx(device const float *scores [[buffer(0)]], device uint *
         for (uint t = nb * cr; t < n; t++) sel[s++] = t;
         cnt[0] = s;
     }
+}
+
+kernel void ix_select_rx(device const float *scores [[buffer(0)]], device uint *sel [[buffer(1)]], device uint *cnt [[buffer(2)]],
+                         constant uint4 &p [[buffer(3)]] /* nb, k, ratio, n tokens */,
+                         uint tid [[thread_position_in_threadgroup]], uint nt [[threads_per_threadgroup]]) {
+    threadgroup uint sh[32];
+    threadgroup atomic_uint hist[256];
+    threadgroup uint pick[2];
+    ix_select_rx_row(scores, sel, cnt, p.x, p.y, p.z, p.w, tid, nt, sh, hist, pick);
+}
+
+// ix_select_t with the radix select: one threadgroup per token t of a prompt chunk (same lists
+// as ix_select_t: the threshold and the tie order are those of ix_select_row). nb <= 1024 * RS_MAX.
+kernel void ix_select_rx_t(device const float *scores [[buffer(0)]], device uint *sel [[buffer(1)]], device uint *cnt [[buffer(2)]],
+                           constant uint4 &p [[buffer(3)]] /* pos0, k, ratio, row stride */, constant uint &maxsel [[buffer(4)]],
+                           uint t [[threadgroup_position_in_grid]], uint tid [[thread_position_in_threadgroup]],
+                           uint nt [[threads_per_threadgroup]]) {
+    threadgroup uint sh[32];
+    threadgroup atomic_uint hist[256];
+    threadgroup uint pick[2];
+    const uint n = p.x + t + 1, nb = n / p.z;
+    if (nb <= p.y) return;
+    ix_select_rx_row(scores + (ulong)t * p.w, sel + (ulong)t * maxsel, cnt + t, nb, p.y, p.z, n, tid, nt, sh, hist, pick);
 }

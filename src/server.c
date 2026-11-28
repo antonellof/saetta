@@ -2383,6 +2383,19 @@ static const char *basename_of(Arena *a, const char *dir) {
     return arena_strndup(a, dir + b, n - b);
 }
 
+// SAETTA_PREREAD=0 / 1 turns the n-gram pre-read off / on; by default on when this Mac's memory
+// holds the whole pack (n-gram table included) with PREREAD_ROOM_GB to spare: the Coder on 128 GB
+// (75.7 + 32 GiB), not the full pack (105.5 GiB), whose first request took 6.7 to 8.5 s with the
+// pre-read against 2.8 to 3.6 s without on a warm cache (decisions.md 2026-11-28): there the 32 GB
+// read competes with the weights for memory.
+#define PREREAD_ROOM_GB 32
+static bool ngram_preread_on(const Pack *pack) {
+    const char *v = getenv("SAETTA_PREREAD");
+    if (v) return strcmp(v, "0") != 0;
+    const uint64_t gib = 1ull << 30, ram = fit_ram_bytes();
+    return fit_pack_paged_bytes(pack) > 0 && ram >= fit_pack_bytes(pack) + (uint64_t)PREREAD_ROOM_GB * gib;
+}
+
 // The engine of a server (see server.h): the pack, the model, its LoRA adapters, the tokenizer,
 // the conversations sized to this Mac's memory, sampling state. Shared by server_serve and the
 // in-process callers (Saetta Code).
@@ -2402,6 +2415,10 @@ static Err engine_open(Arena *arena, const char *dir, const char *const *loras, 
     TRY(gpu_init(arena, pack, g));
     // first GPU touch of the mapped pack (not the n-gram table), here instead of on the first request
     TRY(gpu_warm_except(g, pack, "ngram_embedding"));
+    // the n-gram table (Flash-Next, 32 to 38 GB) read once into the file cache in the background
+    // when the whole pack fits with room to spare, so prompts read its rows from memory, not by
+    // page faults from the SSD (a cold table made a 2K-token first request 13.6 s instead of 3.5)
+    if (ngram_preread_on(pack)) pack_preread_start(pack, "ngram_embedding");
     Model *m;
     TRY(model_load(arena, pack, g, &m));
     base_id = reply_id = model_info(m)->id;

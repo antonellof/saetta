@@ -210,7 +210,6 @@ static Err gen_load(Gpu *g, Gen *r) {
     if (gpu_pipeline(g, qgen_mpp_src, "qmmh_gen", &r->qmmh)) r->qmmh = NULL;
     if (gpu_pipeline(g, qgen_mpp_src, "qmmh_g_gen", &r->qmmh_g)) r->qmmh_g = NULL;
     if (gpu_pipeline(g, qgen_mpp_src, "qmmh_gu_g_gen", &r->qmmh_gu_g)) r->qmmh_gu_g = NULL;
-    if (gpu_pipeline(g, qgen_mpp_src, "mmh_dense_dq_gen", &r->mmh_dq)) r->mmh_dq = NULL;
     return OK;
 }
 
@@ -273,7 +272,6 @@ Err model_load(Arena *arena, const Pack *pack, Gpu *g, Model **out) {
                 if (gpu_pipeline(g, mpp_src, "dq_bf16_f16", &mp.dq_bf16)) mp.dq_bf16 = NULL;
                 if (gpu_pipeline(g, mpp_src, "mmh_dense", &mp.mmh)) mp.mmh = NULL;
                 if (gpu_pipeline(g, mpp_src, "mmh_dense_pair", &mp.mmh_pair)) mp.mmh_pair = NULL;
-                if (gpu_pipeline(g, mpp_src, "mmh_dense_dq_4_32", &mp.mmh_dq)) mp.mmh_dq = NULL;
                 if (mp.dq == NULL || mp.mmh == NULL) {
                     dbg("model: f16 GEMM path unavailable, dense prompt matmuls stay fused\n");
                     mp.dq = NULL;
@@ -535,10 +533,10 @@ static void skip_init(void) {
     skip.ix = strstr(v, "ix") != NULL;
 }
 
-#define NGEN 16
+#define NGEN 15
 static const char *const gen_names[NGEN] = {"mv",   "expert", "multi", "gate_up",     "gate_up_sh", "down_sh", "up_mix",
                                             "rows1", "rows",  "qmm",   "qmm_grouped", "dq",         "qmmh",    "qmmh_g",
-                                            "qmmh_gu_g", "mmh_dq"};
+                                            "qmmh_gu_g"};
 // Field index of p in Gen, or -1.
 static int gen_index(const Gen *g, const sx_pipeline *p) {
     if (g->mv == p) return 0;
@@ -559,7 +557,6 @@ static int gen_index(const Gen *g, const sx_pipeline *p) {
     if (g->qmmh == p) return 12;
     if (g->qmmh_g == p) return 13;
     if (g->qmmh_gu_g == p) return 14;
-    if (g->mmh_dq == p) return 15;
     return -1;
 }
 
@@ -614,7 +611,7 @@ void model_prof_reset(void) {
 static void prof_add(Model *m, sx_pipeline *p, double s) {
     if (m->mpp) {
         const Mpp *mp = m->mpp;
-        int k = (p == mp->dense || p == mp->mmh || p == mp->mmh_pair || p == mp->mmh_dq) ? 0
+        int k = (p == mp->dense || p == mp->mmh || p == mp->mmh_pair) ? 0
                 : (p == mp->grouped || p == mp->grouped_gu)           ? 1
                 : (p == mp->to_half || p == mp->dq)                   ? 2
                                                                       : -1;
@@ -1300,12 +1297,6 @@ static void enc_mm_grouped(Enc *e, const Linear *l, sx_arg x, sx_arg y, size_t T
     enc_d(e, m->p.mmg4, args, 10, (dims[1] + 31) / 32, (T * TOPK + 31) / 32 + NE, 128);
 }
 
-static bool small_dq_off(void) {
-    static int v = -1;
-    if (v < 0) v = getenv("SAETTA_SMALL_DQ_OFF") != NULL && strcmp(getenv("SAETTA_SMALL_DQ_OFF"), "0") != 0;
-    return v;
-}
-
 // Whether a prompt chunk's matmul with l unpacks W to f16 in B.wh for the f16 GEMM (enc_mm).
 static bool unpacks_f16(const Model *m, const Linear *l, size_t T) {
     if (T <= SMALL || !m->fast_prefill || l->bits == 16 || (l->bits == 8 && l->out_features <= 512)) return false;
@@ -1337,7 +1328,6 @@ static bool enc_mm_pair(Enc *e, const Linear *a, const Linear *b, sx_arg x, sx_a
     static int off = -1;
     if (off < 0) off = getenv("SAETTA_PAIR_OFF") != NULL && strcmp(getenv("SAETTA_PAIR_OFF"), "0") != 0;
     if (off || skip.dense || m->mpp == NULL || m->mpp->mmh_pair == NULL || a->in_features != b->in_features ||
-        (T <= 64 && m->mpp->mmh_dq != NULL && !small_dq_off()) ||
         !unpacks_f16(m, a, T) || !unpacks_f16(m, b, T) ||
         (size_t)a->in_features * (a->out_features + b->out_features) > 12288 * 2560)
         return false;
@@ -1410,16 +1400,6 @@ static void enc_mm(Enc *e, const Linear *l, sx_arg x, sx_arg y, size_t T) {
         uint32_t q[2] = {l->bits, l->group_size};
         bool gen = !is4_32(l);
         if (mp->mmh && (size_t)dims[0] * dims[1] <= 12288 * 2560 && (!gen || m->gen->dq != NULL)) {
-            // a chunk of at most 64 tokens: unpack and GEMM in one dispatch, tile by tile (the same
-            // values and results; SAETTA_SMALL_DQ_OFF=1 keeps two)
-            sx_pipeline *one = gen ? m->gen->mmh_dq : mp->mmh_dq;
-            if (T <= 64 && one != NULL && !small_dq_off()) {
-                sx_arg c[9] = {args[0], args[1], args[2], barg(m->bscratch, B_xh), barg(m->bscratch, B_wh), y,
-                               gpu_bytes_arg(dims, 12), args[6], BYTES(q)};
-                enc_d(e, one, c, gen ? 9 : 8, (dims[1] + 31) / 32, 1, 128);
-                enc_out_writes_range(e, y, T * dims[1]);
-                return;
-            }
             // unpack W to f16 in B.wh (one thread per 8 weights), then the f16 GEMM
             uint32_t dq[2] = {dims[0], dims[1]};
             if (gen) {

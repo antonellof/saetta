@@ -396,25 +396,19 @@ kernel void ix_score_mma(device const half *qh [[buffer(0)]], device const half 
 // dense matrix into its own f16 buffer per chunk, then matmul2d reads both operands from
 // device memory (the probe measured 63 TFLOP/s for that shape; the fused tile-dequant kernel
 // above reaches about 47). wh [N][K] half; one thread per 8 weights (one 32-bit word).
-// Word e (8 weights) of W [N][K] to f16 at wh[2e], wh[2e + 1].
-inline void dq8_4_32(device const uchar *w, device const uchar *scales, device const uchar *biases, device half4 *wh, uint K,
-                     uint e) {
-    const uint words = K / 8;
-    const uint n = e / words, kw = e % words, g = (kw * 8) / 32, groups = K / 32;
-    const ulong addr = (ulong)(w + (ulong)n * (K / 2) + kw * 4);
-    const uint sh = uint(addr & 3);
-    device const uint *q = (device const uint *)(addr - sh);
-    const uint x = sh == 0 ? q[0] : ((q[0] >> (8 * sh)) | (q[1] << (32 - 8 * sh)));
-    const half s = half(bf16_mp(scales, n * groups + g)), b = half(bf16_mp(biases, n * groups + g));
-    wh[e * 2] = half4(half(x & 15u), half((x >> 4) & 15u), half((x >> 8) & 15u), half((x >> 12) & 15u)) * s + b;
-    wh[e * 2 + 1] = half4(half((x >> 16) & 15u), half((x >> 20) & 15u), half((x >> 24) & 15u), half(x >> 28)) * s + b;
-}
-
 kernel void dq_f16_4_32(device const uchar *w [[buffer(0)]], device const uchar *scales [[buffer(1)]], device const uchar *biases [[buffer(2)]],
                         device half4 *wh [[buffer(3)]], constant uint2 &d [[buffer(4)]] /* K, N */, constant uint *shift [[buffer(5)]],
                         uint e [[thread_position_in_grid]]) {
-    if (e >= d.y * (d.x / 8)) return;
-    dq8_4_32(w + shift[0], scales + shift[1], biases + shift[2], wh, d.x, e);
+    const uint K = d.x, words = K / 8;
+    if (e >= d.y * words) return;
+    const uint n = e / words, kw = e % words, g = (kw * 8) / 32, groups = K / 32;
+    const ulong addr = (ulong)(w + shift[0] + (ulong)n * (K / 2) + kw * 4);
+    const uint sh = uint(addr & 3);
+    device const uint *q = (device const uint *)(addr - sh);
+    const uint x = sh == 0 ? q[0] : ((q[0] >> (8 * sh)) | (q[1] << (32 - 8 * sh)));
+    const half s = half(bf16_mp(scales + shift[1], n * groups + g)), b = half(bf16_mp(biases + shift[2], n * groups + g));
+    wh[e * 2] = half4(half(x & 15u), half((x >> 4) & 15u), half((x >> 8) & 15u), half((x >> 12) & 15u)) * s + b;
+    wh[e * 2 + 1] = half4(half((x >> 16) & 15u), half((x >> 20) & 15u), half((x >> 24) & 15u), half(x >> 28)) * s + b;
 }
 
 // Y[M][N] float = X[M][K] half . Wh[N][K]^T; tile 64 (M) x 32 (N) on one simdgroup (the fast
@@ -431,34 +425,6 @@ kernel void mmh_dense(device half *X [[buffer(0)]], device half *Wh [[buffer(1)]
     auto mX = tX.slice(0, tg.y * 64);
     auto mW = tW.slice(0, tg.x * 32);
     auto mY = tY.slice(tg.x * 32, tg.y * 64);
-    op.run(mX, mW, mY);
-}
-
-// Short prompt chunks (M <= 64 rows, one row tile): dq_f16_4_32 and mmh_dense in one dispatch.
-// Threadgroup x unpacks W rows 32x .. 32x+31 into Wh (device memory, as dq_f16_4_32 writes them),
-// then its first simdgroup runs mmh_dense's tile on them: the same f16 values and the same op,
-// so the same results, while the unpacked rows are still in the GPU's caches (the separate
-// unpack wrote all of the chunk's dense weights, about 8 GB, and read them back). Grid
-// (ceil(N / 32), 1), 128 threads. dims = (K, N, M).
-kernel void mmh_dense_dq_4_32(device const uchar *w [[buffer(0)]], device const uchar *scales [[buffer(1)]],
-                              device const uchar *biases [[buffer(2)]], device half *X [[buffer(3)]], device half *Wh [[buffer(4)]],
-                              device float *Y [[buffer(5)]], constant uint3 &dims [[buffer(6)]], constant uint *shift [[buffer(7)]],
-                              uint2 tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],
-                              uint sg [[simdgroup_index_in_threadgroup]]) {
-    const uint K = dims.x, N = dims.y, words = K / 8, n0 = tg.x * 32, n1 = min(N, n0 + 32u);
-    for (uint e = n0 * words + tid; e < n1 * words; e += 128)
-        dq8_4_32(w + shift[0], scales + shift[1], biases + shift[2], (device half4 *)Wh, K, e);
-    threadgroup_barrier(mem_flags::mem_device);
-    if (sg != 0) return;
-    using T2 = dextents<int32_t, 2>;
-    tensor<device half, T2, tensor_inline> tX(X, T2(K, dims.z));
-    tensor<device half, T2, tensor_inline> tW(Wh, T2(K, N));
-    tensor<device float, T2, tensor_inline> tY(Y, T2(N, dims.z));
-    constexpr auto desc = matmul2d_descriptor(64, 32, static_cast<int>(dynamic_extent), false, true, false);
-    matmul2d<desc, execution_simdgroups<1>> op;
-    auto mX = tX.slice(0, 0);
-    auto mW = tW.slice(0, n0);
-    auto mY = tY.slice(n0, 0);
     op.run(mX, mW, mY);
 }
 

@@ -4,9 +4,7 @@
 // inject in one dispatch) against two mmh_dense dispatches, bit for bit; the routed experts'
 // fused gate, up and SwiGLU (qmmh_gu_g_4_32, qmmh_gu_g_gen) against the two grouped matmuls and
 // swiglu_h, bit for bit; the indexer scores on the accelerators from half pairs (ix_score_mma)
-// against an f64 reference and the f32 kernel (ix_score_t), and bit for bit across tilings; the
-// short-chunk unpack and GEMM in one dispatch (mmh_dense_dq_*) against dq_f16_* then mmh_dense,
-// bit for bit.
+// against an f64 reference and the f32 kernel (ix_score_t), and bit for bit across tilings.
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -241,50 +239,4 @@ TEST(prefill_ix_score_mma_is_f32_level_and_tiling_independent) {
     EXPECT(tiling_diff == 0);
     sx_buffer *bs[] = {qb, kb, qs, ks, s0, s1, s2};
     for (size_t i = 0; i < COUNT(bs); i++) sx_buffer_release(bs[i]);
-}
-
-TEST(prefill_short_chunk_unpack_gemm_matches_two_dispatches_bitwise) {
-    static Arena ar;
-    QgenCtx x;
-    EXPECT_OK(qgen_ctx_init(&ar, &x));
-    sx_pipeline *mm;
-    if (qgen_ctx_pipe(&x, mpp_src, "mmh_dense", &mm)) SKIP("no tensor ops on this GPU");
-    static const uint32_t cfgs[][2] = {{4, 32}, {4, 64}, {5, 64}, {6, 64}, {8, 64}, {8, 128}};
-    static const uint32_t shapes[][3] = {{2560, 640, 23}, {1024, 100, 10}, {512, 64, 64}, {2560, 4, 37}};
-    for (size_t ci = 0; ci < COUNT(cfgs); ci++)
-        for (size_t si = 0; si < COUNT(shapes); si++) {
-            const bool fast = cfgs[ci][0] == 4 && cfgs[ci][1] == 32;
-            const char *src = fast ? mpp_src : qgen_mpp_src;
-            sx_pipeline *dq, *one;
-            EXPECT_OK(qgen_ctx_pipe(&x, src, fast ? "dq_f16_4_32" : "dq_f16_gen", &dq));
-            EXPECT_OK(qgen_ctx_pipe(&x, src, fast ? "mmh_dense_dq_4_32" : "mmh_dense_dq_gen", &one));
-            const uint32_t K = shapes[si][0], N = shapes[si][1], M = shapes[si][2];
-            uint32_t offs[3];
-            qgen_offs_for(ci + si, 0, offs);
-            QgenMat w;
-            EXPECT_OK(qgen_ctx_mat(&x, 1, N, K, cfgs[ci], offs, &w));
-            sx_buffer *xb, *wh0, *wh1, *y0, *y1;
-            EXPECT_OK(qgen_ctx_halfs(&x, (size_t)M * K, &xb));
-            EXPECT_OK(gpu_new_buffer(&x.g, (size_t)N * K * 2, &wh0));
-            EXPECT_OK(gpu_new_buffer(&x.g, (size_t)N * K * 2, &wh1));
-            EXPECT_OK(gpu_new_buffer(&x.g, (size_t)M * N * 4, &y0));
-            EXPECT_OK(gpu_new_buffer(&x.g, (size_t)M * N * 4, &y1));
-            sx_arg a[3];
-            qgen_mat_args(&w, a);
-            uint32_t d2[2] = {K, N}, d3[3] = {K, N, M}, q[2] = {cfgs[ci][0], cfgs[ci][1]};
-            sx_arg ad[] = {a[0], a[1], a[2], gpu_buf_arg(wh0), gpu_bytes_arg(d2, 8), gpu_bytes_arg(w.sh, 12), gpu_bytes_arg(q, 8)};
-            EXPECT_OK(qgen_ctx_run(&x, dq, ad, fast ? 6 : 7, (N * K / 8 + 255) / 256, 1, 256));
-            sx_arg am[] = {gpu_buf_arg(xb), gpu_buf_arg(wh0), gpu_buf_arg(y0), gpu_bytes_arg(d3, 12)};
-            EXPECT_OK(qgen_ctx_run(&x, mm, am, 4, (N + 31) / 32, (M + 63) / 64, 32));
-            sx_arg ao[] = {a[0], a[1], a[2], gpu_buf_arg(xb), gpu_buf_arg(wh1), gpu_buf_arg(y1), gpu_bytes_arg(d3, 12),
-                           gpu_bytes_arg(w.sh, 12), gpu_bytes_arg(q, 8)};
-            EXPECT_OK(qgen_ctx_run(&x, one, ao, fast ? 8 : 9, (N + 31) / 32, 1, 128));
-            bool same = memcmp(sx_buffer_contents(y0), sx_buffer_contents(y1), (size_t)M * N * 4) == 0;
-            if (!same) dbg("mmh_dense_dq %u/%u K %u N %u M %u: DIFFERENT\n", cfgs[ci][0], cfgs[ci][1], K, N, M);
-            EXPECT(same);
-            qgen_mat_deinit(&w);
-            sx_buffer *bs[] = {xb, wh0, wh1, y0, y1};
-            for (size_t i = 0; i < COUNT(bs); i++) sx_buffer_release(bs[i]);
-        }
-    dbg("mmh_dense_dq: checked against dq + mmh_dense\n");
 }

@@ -125,7 +125,6 @@ typedef struct {
 typedef struct {
     sx_pipeline *dense, *grouped, *to_half, *qsa, *dq, *mmh, *dq_bf16, *mmh_pair, *grouped_gu;
     sx_pipeline *split_half, *ix_mma; // indexer scores of prompt chunks (NULL: ix_score_t)
-    sx_pipeline *mmh_dq;              // dq + mmh in one dispatch for chunks of at most 64 tokens
 } Mpp;
 
 // Run-time (bits, group) kernels (src/qgen.h) for tensors outside the 4/32 and 8/64 fast
@@ -137,7 +136,7 @@ typedef struct {
     sx_pipeline *rows1[MODEL_SMALL + 1];
     sx_pipeline *rows[MODEL_SMALL + 1];
     sx_pipeline *qmm, *qmm_grouped;
-    sx_pipeline *dq, *qmmh, *qmmh_g, *qmmh_gu_g, *mmh_dq; // NULL when they do not compile
+    sx_pipeline *dq, *qmmh, *qmmh_g, *qmmh_gu_g; // NULL when they do not compile
 } Gen;
 
 

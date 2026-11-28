@@ -165,35 +165,6 @@ inline void qg_dq8(device const uchar *w, device const uchar *scales, device con
     wh[e * 2 + 1] = half4(qb) * s + b;
 }
 
-// mmh_dense_dq_4_32 (qmm_mpp.metal: unpack and f16 GEMM of a short chunk in one dispatch, the same
-// results as dq_f16_gen then mmh_dense) at run-time (bits, group) q. Grid (ceil(N / 32), 1), 128
-// threads. dims = (K, N, M).
-kernel void mmh_dense_dq_gen(device const uchar *w [[buffer(0)]], device const uchar *scales [[buffer(1)]],
-                             device const uchar *biases [[buffer(2)]], device half *X [[buffer(3)]], device half *Wh [[buffer(4)]],
-                             device float *Y [[buffer(5)]], constant uint3 &dims [[buffer(6)]], constant uint *shift [[buffer(7)]],
-                             constant uint2 &q [[buffer(8)]],
-                             uint2 tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],
-                             uint sg [[simdgroup_index_in_threadgroup]]) {
-    const uint K = dims.x, N = dims.y, words = K / 8, n0 = tg.x * 32, n1 = min(N, n0 + 32u);
-    device half4 *wh = (device half4 *)Wh;
-    for (uint e = n0 * words + tid; e < n1 * words; e += 128) {
-        QG_BITS(q.x, qg_dq8<B>(w + shift[0], scales + shift[1], biases + shift[2], wh, K, ctz(q.y), e),
-                wh[e * 2] = half4(NAN); wh[e * 2 + 1] = half4(NAN))
-    }
-    threadgroup_barrier(mem_flags::mem_device);
-    if (sg != 0) return;
-    using T2 = dextents<int32_t, 2>;
-    tensor<device half, T2, tensor_inline> tX(X, T2(K, dims.z));
-    tensor<device half, T2, tensor_inline> tW(Wh, T2(K, N));
-    tensor<device float, T2, tensor_inline> tY(Y, T2(N, dims.z));
-    constexpr auto desc = matmul2d_descriptor(64, 32, static_cast<int>(dynamic_extent), false, true, false);
-    matmul2d<desc, execution_simdgroups<1>> op;
-    auto mX = tX.slice(0, 0);
-    auto mW = tW.slice(0, n0);
-    auto mY = tY.slice(n0, 0);
-    op.run(mX, mW, mY);
-}
-
 kernel void dq_f16_gen(device const uchar *w [[buffer(0)]], device const uchar *scales [[buffer(1)]], device const uchar *biases [[buffer(2)]],
                        device half4 *wh [[buffer(3)]], constant uint2 &d [[buffer(4)]] /* K, N */, constant uint *shift [[buffer(5)]],
                        constant uint2 &q [[buffer(6)]],

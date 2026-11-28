@@ -267,6 +267,7 @@ Err model_load(Arena *arena, const Pack *pack, Gpu *g, Model **out) {
                 if (gpu_pipeline(g, mpp_src, "dq_f16_4_32", &mp.dq)) mp.dq = NULL;
                 if (gpu_pipeline(g, mpp_src, "dq_bf16_f16", &mp.dq_bf16)) mp.dq_bf16 = NULL;
                 if (gpu_pipeline(g, mpp_src, "mmh_dense", &mp.mmh)) mp.mmh = NULL;
+                if (gpu_pipeline(g, mpp_src, "mmh_dense_pair", &mp.mmh_pair)) mp.mmh_pair = NULL;
                 if (mp.dq == NULL || mp.mmh == NULL) {
                     dbg("model: f16 GEMM path unavailable, dense prompt matmuls stay fused\n");
                     mp.dq = NULL;
@@ -604,7 +605,7 @@ void model_prof_reset(void) {
 static void prof_add(Model *m, sx_pipeline *p, double s) {
     if (m->mpp) {
         const Mpp *mp = m->mpp;
-        int k = (p == mp->dense || p == mp->mmh) ? 0 : p == mp->grouped ? 1 : (p == mp->to_half || p == mp->dq) ? 2 : -1;
+        int k = (p == mp->dense || p == mp->mmh || p == mp->mmh_pair) ? 0 : p == mp->grouped ? 1 : (p == mp->to_half || p == mp->dq) ? 2 : -1;
         if (k >= 0) {
             prof.mpp_secs[k] += s;
             prof.mpp_count[k] += 1;
@@ -1239,6 +1240,51 @@ static void enc_mm_grouped(Enc *e, const Linear *l, sx_arg x, sx_arg y, size_t T
     enc_d(e, m->p.mmg4, args, 10, (dims[1] + 31) / 32, (T * TOPK + 31) / 32 + NE, 128);
 }
 
+// Whether a prompt chunk's matmul with l unpacks W to f16 in B.wh for the f16 GEMM (enc_mm).
+static bool unpacks_f16(const Model *m, const Linear *l, size_t T) {
+    if (T <= SMALL || !m->fast_prefill || l->bits == 16 || (l->bits == 8 && l->out_features <= 512)) return false;
+    const Mpp *mp = m->mpp;
+    return mp->mmh && (size_t)l->in_features * l->out_features <= 12288 * 2560 && (is4_32(l) || (m->gen && m->gen->dq));
+}
+
+// W of l unpacked to f16 into B.wh from row row0 on (rows of in_features halves).
+static void enc_unpack_f16(Enc *e, const Linear *l, size_t row0) {
+    Model *m = e->m;
+    uint32_t sh[3], dq[2] = {(uint32_t)l->in_features, (uint32_t)l->out_features};
+    sx_arg w = TARG(l->weight, &sh[0]), sc = TARG(l->scales, &sh[1]), bi = TARG(l->biases, &sh[2]);
+    sx_arg dst = barg(m->bscratch, B_wh + row0 * l->in_features / 2);
+    if (!is4_32(l)) {
+        uint32_t q[2] = {l->bits, l->group_size};
+        sx_arg a[] = {w, sc, bi, dst, gpu_bytes_arg(dq, 8), gpu_bytes_arg(sh, 12), BYTES(q)};
+        D1(e, m->gen->dq, a, (size_t)dq[1] * dq[0] / 8);
+    } else {
+        sx_arg a[] = {w, sc, bi, dst, gpu_bytes_arg(dq, 8), gpu_bytes_arg(sh, 12)};
+        D1(e, m->mpp->dq, a, (size_t)dq[1] * dq[0] / 8);
+    }
+}
+
+// Y0 = X a^T and Y1 = X b^T for a prompt chunk, both unpacked into B.wh and run in one dispatch
+// (mmh_dense_pair: each tile as enc_mm's GEMM computes it); false (nothing encoded) when either
+// takes another path. SAETTA_PAIR_OFF=1 keeps two matmuls.
+static bool enc_mm_pair(Enc *e, const Linear *a, const Linear *b, sx_arg x, sx_arg y0, sx_arg y1, size_t T) {
+    Model *m = e->m;
+    static int off = -1;
+    if (off < 0) off = getenv("SAETTA_PAIR_OFF") != NULL && strcmp(getenv("SAETTA_PAIR_OFF"), "0") != 0;
+    if (off || skip.dense || m->mpp == NULL || m->mpp->mmh_pair == NULL || a->in_features != b->in_features ||
+        !unpacks_f16(m, a, T) || !unpacks_f16(m, b, T) ||
+        (size_t)a->in_features * (a->out_features + b->out_features) > 12288 * 2560)
+        return false;
+    enc_to_half(e, x, T * (size_t)a->in_features);
+    enc_unpack_f16(e, a, 0);
+    enc_unpack_f16(e, b, a->out_features);
+    uint32_t dims[4] = {(uint32_t)a->in_features, (uint32_t)a->out_features, (uint32_t)b->out_features, (uint32_t)T};
+    sx_arg c[] = {barg(m->bscratch, B_xh), barg(m->bscratch, B_wh), y0, y1, gpu_bytes_arg(dims, 16)};
+    D(e, m->mpp->mmh_pair, c, (dims[1] + 31) / 32 + (dims[2] + 31) / 32, (T + 63) / 64, 32);
+    enc_out_writes_range(e, y0, T * dims[1]);
+    enc_out_writes_range(e, y1, T * dims[2]);
+    return true;
+}
+
 // Y[T][out] = X[T][in] W^T
 static void enc_mm(Enc *e, const Linear *l, sx_arg x, sx_arg y, size_t T) {
     if (skip.dense) return;
@@ -1351,9 +1397,12 @@ static void enc_mm(Enc *e, const Linear *l, sx_arg x, sx_arg y, size_t T) {
 static void enc_residual_t(Enc *e, const Residual *R, size_t T) {
     sx_buffer *b = e->m->bscratch;
     enc_normw(e, barg(b, B_X), R->norm, barg(b, B_xn), T * HC, H, H, H, H, true, HC);
-    enc_mm(e, &R->down, barg(b, B_xn), barg(b, B_low), T);
-    // inject reads xn too: right after down, while its half copy is still cached
-    if (R->has_inject) enc_mm(e, &R->inject, barg(b, B_xn), barg(b, B_r), T);
+    // down and inject read xn: one dispatch when both take the f16 GEMM, else inject right after
+    // down, while its half copy is still cached
+    if (!R->has_inject || !enc_mm_pair(e, &R->down, &R->inject, barg(b, B_xn), barg(b, B_low), barg(b, B_r), T)) {
+        enc_mm(e, &R->down, barg(b, B_xn), barg(b, B_low), T);
+        if (R->has_inject) enc_mm(e, &R->inject, barg(b, B_xn), barg(b, B_r), T);
+    }
     uint32_t n = (uint32_t)(T * LOW);
     float scale = 1.0f / (float)HC;
     sx_arg a[] = {barg(b, B_low), BYTES(n), BYTES(scale)};

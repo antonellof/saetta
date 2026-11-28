@@ -17,6 +17,7 @@ static const char *const engine_env_rows[] = {
     "SAETTA_PREP_VERIFY",    "SAETTA_QMMP",           "SAETTA_QSA_SIMD",       "SAETTA_SKIP",
     "SAETTA_SMALL_FUSED",    "SAETTA_SPEC",    "SAETTA_DSPARK",        "SAETTA_FEED",
     "SAETTA_GRAMMAR",
+    "SAETTA_PAIR_OFF",
 };
 
 // Read by the engine's files, and changing nothing a state holds. SAETTA_AHEAD (prefill ahead of the

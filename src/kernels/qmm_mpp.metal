@@ -285,6 +285,31 @@ kernel void mmh_dense(device half *X [[buffer(0)]], device half *Wh [[buffer(1)]
     op.run(mX, mW, mY);
 }
 
+// Two GEMMs on the same X in one dispatch (the residual's down and inject projections): Wh holds
+// the first matrix's N0 rows then the second's N1; threadgroup columns below ceil(N0 / 32) run the
+// first into Y0 [M][N0], the rest the second into Y1 [M][N1], each tile exactly as mmh_dense runs
+// it (same results). The 4-row inject alone gave the GPU 64 threadgroups over K = 10240 (1.2
+// TFLOP/s); here they run beside down's. grid (ceil(N0 / 32) + ceil(N1 / 32), ceil(M / 64)), 32
+// threads. dims = (K, N0, N1, M).
+kernel void mmh_dense_pair(device half *X [[buffer(0)]], device half *Wh [[buffer(1)]], device float *Y0 [[buffer(2)]],
+                           device float *Y1 [[buffer(3)]], constant uint4 &dims [[buffer(4)]],
+                           uint2 tg [[threadgroup_position_in_grid]]) {
+    using T2 = dextents<int32_t, 2>;
+    const int K = dims.x, N0 = dims.y, N1 = dims.z, M = dims.w;
+    const int c0 = (N0 + 31) / 32;
+    const bool second = (int)tg.x >= c0;
+    const int N = second ? N1 : N0, col = second ? (int)tg.x - c0 : (int)tg.x;
+    tensor<device half, T2, tensor_inline> tX(X, T2(K, M));
+    tensor<device half, T2, tensor_inline> tW(Wh + (second ? (ulong)N0 * K : 0ul), T2(K, N));
+    tensor<device float, T2, tensor_inline> tY(second ? Y1 : Y0, T2(N, M));
+    constexpr auto desc = matmul2d_descriptor(64, 32, static_cast<int>(dynamic_extent), false, true, false);
+    matmul2d<desc, execution_simdgroups<1>> op;
+    auto mX = tX.slice(0, tg.y * 64);
+    auto mW = tW.slice(0, col * 32);
+    auto mY = tY.slice(col * 32, tg.y * 64);
+    op.run(mX, mW, mY);
+}
+
 // A BF16 matrix [N][K] to f16 (the prompt-reading f16 GEMM reads it): exact for values in the
 // f16 normal range (routers). dims = (K, N).
 kernel void dq_bf16_f16(device const uchar *w [[buffer(0)]], device half *wh [[buffer(1)]], constant uint2 &d [[buffer(2)]],

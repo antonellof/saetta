@@ -1,6 +1,7 @@
 // Flash-Next prompt-chunk kernels against the kernels they replace, on random data (no pack
 // needed): the radix QSA block selection (ix_select_rx_t) against the 32-pass search
-// (ix_select_t), list for list.
+// (ix_select_t), list for list; the paired f16 GEMM (mmh_dense_pair, the residual's down and
+// inject in one dispatch) against two mmh_dense dispatches, bit for bit.
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +11,10 @@
 
 static const char dec_src[] = {
 #embed "../kernels/decode.metal"
+    , 0};
+
+static const char mpp_src[] = {
+#embed "../kernels/qmm_mpp.metal"
     , 0};
 
 TEST(prefill_ix_select_radix_matches_the_bitwise_search) {
@@ -62,6 +67,41 @@ TEST(prefill_ix_select_radix_matches_the_bitwise_search) {
         dbg("ix_select radix: pos0 %u T %u: %zu of %zu listed rows differ\n", pos0, T, bad, listed);
         EXPECT(bad == 0);
         sx_buffer *bs[] = {sc, s0, s1, c0, c1};
+        for (size_t i = 0; i < COUNT(bs); i++) sx_buffer_release(bs[i]);
+    }
+}
+
+TEST(prefill_mmh_pair_matches_two_dense_gemms_bitwise) {
+    static Arena ar;
+    QgenCtx x;
+    EXPECT_OK(qgen_ctx_init(&ar, &x));
+    sx_pipeline *one, *pair;
+    Err e = qgen_ctx_pipe(&x, mpp_src, "mmh_dense", &one);
+    if (e) SKIP("no tensor ops on this GPU");
+    EXPECT_OK(qgen_ctx_pipe(&x, mpp_src, "mmh_dense_pair", &pair));
+    // the residual's shape (K 10240, down 320, inject 4) and ragged ones
+    static const uint32_t cases[][4] = {{10240, 320, 4, 300}, {10240, 320, 4, 64}, {2560, 50, 7, 77}, {512, 32, 33, 130}};
+    for (size_t ci = 0; ci < COUNT(cases); ci++) {
+        const uint32_t K = cases[ci][0], N0 = cases[ci][1], N1 = cases[ci][2], M = cases[ci][3];
+        sx_buffer *xb, *wb, *y0, *y1, *r0, *r1;
+        EXPECT_OK(qgen_ctx_halfs(&x, (size_t)M * K, &xb));
+        EXPECT_OK(qgen_ctx_halfs(&x, (size_t)(N0 + N1) * K, &wb));
+        EXPECT_OK(gpu_new_buffer(&x.g, (size_t)M * N0 * 4, &y0));
+        EXPECT_OK(gpu_new_buffer(&x.g, (size_t)M * N1 * 4, &y1));
+        EXPECT_OK(gpu_new_buffer(&x.g, (size_t)M * N0 * 4, &r0));
+        EXPECT_OK(gpu_new_buffer(&x.g, (size_t)M * N1 * 4, &r1));
+        uint32_t d0[3] = {K, N0, M}, d1[3] = {K, N1, M}, dp[4] = {K, N0, N1, M};
+        sx_arg a0[] = {gpu_buf_arg(xb), gpu_buf_arg(wb), gpu_buf_arg(r0), gpu_bytes_arg(d0, 12)};
+        sx_arg a1[] = {gpu_buf_arg(xb), {wb, (size_t)N0 * K * 2, NULL, 0}, gpu_buf_arg(r1), gpu_bytes_arg(d1, 12)};
+        sx_arg ap[] = {gpu_buf_arg(xb), gpu_buf_arg(wb), gpu_buf_arg(y0), gpu_buf_arg(y1), gpu_bytes_arg(dp, 16)};
+        EXPECT_OK(qgen_ctx_run(&x, one, a0, 4, (N0 + 31) / 32, (M + 63) / 64, 32));
+        EXPECT_OK(qgen_ctx_run(&x, one, a1, 4, (N1 + 31) / 32, (M + 63) / 64, 32));
+        EXPECT_OK(qgen_ctx_run(&x, pair, ap, 5, (N0 + 31) / 32 + (N1 + 31) / 32, (M + 63) / 64, 32));
+        bool same = memcmp(sx_buffer_contents(y0), sx_buffer_contents(r0), (size_t)M * N0 * 4) == 0 &&
+                    memcmp(sx_buffer_contents(y1), sx_buffer_contents(r1), (size_t)M * N1 * 4) == 0;
+        dbg("mmh_dense_pair K %u N %u + %u M %u: %s\n", K, N0, N1, M, same ? "identical" : "DIFFERENT");
+        EXPECT(same);
+        sx_buffer *bs[] = {xb, wb, y0, y1, r0, r1};
         for (size_t i = 0; i < COUNT(bs); i++) sx_buffer_release(bs[i]);
     }
 }

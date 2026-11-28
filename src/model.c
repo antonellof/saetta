@@ -1510,8 +1510,10 @@ static void enc_gdn_t(Enc *e, const Gdn *G, Session *s, size_t T) {
     uint32_t qk[4] = {(uint32_t)NK, (uint32_t)DK, (uint32_t)KD, (uint32_t)CONV};
     sx_arg c[] = {barg(b, B_conv), gpu_bytes_arg(qk, 16)};
     D(e, m->p.gdn_qknorm, c, 2 * NK * T, 1, DK);
+    // save 2: the states after every token but the last (the live state is that one; session_roll_to
+    // to the chunk's end keeps it)
     GdnP gp = {(uint32_t)NK, (uint32_t)NV, (uint32_t)DK, (uint32_t)DV, (uint32_t)KD, (uint32_t)CONV, (uint32_t)T, EPS,
-               s->spec, (uint32_t)(n_gdn * NV * DK * DV)};
+               s->spec ? 2u : 0u, (uint32_t)(n_gdn * NV * DK * DV)};
     if (!skip.gdn) {
         sx_arg d[] = {barg(b, B_conv),
                       barg(b, B_ga),
@@ -2828,7 +2830,12 @@ void session_swap_conv(Session *s, Conv *cv) {
 
 bool session_roll_to(Session *s, size_t p, const uint32_t *toks) {
     if (s->chunk_t == 0 || p <= s->chunk_pos0 || p > s->chunk_pos0 + s->chunk_t || p > s->pos) return false;
-    s->roll = p - s->chunk_pos0 - 1;
+    // the chunk's last token: its GDN state is not in a slot (gdn_step save 2), only live, while
+    // the live state is the chunk's end
+    if (p == s->chunk_pos0 + s->chunk_t) {
+        if (p != s->pos || s->roll != SESSION_NO_ROLL) return false;
+    } else
+        s->roll = p - s->chunk_pos0 - 1;
     s->pos = p;
     s->prev[0] = p >= 2 ? toks[p - 2] : EOS_PLE;
     s->prev[1] = toks[p - 1];

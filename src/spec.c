@@ -1,4 +1,6 @@
-// Prompt lookup, the speculation gate and the MTP depth controller (see spec.h).
+// Prompt lookup, the speculation gate and the MTP depth controller (see spec.h). The lookup window
+// price (gate_pick, gate_record) is after Strata src/spec/draft_policy.cpp (MIT, Copyright (c) 2026
+// Niko1221 and the Strata contributors; 13eedf55).
 #include "spec.h"
 
 #include <math.h>
@@ -132,9 +134,61 @@ size_t gate_depth(const Gate *g, size_t max) {
     return MIN(d, max);
 }
 
-void gate_record(Gate *g, size_t tokens) {
+void gate_note(Gate *g, size_t tokens) {
     g->avg = 0.7f * g->avg + 0.3f * (float)tokens;
     if (g->avg < GATE_BREAK_EVEN) g->pause = GATE_COOLDOWN;
+}
+
+static size_t gate_bucket(size_t match) { return match < 6 ? 0 : match < 12 ? 1 : match < 24 ? 2 : 3; }
+
+// Before a bucket has data: the longer the match, the likelier its continuation (Strata's prior)
+static const float gate_prior_q[GATE_BUCKETS] = {0.75f, 0.88f, 0.93f, 0.96f};
+
+static float gate_ms(const Gate *g, size_t t, float scale) {
+    static const float table[GATE_TMAX + 1] = GATE_MS_INIT;
+    return g->seen >> t & 1 ? g->ms[t] : table[t] * scale;
+}
+
+size_t gate_pick(const Gate *g, size_t n, size_t match, float base, float scale) {
+    size_t b = gate_bucket(match);
+    float q = (g->ok[b] + GATE_PRIOR_N * gate_prior_q[b]) / (g->ok[b] + g->bad[b] + GATE_PRIOR_N);
+    float e = 1.0f, qi = 1.0f, best = 0.0f;
+    size_t bn = 0;
+    for (size_t k = 1; k <= MIN(n, (size_t)GATE_TMAX - 1); k++) {
+        qi *= q;
+        e += qi;
+        float r = e / gate_ms(g, k + 1, scale);
+        if (r > best) best = r, bn = k;
+    }
+    return best > base * (1.0f + GATE_MARGIN) ? bn : 0;
+}
+
+void gate_record(Gate *g, size_t nd, size_t a, size_t match, float ms) {
+    size_t t = MIN(nd + 1, (size_t)GATE_TMAX);
+    // one slow round (a page fault, the host busy) moves the price by at most 2x of its share
+    if (g->seen >> t & 1) g->ms[t] = 0.9f * g->ms[t] + 0.1f * fminf(ms, 2.0f * g->ms[t]);
+    else g->ms[t] = ms; // the first round of this size: its price from now on
+    g->seen |= 1u << t;
+    size_t b = gate_bucket(match);
+    g->ok[b] = GATE_DECAY * g->ok[b] + (float)a;
+    g->bad[b] = GATE_DECAY * g->bad[b] + (a < nd ? 1.0f : 0.0f);
+}
+
+float depth_scale(const Depth *d) {
+    static const Depth init = DEPTH_INIT;
+    return d->ms[1] / init.ms[1];
+}
+
+float depth_rate(const Depth *d, size_t kmax) {
+    float best = 1.0f / d->ms[0], e = 1.0f, run = 1.0f;
+    size_t top = MIN(kmax, COUNT(d->p));
+    for (size_t k = 1; k <= top; k++) {
+        run *= d->p[k - 1];
+        e += run;
+        float rate = e / d->ms[k];
+        if (rate > best * 1.01f) best = rate;
+    }
+    return best;
 }
 
 size_t depth_pick(Depth *d, size_t kmax) {

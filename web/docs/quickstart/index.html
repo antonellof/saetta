@@ -46,7 +46,7 @@
     <div class="wrap">
       <a class="brand" href="/">
         <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><path d="M18.5 3 7 18h7.5L12 29l13-16h-7.8z" fill="currentColor"/></svg>
-        Saetta <span class="ver">v0.28.0</span>
+        Saetta <span class="ver">v0.29.0</span>
       </a>
       <nav class="links">
         <a href="/#models">Models</a>
@@ -94,8 +94,10 @@ saetta start code</code></pre></div>
 <div class="code doc-code"><div class="code-head"><span>shell</span><button class="copy" type="button">Copy</button></div><pre><code>saetta download inkling                 <span class="hljs-comment"># Inkling 2 Mini, 17 GB, from 32 GB of memory</span>
 saetta start code --pack inkling
 saetta download 27b-qwopus              <span class="hljs-comment"># Qwopus, a Qwen3.8-27B coding fine-tune, 16 GB</span>
-saetta start code --pack 27b-qwopus</code></pre></div>
-<p>Inside the agent, <code>/model</code> lists the packs on this Mac and the ones you can download (with their size and the free disk), downloads the one you pick and switches to it in the running session. Inkling 2 Mini is Thinking Machines&#39; 26B mixture of experts with 3.4B active per token; it is not picked automatically. See <a href="/docs/choosing-a-model/">Choosing a model</a>.</p>
+saetta start code --pack 27b-qwopus
+saetta download ornith-35b              <span class="hljs-comment"># Ornith-1.5-35B-A3B, 20 GB, from 32 GB of memory</span>
+saetta start code --pack ornith-35b</code></pre></div>
+<p>Inside the agent, <code>/model</code> lists the packs on this Mac and the ones you can download (with their size and the free disk), downloads the one you pick and switches to it in the running session. Inkling 2 Mini is Thinking Machines&#39; 26B mixture of experts with 3.4B active per token; it is not picked automatically. Ornith-1.5 (<code>ornith-35b</code>, and <code>ornith-122b</code> at 70 GB from 96 GB) is ornith-ai&#39;s pair of coding models on Qwen3.5, mixtures of 256 experts with 8 active per token; not picked automatically either. See <a href="/docs/choosing-a-model/">Choosing a model</a>.</p>
 <h2 id="every-model-in-one-place"><a class="anchor" href="#every-model-in-one-place" aria-hidden="true" tabindex="-1">#</a>Every model in one place</h2>
 <div class="code doc-code"><div class="code-head"><span>shell</span><button class="copy" type="button">Copy</button></div><pre><code><span class="hljs-comment"># Qwen3.8-Flash-Next (96 GB+) and Qwen3.8-27B (32 GB+)</span>
 saetta download coder &amp;&amp; saetta start code --pack coder
@@ -112,6 +114,10 @@ saetta start code --pack 27b-8bit --lora-modules qwen3.8-pi=27b-pi
 <span class="hljs-comment"># Inkling 2 Mini (32 GB+), optionally with its DSpark drafter</span>
 saetta download inkling &amp;&amp; saetta start code --pack inkling
 saetta download inkling-dspark &amp;&amp; SAETTA_DSPARK=1 saetta start code --pack inkling
+
+<span class="hljs-comment"># Ornith-1.5: the 35B-A3B (32 GB+) or the 122B (96 GB+)</span>
+saetta download ornith-35b &amp;&amp; saetta start code --pack ornith-35b
+saetta download ornith-122b &amp;&amp; saetta start code --pack ornith-122b
 
 <span class="hljs-comment"># Any Qwen3.8-27B GGUF, imported into a pack (the folder holds the model&#x27;s config.json and tokenizer)</span>
 saetta import my-finetune.gguf ~/Models/my-finetune &amp;&amp; saetta start code --pack ~/Models/my-finetune

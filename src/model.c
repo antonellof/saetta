@@ -227,6 +227,7 @@ static Err lin(Arena *a, const Pack *pack, const char *p, const char *name, Line
 static Err vec(Arena *a, const Pack *pack, Params *P, const char *p, const char *name, Vec *out);
 static Err rq_lin(Arena *arena, const Pack *pack, Gpu *g, const char *name, uint32_t bits, Linear *out);
 static Err load_mtp(Arena *arena, const Pack *pack, Gpu *g, Params *P, Mtp *mt);
+static Err qn_load(Model *m);
 static Err load_ple(Arena *a, const Pack *pack, Params *P, const char *p, Ple *L);
 static char *cat(Arena *a, const char *x, const char *y) { return arena_printf(a, "%s%s", x, y); }
 static void dequant_row(const Pack *pack, const Linear *l, size_t r, float *out);
@@ -470,6 +471,51 @@ Err model_load(Arena *arena, const Pack *pack, Gpu *g, Model **out) {
         TRY(load_mtp(arena, pack, g, &m->params, mt));
         m->mtp = mt;
     }
+    TRY(qn_load(m));
+    return OK;
+}
+
+// The routed-expert formats with fragment kernels (qmoe_mpp.metal QN_FORMAT), index or -1.
+static const uint32_t qn_formats[MODEL_QN_FORMATS][2] = {{4, 32}, {4, 64}, {5, 32}, {5, 64}, {6, 64}, {8, 64}};
+static int qn_format(const Linear *l) {
+    for (int i = 0; i < MODEL_QN_FORMATS; i++)
+        if (l->bits == qn_formats[i][0] && l->group_size == qn_formats[i][1]) return i;
+    return -1;
+}
+
+// The fragment kernels of the formats this pack's routed experts use (trunk and MTP head); none
+// without tensor ops or with SAETTA_QN_OFF=1 (the qmmh_* kernels then serve prompt chunks).
+static Err qn_load(Model *m) {
+    const char *off = getenv("SAETTA_QN_OFF");
+    if (m->mpp == NULL || (off && strcmp(off, "0") != 0)) return OK;
+    bool used[MODEL_QN_FORMATS] = {0};
+    const size_t nl = CONFIG_NUM_HIDDEN_LAYERS;
+    for (size_t i = 0; i < nl + (m->mtp ? 1 : 0); i++) {
+        const Moe *E = i < nl ? &m->layers[i].moe : &m->mtp->layer.moe;
+        const Linear *ls[3] = {&E->eg, &E->eu, &E->ed};
+        for (int k = 0; k < 3; k++) {
+            int f = qn_format(ls[k]);
+            if (f >= 0) used[f] = true;
+        }
+    }
+    for (int f = 0; f < MODEL_QN_FORMATS; f++) {
+        if (!used[f]) continue;
+        char nm[48];
+        snprintf(nm, sizeof nm, "qn_gu_%u_%u", qn_formats[f][0], qn_formats[f][1]);
+        Err e = gpu_pipeline(m->g, qgen_moe_src, nm, &m->qn_gu[f]);
+        snprintf(nm, sizeof nm, "qn_mm_%u_%u_f", qn_formats[f][0], qn_formats[f][1]);
+        if (!e) e = gpu_pipeline(m->g, qgen_moe_src, nm, &m->qn_mf[f]);
+        snprintf(nm, sizeof nm, "qn_mm_%u_%u_h", qn_formats[f][0], qn_formats[f][1]);
+        if (!e) e = gpu_pipeline(m->g, qgen_moe_src, nm, &m->qn_mh[f]);
+        if (e) {
+            dbg("model: fragment expert kernels unavailable (%s), qmmh kernels serve prompt chunks\n", e);
+            memset(m->qn_gu, 0, sizeof m->qn_gu);
+            memset(m->qn_mf, 0, sizeof m->qn_mf);
+            memset(m->qn_mh, 0, sizeof m->qn_mh);
+            return OK;
+        }
+        dbg("model: fragment expert kernels for %u-bit group %u\n", qn_formats[f][0], qn_formats[f][1]);
+    }
     return OK;
 }
 
@@ -615,6 +661,8 @@ static void prof_add(Model *m, sx_pipeline *p, double s) {
                 : (p == mp->grouped || p == mp->grouped_gu)           ? 1
                 : (p == mp->to_half || p == mp->dq)                   ? 2
                                                                       : -1;
+        for (int f = 0; f < MODEL_QN_FORMATS && k < 0; f++)
+            if (p != NULL && (p == m->qn_gu[f] || p == m->qn_mf[f] || p == m->qn_mh[f])) k = 1;
         if (k >= 0) {
             prof.mpp_secs[k] += s;
             prof.mpp_count[k] += 1;
@@ -1214,6 +1262,13 @@ static void enc_mm_grouped_h(Enc *e, const Linear *l, sx_arg xh, sx_arg y, size_
     uint32_t sh[3];
     sx_arg args[11] = {XARGS(l, sh), xh, y, gpu_bytes_arg(dims, 12), gpu_bytes_arg(sh, 12), barg(b, B_gtiles), barg(b, B_gnt),
                        gpu_bytes_arg(stride, 8)};
+    const int f = qn_format(l);
+    if (f >= 0 && m->qn_mf[f] && dims[0] % 64 == 0 && dims[1] % 64 == 0) {
+        // fragment tensor ops (qmoe_mpp.metal qn_mm_*_f), the same tile table
+        enc_d(e, m->qn_mf[f], args, 10, dims[1] / 64, (T * TOPK + 63) / 64 + NE, 128);
+        enc_out_writes_range(e, y, T * TOPK * dims[1]);
+        return;
+    }
     if (!is4_32(l)) {
         uint32_t q[2] = {l->bits, l->group_size};
         args[10] = BYTES(q);
@@ -1240,11 +1295,16 @@ static bool enc_gate_up_grouped(Enc *e, const Linear *g, const Linear *u, sx_arg
     uint32_t sh[6];
     uint32_t st4[4] = {xstride(m, g, 0), xstride(m, g, 1), xstride(m, u, 0), xstride(m, u, 1)};
     uint32_t q[4] = {g->bits, g->group_size, u->bits, u->group_size};
+    const int f = qn_format(g);
+    const bool qn = f >= 0 && m->qn_gu[f] && same_quant(g, u) && dims[0] % 64 == 0 && dims[1] % 32 == 0;
     sx_arg args[14] = {xarg(m, g, 0, &sh[0]), xarg(m, g, 1, &sh[1]), xarg(m, g, 2, &sh[2]), xarg(m, u, 0, &sh[3]),
                        xarg(m, u, 1, &sh[4]),  xarg(m, u, 2, &sh[5]),  barg(b, B_xh),         h,
                        gpu_bytes_arg(dims, 12), gpu_bytes_arg(sh, 24), barg(b, B_gtiles),      barg(b, B_gnt),
-                       fast ? gpu_bytes_arg(st4, 8) : gpu_bytes_arg(st4, 16), gpu_bytes_arg(q, 16)};
-    if (fast && st4[0] == st4[2] && st4[1] == st4[3])
+                       fast && !qn ? gpu_bytes_arg(st4, 8) : gpu_bytes_arg(st4, 16), gpu_bytes_arg(q, 16)};
+    if (qn)
+        // fragment tensor ops (qmoe_mpp.metal qn_gu_*): 32 output columns per threadgroup
+        enc_d(e, m->qn_gu[f], args, 13, dims[1] / 32, (T * TOPK + 63) / 64 + NE, 128);
+    else if (fast && st4[0] == st4[2] && st4[1] == st4[3])
         enc_d(e, p, args, 13, dims[1] / 64, (T * TOPK + 63) / 64 + NE, 128);
     else if (!fast)
         enc_d(e, p, args, 14, dims[1] / 64, (T * TOPK + 63) / 64 + NE, 128);

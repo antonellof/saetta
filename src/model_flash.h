@@ -167,6 +167,7 @@ typedef struct {
     const Session *s;
 } PendVerify;
 
+#define MODEL_QN_FORMATS 6
 struct Model {
     const ModelArch *arch; // first: model_api.c dispatches on it
     Gen *gen; // NULL unless the pack mixes quantizations
@@ -191,6 +192,10 @@ struct Model {
     // Prompt-chunk attention without tensor ops (src/attn_sg.h) for the plain path; NULL when it
     // does not load or with SAETTA_ATTN_SG_OLD=1 (attn_split_gh then serves every chunk).
     sx_pipeline *attn_sg;
+    // Routed experts of prompt chunks on fragment tensor ops (src/kernels/qmoe_mpp.metal), per
+    // expert format (model.c qn_formats): gate + up + SwiGLU, matmul with float / half output;
+    // NULL for formats the pack does not use, without tensor ops, or with SAETTA_QN_OFF=1.
+    sx_pipeline *qn_gu[MODEL_QN_FORMATS], *qn_mf[MODEL_QN_FORMATS], *qn_mh[MODEL_QN_FORMATS];
     Layer *layers; // num_hidden_layers
     Residual mixer;
     Linear embed, lm_head;

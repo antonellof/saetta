@@ -27,6 +27,11 @@ const char qgen_mpp_src[] = {
     , '\n',
 #embed "kernels/qgen_mpp.metal"
     , 0};
+const char qgen_moe_src[] = {
+#embed "kernels/qgen_common.metal"
+    , '\n',
+#embed "kernels/qmoe_mpp.metal"
+    , 0};
 const char qgen_plain_src[] = {
 #embed "kernels/qgen_common.metal"
     , '\n',
@@ -554,12 +559,172 @@ static Err plain_bench(QgenCtx *x, FILE *out) {
 // cache), GB/s of weights + scales + biases. Expert matvec: 10 slots x 24 reps over 240
 // distinct experts [640][2560]. Prompt grouped expert matmul (accelerators): 2048 rows over
 // 32 experts [640][2560], TFLOP/s.
+// ---- prompt-chunk routed experts at the Flash-Next shapes (SAETTA_QGEN_BENCH=experts) ------
+
+typedef struct {
+    sx_pipeline *p;
+    const QgenMat *g, *u; // u NULL: one matrix
+    sx_buffer *xb, *yb, *tb, *nt;
+    size_t ntiles, M;
+    bool gen;          // run-time (bits, group) argument at the end
+    uint32_t tn, threads; // columns and threads per threadgroup (0: 64 and 128)
+} XpRun;
+
+static void xp_run(const void *ctx, sx_cmd *cmd) {
+    const XpRun *r = ctx;
+    const uint32_t tn = r->tn ? r->tn : 64, th = r->threads ? r->threads : 128;
+    sx_arg a[3], b[3];
+    qgen_mat_args(r->g, a);
+    uint32_t d[3] = {(uint32_t)r->g->in, (uint32_t)r->g->out, (uint32_t)r->M};
+    if (r->u == NULL) {
+        uint32_t st[2] = {(uint32_t)qgen_mat_w_stride(r->g), (uint32_t)qgen_mat_s_stride(r->g)};
+        uint32_t q[2] = {r->g->bits, r->g->group};
+        sx_arg args[11] = {a[0], a[1], a[2], gpu_buf_arg(r->xb), gpu_buf_arg(r->yb), gpu_bytes_arg(d, 12),
+                           gpu_bytes_arg(r->g->sh, 12), gpu_buf_arg(r->tb), gpu_buf_arg(r->nt), gpu_bytes_arg(st, 8),
+                           gpu_bytes_arg(q, 8)};
+        sx_cmd_dispatch(cmd, r->p, args, r->gen ? 11 : 10, r->g->out / tn, r->ntiles, th);
+        return;
+    }
+    qgen_mat_args(r->u, b);
+    uint32_t st[4] = {(uint32_t)qgen_mat_w_stride(r->g), (uint32_t)qgen_mat_s_stride(r->g), (uint32_t)qgen_mat_w_stride(r->u),
+                      (uint32_t)qgen_mat_s_stride(r->u)};
+    uint32_t sh6[6] = {r->g->sh[0], r->g->sh[1], r->g->sh[2], r->u->sh[0], r->u->sh[1], r->u->sh[2]};
+    uint32_t q[4] = {r->g->bits, r->g->group, r->u->bits, r->u->group};
+    sx_arg args[14] = {a[0], a[1], a[2], b[0], b[1], b[2], gpu_buf_arg(r->xb), gpu_buf_arg(r->yb), gpu_bytes_arg(d, 12),
+                       gpu_bytes_arg(sh6, 24), gpu_buf_arg(r->tb), gpu_buf_arg(r->nt), gpu_bytes_arg(st, 16), gpu_bytes_arg(q, 16)};
+    sx_cmd_dispatch(cmd, r->p, args, r->gen ? 14 : 13, r->g->out / tn, r->ntiles, th);
+}
+
+// Tile table of moe_group (rows per tile tr) for E experts holding cnt[e] rows each.
+static size_t xp_tiles(const uint32_t *cnt, size_t E, uint32_t tr, uint32_t (*tiles)[4]) {
+    size_t nt = 0;
+    uint32_t off = 0;
+    for (size_t e = 0; e < E; e++) {
+        for (uint32_t j = 0; j * tr < cnt[e]; j++) {
+            tiles[nt][0] = (uint32_t)e;
+            tiles[nt][1] = off + j * tr;
+            tiles[nt][2] = off + (cnt[e] < (j + 1) * tr ? cnt[e] : (j + 1) * tr);
+            tiles[nt][3] = 0;
+            nt++;
+        }
+        off += cnt[e];
+    }
+    return nt;
+}
+
+// One variant of the bench: kernel name, tile rows, columns and threads per threadgroup,
+// one matrix (down) or two (gate + up).
+typedef struct {
+    const char *name;
+    uint32_t tm, tn, threads;
+    bool down;
+} XpVar;
+
+static Err experts_bench(QgenCtx *x, FILE *out) {
+    // (experts, gate / up format, down format): the full pack and the Coder
+    static const struct {
+        const char *name;
+        uint32_t E, gu[2], dn[2];
+        size_t T;
+    } packs[] = {{"coder 4096", 256, {4, 64}, {5, 64}, 4096}, {"full 4096", 512, {4, 32}, {4, 32}, 4096},
+                 {"coder 8192", 256, {4, 64}, {5, 64}, 8192}, {"full 8192", 512, {4, 32}, {4, 32}, 8192}};
+    enum { H = 2560, FF = 640, TOPK = 10 };
+    const char *sel = getenv("SAETTA_QGEN_EXPERTS"); // comma-separated variant names to run (default all)
+    for (size_t pi = 0; pi < COUNT(packs); pi++) {
+        const uint32_t E = packs[pi].E;
+        const size_t M = packs[pi].T * TOPK;
+        // skewed routing: expert e gets a share proportional to u^2 + 0.05 (a few hot experts)
+        uint32_t *cnt = calloc(E, 4);
+        double *wt = calloc(E, sizeof(double)), sum = 0;
+        for (uint32_t e = 0; e < E; e++) {
+            double u = qgen_prng_float(&x->rng);
+            wt[e] = u * u + 0.05;
+            sum += wt[e];
+        }
+        size_t given = 0;
+        for (uint32_t e = 0; e < E; e++) {
+            cnt[e] = (uint32_t)(M * wt[e] / sum);
+            given += cnt[e];
+        }
+        for (uint32_t e = 0; given < M; e = (e + 1) % E, given++) cnt[e]++;
+        static const uint32_t trs[4] = {32, 64, 96, 128};
+        sx_buffer *tb[4], *ntb[4];
+        size_t ntl[4];
+        for (int i = 0; i < 4; i++) {
+            uint32_t(*t)[4] = calloc(M / trs[i] + E + 1, 16);
+            ntl[i] = xp_tiles(cnt, E, trs[i], t);
+            TRY(gpu_new_buffer(&x->g, ntl[i] * 16, &tb[i]));
+            memcpy(sx_buffer_contents(tb[i]), t, ntl[i] * 16);
+            TRY(gpu_new_buffer(&x->g, 4, &ntb[i]));
+            *(uint32_t *)sx_buffer_contents(ntb[i]) = (uint32_t)ntl[i];
+            free(t);
+        }
+        sx_buffer *xh, *hh, *yd;
+        TRY(qgen_ctx_halfs(x, M * H, &xh));
+        TRY(qgen_ctx_halfs(x, M * FF, &hh));
+        TRY(gpu_new_buffer(&x->g, M * H * 4, &yd));
+        QgenMat mg, mu, md;
+        static const uint32_t o0[3] = {3, 5, 7}, o1[3] = {1, 9, 2}, o2[3] = {6, 2, 11};
+        TRY(qgen_ctx_mat(x, E, FF, H, packs[pi].gu, o0, &mg));
+        TRY(qgen_ctx_mat(x, E, FF, H, packs[pi].gu, o1, &mu));
+        TRY(qgen_ctx_mat(x, E, H, FF, packs[pi].dn, o2, &md));
+        const double fgu = 4.0 * M * H * FF, fdn = 2.0 * M * H * FF;
+        fprintf(out, "experts %s: %u experts, %zu rows (%.0f per expert), tiles %zu / %zu / %zu / %zu (32 / 64 / 96 / 128 rows)\n",
+                packs[pi].name, E, M, (double)M / E, ntl[0], ntl[1], ntl[2], ntl[3]);
+        const bool f32 = packs[pi].gu[0] == 4 && packs[pi].gu[1] == 32;
+        char gun[48], dnh[48], dnf[48];
+        snprintf(gun, sizeof gun, "qn_gu_%u_%u", mg.bits, mg.group);
+        snprintf(dnh, sizeof dnh, "qn_mm_%u_%u_h", md.bits, md.group);
+        snprintf(dnf, sizeof dnf, "qn_mm_%u_%u_f", md.bits, md.group);
+        const XpVar vars[] = {{f32 ? "qmmh_gu_g_4_32" : "qmmh_gu_g_gen", 64, 64, 128, false}, {gun, 64, 32, 128, false},
+                              {f32 ? "qmmh_g_4_32" : "qmmh_g_gen", 64, 64, 128, true},        {dnf, 64, 64, 128, true},
+                              {dnh, 64, 64, 128, true}};
+        for (size_t vi = 0; vi < COUNT(vars); vi++) {
+            const XpVar *v = &vars[vi];
+            if (sel) { // a comma-separated token occurs in the name
+                bool hit = false;
+                for (const char *t = sel; *t && !hit;) {
+                    size_t n = strcspn(t, ",");
+                    for (const char *q = v->name; *q && !hit; q++) hit = n > 0 && strncmp(q, t, n) == 0;
+                    t += n + (t[n] == ',');
+                }
+                if (!hit) continue;
+            }
+            const bool old = strncmp(v->name, "qmmh", 4) == 0;
+            const char *src = old ? (f32 ? qmm_mpp_src : qgen_mpp_src) : qgen_moe_src;
+            sx_pipeline *p;
+            Err e = qgen_ctx_pipe(x, src, v->name, &p);
+            if (e) {
+                fprintf(out, "  %-24s %s\n", v->name, e);
+                continue;
+            }
+            const int ti = v->tm == 32 ? 0 : v->tm == 64 ? 1 : v->tm == 96 ? 2 : 3;
+            XpRun r = {p, v->down ? &md : &mg, v->down ? NULL : &mu, v->down ? hh : xh, v->down ? yd : hh, tb[ti], ntb[ti], ntl[ti],
+                       M, old && !f32, v->tn, v->threads};
+            double s;
+            TRY(timed(&x->g, &r, xp_run, &s));
+            fprintf(out, "  %s %-24s %8s us %6s TFLOP/s\n", v->down ? "down   " : "gate+up", v->name, FX(s * 1e6, 1),
+                    FX((v->down ? fdn : fgu) / s / 1e12, 1));
+            fflush(out);
+        }
+        qgen_mat_deinit(&mg);
+        qgen_mat_deinit(&mu);
+        qgen_mat_deinit(&md);
+        sx_buffer *bs[] = {tb[0], tb[1], tb[2], tb[3], ntb[0], ntb[1], ntb[2], ntb[3], xh, hh, yd};
+        for (size_t i = 0; i < COUNT(bs); i++) sx_buffer_release(bs[i]);
+        free(cnt);
+        free(wt);
+    }
+    return OK;
+}
+
 Err qgen_bench(Arena *a, FILE *out) {
     QgenCtx x;
     TRY(qgen_ctx_init(a, &x));
     // SAETTA_QGEN_BENCH=plain: only the prompt matmuls of GPUs without tensor ops
     const char *only = getenv("SAETTA_QGEN_BENCH");
     if (only && strcmp(only, "plain") == 0) return plain_bench(&x, out);
+    if (only && strcmp(only, "experts") == 0) return experts_bench(&x, out);
     static const uint32_t cfgs[3][2] = {{4, 32}, {4, 64}, {5, 64}};
     static const size_t shapes[2][2] = {{6144, 2560}, {2560, 10240}}; // out x in
     sx_buffer *xb, *yb;

@@ -4,11 +4,14 @@
 // inject in one dispatch) against two mmh_dense dispatches, bit for bit; the routed experts'
 // fused gate, up and SwiGLU (qmmh_gu_g_4_32, qmmh_gu_g_gen) against the two grouped matmuls and
 // swiglu_h, bit for bit; the indexer scores on the accelerators from half pairs (ix_score_mma)
-// against an f64 reference and the f32 kernel (ix_score_t), and bit for bit across tilings.
+// against an f64 reference and the f32 kernel (ix_score_t), and bit for bit across tilings; the
+// routed experts' fragment kernels (qmoe_mpp.metal qn_gu_*, qn_mm_*) against the qmmh kernels
+// they replace, bit for bit, and against f64 sums of the same half-rounded weights and inputs.
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "../ops.h"
 #include "../qgen.h"
 #include "../test.h"
 #include "../tolerances.h"
@@ -239,4 +242,134 @@ TEST(prefill_ix_score_mma_is_f32_level_and_tiling_independent) {
     EXPECT(tiling_diff == 0);
     sx_buffer *bs[] = {qb, kb, qs, ks, s0, s1, s2};
     for (size_t i = 0; i < COUNT(bs); i++) sx_buffer_release(bs[i]);
+}
+
+static double dot_f64(const float *w, const float *x, size_t n) {
+    double acc = 0;
+    for (size_t i = 0; i < n; i++) acc += (double)w[i] * (double)x[i];
+    return acc;
+}
+
+// Distance from v to the nearest half below or above r, in units of the half spacing at r.
+static double half_ulps(float v, double r) {
+    const double a = fabs(r) < 6.103515625e-05 ? 6.103515625e-05 : fabs(r);
+    const double ulp = ldexp(1.0, (int)floor(log2(a)) - 10);
+    return fabs((double)v - r) / ulp;
+}
+
+TEST(prefill_expert_fragment_kernels_match_the_qmmh_kernels_bitwise) {
+    static Arena ar;
+    QgenCtx x;
+    EXPECT_OK(qgen_ctx_init(&ar, &x));
+    sx_pipeline *probe;
+    if (qgen_ctx_pipe(&x, mpp_src, "qmmh_g_4_32", &probe)) SKIP("no tensor ops on this GPU");
+    enum { K = 512, N = 128, E = 3, M = 100 };
+    // tiles of 64, 13, 1 and 22 rows (partial simdgroup blocks, one-row tiles)
+    const uint32_t tiles[4][4] = {{2, 0, 64, 0}, {2, 64, 77, 0}, {0, 77, 78, 0}, {1, 78, 100, 0}};
+    static const uint32_t cfgs[][2] = {{4, 32}, {4, 64}, {5, 32}, {5, 64}, {6, 64}, {8, 64}};
+    for (size_t ci = 0; ci < COUNT(cfgs); ci++) {
+        char nm[48];
+        sx_pipeline *gu, *mf, *mh;
+        snprintf(nm, sizeof nm, "qn_gu_%u_%u", cfgs[ci][0], cfgs[ci][1]);
+        EXPECT_OK(qgen_ctx_pipe(&x, qgen_moe_src, nm, &gu));
+        snprintf(nm, sizeof nm, "qn_mm_%u_%u_f", cfgs[ci][0], cfgs[ci][1]);
+        EXPECT_OK(qgen_ctx_pipe(&x, qgen_moe_src, nm, &mf));
+        snprintf(nm, sizeof nm, "qn_mm_%u_%u_h", cfgs[ci][0], cfgs[ci][1]);
+        EXPECT_OK(qgen_ctx_pipe(&x, qgen_moe_src, nm, &mh));
+        uint32_t og[3], ou[3];
+        qgen_offs_for(ci, 0, og);
+        qgen_offs_for(ci, 1, ou);
+        QgenMat mg, mu;
+        EXPECT_OK(qgen_ctx_mat(&x, E, N, K, cfgs[ci], og, &mg));
+        EXPECT_OK(qgen_ctx_mat(&x, E, N, K, cfgs[ci], ou, &mu));
+        sx_buffer *xb, *hb, *yf, *yh, *tb, *nt;
+        EXPECT_OK(qgen_ctx_halfs(&x, M * K, &xb));
+        _Float16 *xh = sx_buffer_contents(xb);
+        // gates of both signs, some large (8-bit weights are 16x larger: outputs stay below the half range)
+        const float xs = cfgs[ci][0] == 8 ? 0.5f : 8.0f;
+        for (size_t i = 0; i < M * K; i++) xh[i] = (_Float16)((float)xh[i] * xs);
+        EXPECT_OK(gpu_new_buffer(&x.g, M * N * 2, &hb));
+        EXPECT_OK(gpu_new_buffer(&x.g, M * N * 4, &yf));
+        EXPECT_OK(gpu_new_buffer(&x.g, M * N * 2, &yh));
+        EXPECT_OK(gpu_new_buffer(&x.g, sizeof tiles, &tb));
+        memcpy(sx_buffer_contents(tb), tiles, sizeof tiles);
+        EXPECT_OK(gpu_new_buffer(&x.g, 4, &nt));
+        *(uint32_t *)sx_buffer_contents(nt) = 4;
+        sx_arg ag[3], au[3];
+        qgen_mat_args(&mg, ag);
+        qgen_mat_args(&mu, au);
+        uint32_t d[3] = {K, N, M};
+        uint32_t st[4] = {(uint32_t)qgen_mat_w_stride(&mg), (uint32_t)qgen_mat_s_stride(&mg), (uint32_t)qgen_mat_w_stride(&mu),
+                          (uint32_t)qgen_mat_s_stride(&mu)};
+        uint32_t sh6[6] = {mg.sh[0], mg.sh[1], mg.sh[2], mu.sh[0], mu.sh[1], mu.sh[2]};
+        sx_arg a1[] = {ag[0], ag[1], ag[2], au[0], au[1], au[2], gpu_buf_arg(xb), gpu_buf_arg(hb), gpu_bytes_arg(d, 12),
+                       gpu_bytes_arg(sh6, 24), gpu_buf_arg(tb), gpu_buf_arg(nt), gpu_bytes_arg(st, 16)};
+        EXPECT_OK(qgen_ctx_run(&x, gu, a1, COUNT(a1), N / 32, 4 + 1, 128));
+        // the down form on the gate matrix (one matrix, K = 512)
+        sx_arg a2[] = {ag[0], ag[1], ag[2], gpu_buf_arg(xb), gpu_buf_arg(yf), gpu_bytes_arg(d, 12), gpu_bytes_arg(mg.sh, 12),
+                       gpu_buf_arg(tb), gpu_buf_arg(nt), gpu_bytes_arg(st, 8)};
+        EXPECT_OK(qgen_ctx_run(&x, mf, a2, COUNT(a2), N / 64, 4 + 1, 128));
+        a2[4] = gpu_buf_arg(yh);
+        EXPECT_OK(qgen_ctx_run(&x, mh, a2, COUNT(a2), N / 64, 4 + 1, 128));
+        // the kernels these replace, on the same tiles
+        const bool fast = cfgs[ci][0] == 4 && cfgs[ci][1] == 32;
+        sx_pipeline *ogu, *omm;
+        EXPECT_OK(qgen_ctx_pipe(&x, fast ? mpp_src : qgen_mpp_src, fast ? "qmmh_gu_g_4_32" : "qmmh_gu_g_gen", &ogu));
+        EXPECT_OK(qgen_ctx_pipe(&x, fast ? mpp_src : qgen_mpp_src, fast ? "qmmh_g_4_32" : "qmmh_g_gen", &omm));
+        sx_buffer *ho, *yo;
+        EXPECT_OK(gpu_new_buffer(&x.g, M * N * 2, &ho));
+        EXPECT_OK(gpu_new_buffer(&x.g, M * N * 4, &yo));
+        uint32_t q4[4] = {cfgs[ci][0], cfgs[ci][1], cfgs[ci][0], cfgs[ci][1]};
+        sx_arg o1[] = {ag[0], ag[1], ag[2], au[0], au[1], au[2], gpu_buf_arg(xb), gpu_buf_arg(ho), gpu_bytes_arg(d, 12),
+                       gpu_bytes_arg(sh6, 24), gpu_buf_arg(tb), gpu_buf_arg(nt), gpu_bytes_arg(st, fast ? 8 : 16), gpu_bytes_arg(q4, 16)};
+        EXPECT_OK(qgen_ctx_run(&x, ogu, o1, fast ? 13 : 14, N / 64, 4 + 1, 128));
+        sx_arg o2[] = {ag[0], ag[1], ag[2], gpu_buf_arg(xb), gpu_buf_arg(yo), gpu_bytes_arg(d, 12), gpu_bytes_arg(mg.sh, 12),
+                       gpu_buf_arg(tb), gpu_buf_arg(nt), gpu_bytes_arg(st, 8), gpu_bytes_arg(q4, 8)};
+        EXPECT_OK(qgen_ctx_run(&x, omm, o2, fast ? 10 : 11, N / 64, 4 + 1, 128));
+        size_t gu_same = 0, mm_same = 0;
+        for (size_t i = 0; i < M * N; i++) {
+            gu_same += memcmp((const uint16_t *)sx_buffer_contents(hb) + i, (const uint16_t *)sx_buffer_contents(ho) + i, 2) == 0;
+            mm_same += memcmp(gpu_floats(yf) + i, gpu_floats(yo) + i, 4) == 0;
+        }
+        dbg("qn %u/%u: against the qmmh kernels %zu / %zu (gate+up) and %zu / %zu (matmul) values bit-identical\n", cfgs[ci][0],
+            cfgs[ci][1], gu_same, (size_t)(M * N), mm_same, (size_t)(M * N));
+        EXPECT(gu_same == (size_t)(M * N) && mm_same == (size_t)(M * N));
+        sx_buffer_release(ho), sx_buffer_release(yo);
+        float *xf = calloc(M * K, 4), *wg = calloc(K, 4), *wu = calloc(K, 4), *rf = calloc(M * N, 4);
+        double *rh = calloc(M * N, sizeof(double)), hmax = 0;
+        for (size_t i = 0; i < M * K; i++) xf[i] = (float)xh[i];
+        for (size_t ti = 0; ti < 4; ti++)
+            for (size_t n = 0; n < N; n++) {
+                qgen_mat_row_half(&mg, tiles[ti][0], n, wg);
+                qgen_mat_row_half(&mu, tiles[ti][0], n, wu);
+                for (size_t row = tiles[ti][1]; row < tiles[ti][2]; row++) {
+                    const double g = dot_f64(wg, xf + row * K, K), u = dot_f64(wu, xf + row * K, K);
+                    rf[row * N + n] = (float)g;
+                    rh[row * N + n] = g / (1 + exp(-g)) * u;
+                    hmax = fmax(hmax, fabs(rh[row * N + n]));
+                }
+            }
+        const _Float16 *hg = sx_buffer_contents(hb), *hh = sx_buffer_contents(yh);
+        const float *ff = gpu_floats(yf);
+        size_t over = 0, hdiff = 0;
+        double worst = 0;
+        for (size_t i = 0; i < M * N; i++) {
+            const double e = half_ulps((float)hg[i], rh[i]);
+            worst = fmax(worst, e);
+            // one half rounding, plus the f32 sums' error (TOL_QMM_REL of the largest output)
+            if (fabs((double)(float)hg[i] - rh[i]) > ldexp(fmax(fabs(rh[i]), 6.103515625e-05), -10) + TOL_QMM_REL * hmax) over++;
+            if (memcmp(&hh[i], &(_Float16){(_Float16)ff[i]}, 2) != 0) hdiff++;
+        }
+        const float mm_err = ops_max_rel_err(ff, rf, M * N);
+        dbg("qn %u/%u: gate+up+swiglu worst %.2f half ulps, %zu over; matmul max rel err %.2e; half output %zu differ from half(f32)\n",
+            cfgs[ci][0], cfgs[ci][1], worst, over, (double)mm_err, hdiff);
+        EXPECT(over == 0);
+        EXPECT(mm_err < TOL_QMM_REL);
+        EXPECT(hdiff == 0);
+        free(xf), free(wg), free(wu), free(rf), free(rh);
+        qgen_mat_deinit(&mg);
+        qgen_mat_deinit(&mu);
+        sx_buffer *bs[] = {xb, hb, yf, yh, tb, nt};
+        for (size_t i = 0; i < COUNT(bs); i++) sx_buffer_release(bs[i]);
+    }
 }

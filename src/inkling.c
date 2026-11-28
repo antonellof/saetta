@@ -114,7 +114,7 @@ typedef struct {
         *ds_ring;
     sx_pipeline *mv, *mm; // qgen: qmatvec_gen, qmm_gen
     // prompt chunks on the tensor ops (inkling_mpp.metal; NULL where they do not run)
-    sx_pipeline *im_plan, *im_gather, *im_gu_nv, *im_gu_mx, *im_dn_nv, *im_dn_mx;
+    sx_pipeline *im_plan, *im_gather, *im_gu_nv, *im_gu_mx, *im_dn_nv, *im_dn_mx, *im_comb;
     sx_pipeline *im_half, *im_dq, *im_mm;
     sx_pipeline *im_attq, *im_attn, *im_mcat, *im_mcomb; // to_half, dq_f16_gen, mmh_dense (qmm_mpp.metal, qgen_mpp.metal)
 } Pipes;
@@ -131,9 +131,11 @@ static const size_t region_w[R_N] = {
     [R_TAP] = 4 * H}; // R_TAP: 4 planes of [PCH][H], the drafter's trunk features
 // the expert tiles of a chunk (ink_moe_plan): at most T * TOPK / 32 + NE, 4 words each
 static_assert(PCH * TOPK / 32 + NE <= PCH);
-// the tensor-op experts' sorted rows (each expert's padded to 32) and tiles of at most 128 rows
-#define MPP_ROWS (PCH * TOPK + 31 * NE)
-#define MPP_TILES (MPP_ROWS / 128 + NE)
+// the tensor-op experts' sorted rows (at most 15 pad rows per expert) and tiles (of 128 rows, then
+// at most one each of 64, 32 and 16 per expert)
+#define MPP_ROWS (PCH * TOPK + 15 * NE)
+#define MPP_TILES (PCH * TOPK / 128 + 3 * NE)
+#define MPP_META 64 // bytes: counts and the indirect grids (inkling_mpp.metal ink_mpp_plan)
 #define MSGW_HALVES ((size_t)4 * H * RANK) // one message gate's f16 weights: D, then F and G
 static size_t region_off[R_N + 1]; // floats
 __attribute__((constructor)) static void regions(void) {
@@ -197,9 +199,10 @@ struct Model {
     // Prompt chunks (T > KMAX) on the tensor ops with half activations (accel: their kernels
     // loaded; half_prefill: in use, the default where they load; SAETTA_PREFILL_F32 and verify's
     // exact checks turn it off): the experts' rows sorted by expert (msrt, mtiles, mmeta: the
-    // plan), their half inputs xs_h [rows][H] and activations hs_h [rows][FF].
+    // plan; mpos: each pair's row), their half inputs xs_h [rows][H], activations hs_h [rows][FF]
+    // and down's sums mye [rows][H] f32.
     bool accel, half_prefill;
-    sx_buffer *xs_h, *hs_h, *msrt, *mtiles, *mmeta;
+    sx_buffer *xs_h, *hs_h, *msrt, *mtiles, *mmeta, *mpos, *mye;
     // the dense projections: their input in half (xh [PCH][QD]), the weights unpacked to f16 (wh)
     sx_buffer *xh, *wh;
     sx_arg xh_of; // the input xh holds (none: {0}); reset at each visit and around o_proj
@@ -275,8 +278,16 @@ static struct {
     size_t calls[64];
 } prof;
 static const char *pipe_name(const sx_pipeline *p);
+static void prof_after(Enc *c, sx_pipeline *p);
 static void enc_dispatch(Enc *c, sx_pipeline *p, const sx_arg *a, size_t na, size_t gx, size_t gy, size_t gz, size_t th) {
     sx_cmd_dispatch3(c->cmd, p, a, na, gx, gy, gz, th);
+    prof_after(c, p);
+}
+static void enc_dispatch_ind(Enc *c, sx_pipeline *p, const sx_arg *a, size_t na, sx_buffer *grid, size_t off, size_t th) {
+    sx_cmd_dispatch_indirect(c->cmd, p, a, na, grid, off, th);
+    prof_after(c, p);
+}
+static void prof_after(Enc *c, sx_pipeline *p) {
     if (!prof.on) return;
     double secs = 0;
     char err[256];
@@ -298,6 +309,12 @@ static void enc_dispatch(Enc *c, sx_pipeline *p, const sx_arg *a, size_t na, siz
     do {                                                                   \
         sx_arg a_[] = {__VA_ARGS__};                                       \
         enc_dispatch((c), (p), a_, COUNT(a_), (gx), (gy), (gz), (th));     \
+    } while (0)
+// the same with the threadgroup count read by the GPU from grid at byte off (indirect)
+#define DISPI(c, p, grid, off, th, ...)                                    \
+    do {                                                                   \
+        sx_arg a_[] = {__VA_ARGS__};                                       \
+        enc_dispatch_ind((c), (p), a_, COUNT(a_), (grid), (off), (th));    \
     } while (0)
 
 static sx_arg reg(const Model *m, int r) { return AT(m->scratch, region_off[r] * 4); }
@@ -503,6 +520,7 @@ static bool load_mpp(Gpu *g, Pipes *pp) {
         size_t off;
         const char *name;
     } kn[] = {{offsetof(Pipes, im_plan), "ink_mpp_plan"},   {offsetof(Pipes, im_gather), "ink_mpp_gather"},
+              {offsetof(Pipes, im_comb), "ink_mpp_comb"},
               {offsetof(Pipes, im_gu_nv), "ink_mpp_gu_nv"}, {offsetof(Pipes, im_gu_mx), "ink_mpp_gu_mx"},
               {offsetof(Pipes, im_dn_nv), "ink_mpp_dn_nv"}, {offsetof(Pipes, im_dn_mx), "ink_mpp_dn_mx"},
               {offsetof(Pipes, im_attq), "ink_mpp_attn_q"}, {offsetof(Pipes, im_attn), "ink_mpp_attn"},
@@ -594,7 +612,9 @@ Err model_load(Arena *arena, const Pack *pack, Gpu *g, Model **out) {
         TRY(gpu_new_buffer(g, (size_t)MPP_ROWS * FF * 2, &m->hs_h));
         TRY(gpu_new_buffer(g, (size_t)MPP_ROWS * 4, &m->msrt));
         TRY(gpu_new_buffer(g, (size_t)MPP_TILES * 16, &m->mtiles));
-        TRY(gpu_new_buffer(g, 16, &m->mmeta));
+        TRY(gpu_new_buffer(g, MPP_META, &m->mmeta));
+        TRY(gpu_new_buffer(g, (size_t)PCH * TOPK * 4, &m->mpos));
+        TRY(gpu_new_buffer(g, (size_t)MPP_ROWS * H * 4, &m->mye));
         TRY(gpu_new_buffer(g, (size_t)PCH * QD * 2, &m->xh));
         TRY(gpu_new_buffer(g, (size_t)QD * QD * 2, &m->wh));
         TRY(gpu_new_buffer(g, (size_t)NH * PCH * HD * 2, &m->qh));
@@ -972,15 +992,16 @@ static void enc_visit(Model *m, InkSession *d, Enc *c, size_t v, uint32_t T, uin
                  reg(m, R_W), reg(m, R_YS), BYTES(dp));
         } else if (m->half_prefill) {
             // a prompt chunk on the tensor ops: the pairs' rows sorted by expert, their inputs in
-            // half, tiles of up to 128 rows sharing each decoded weight tile
-            uint32_t pp[2] = {NE, T * TOPK}, gp[2] = {H, TOPK};
-            DISP(c, m->p.im_plan, 1, 1, 1, 1024, reg(m, R_IDX), B(m->msrt), B(m->mtiles), B(m->mmeta), gpu_bytes_arg(pp, 8));
-            const uint32_t rows = T * TOPK + 31 * NE, maxt = rows / 128 + NE;
-            DISP(c, m->p.im_gather, rows, 1, 1, 256, reg(m, R_XM), B(m->msrt), B(m->mmeta), B(m->xs_h), gpu_bytes_arg(gp, 8));
-            DISP(c, L->mx ? m->p.im_gu_mx : m->p.im_gu_nv, 2 * FF / 64, maxt, 1, 128, gw, gs, L->gfu, B(m->xs_h), B(m->mtiles),
-                 B(m->mmeta), B(m->hs_h), BYTES(mp));
-            DISP(c, L->mx ? m->p.im_dn_mx : m->p.im_dn_nv, H / 64, maxt, 1, 128, dw, ds, L->gfd, B(m->hs_h), B(m->mtiles), B(m->mmeta),
-                 B(m->msrt), reg(m, R_W), reg(m, R_YS), BYTES(dp));
+            // half, tiles of 128 / 64 / 32 / 16 rows sharing each decoded weight tile on grids of
+            // exactly the plan's tiles; down's sums in sorted rows, summed per token by the combine
+            uint32_t pp[4] = {NE, T * TOPK, 2 * FF / 64, H / 64}, gp[2] = {H, TOPK}, cp[3] = {H, TOPK, L->mx};
+            DISP(c, m->p.im_plan, 1, 1, 1, 1024, reg(m, R_IDX), B(m->msrt), B(m->mtiles), B(m->mmeta), B(m->mpos), gpu_bytes_arg(pp, 16));
+            DISPI(c, m->p.im_gather, m->mmeta, 48, 256, reg(m, R_XM), B(m->msrt), B(m->xs_h), gpu_bytes_arg(gp, 8));
+            DISPI(c, L->mx ? m->p.im_gu_mx : m->p.im_gu_nv, m->mmeta, 16, 128, gw, gs, L->gfu, B(m->xs_h), B(m->mtiles), B(m->hs_h),
+                  BYTES(mp));
+            DISPI(c, L->mx ? m->p.im_dn_mx : m->p.im_dn_nv, m->mmeta, 32, 128, dw, ds, B(m->hs_h), B(m->mtiles), B(m->mye), BYTES(dp));
+            DISP(c, m->p.im_comb, H / 256, T, 1, 256, B(m->mye), B(m->mpos), reg(m, R_IDX), L->gfd, reg(m, R_W), reg(m, R_YSUM),
+                 gpu_bytes_arg(cp, 12));
         } else {
             // a chunk: the (token, slot) pairs grouped by expert, tiles of 32 pairs, so each expert's
             // weights are read once per chunk
@@ -992,8 +1013,10 @@ static void enc_visit(Model *m, InkSession *d, Enc *c, size_t v, uint32_t T, uin
             DISP(c, L->mx ? m->p.dn_mx_g : m->p.dn_nv_g, H / 64, maxt, 1, 128, dw, ds, L->gfd, reg(m, R_HACT), reg(m, R_PAIRS),
                  reg(m, R_TILES), reg(m, R_NT), reg(m, R_W), reg(m, R_YS), BYTES(dp));
         }
-        SumP sp = {H, TOPK};
-        DISP(c, m->p.moe_sum, H / 256, T, 1, 256, reg(m, R_YS), reg(m, R_YSUM), BYTES(sp));
+        if (T <= KMAX || !m->half_prefill) {
+            SumP sp = {H, TOPK};
+            DISP(c, m->p.moe_sum, H / 256, T, 1, 256, reg(m, R_YS), reg(m, R_YSUM), BYTES(sp));
+        }
     }
     // post-MLP conv and the layer output (M:909-910)
     {

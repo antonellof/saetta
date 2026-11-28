@@ -3,28 +3,31 @@
 // ops run; elsewhere and with SAETTA_NO_ACCEL=1 the f32 chunk kernels of inkling_moe.metal serve).
 // Not exact: half activations (checked by `saetta verify`'s accelerated-prefill gate).
 //
-// Routed experts, grouped: ink_mpp_plan sorts the chunk's (token, slot) pairs by expert into rows
-// padded to 32 per expert and cuts each expert's rows into tiles of at most 128; ink_mpp_gather
-// writes the pairs' inputs as half rows; ink_mpp_gu_* (gate_up and the softcapped SwiGLU) and
-// ink_mpp_dn_* (down, times the router weight) decode their expert's weights once per 64 x 64
-// tile into threadgroup memory as half and run matmul2d on every 32-row sub-tile of the tile.
+// Routed experts, grouped: ink_mpp_plan sorts the chunk's (token, slot) pairs by expert and cuts
+// each expert's rows into tiles of 128, 64, 32 and 16 rows (at most 15 pad rows per expert), and
+// writes the tile count into the indirect grids of the kernels after it; ink_mpp_gather writes the
+// pairs' inputs as half rows; ink_mpp_gu_* (gate_up and the softcapped SwiGLU) and ink_mpp_dn_*
+// (down) decode their expert's weights once per 64 x 64 tile into threadgroup memory as half and
+// run matmul2d on the tile's rows (64 x 64 x 64 calls, two for a 128-row tile); down stores its
+// f32 sums straight to the sorted rows, and ink_mpp_comb sums each token's rows times their
+// global scale and router weight in slot order.
 // The weights in half are exact: an NVFP4 value is e2m1 (2 significant bits) times its E4M3 scale
 // (4), at most 2688 in magnitude and at least 2^-10; the per-expert factor global_scale / 2688 is
 // applied to the f32 sums. MXFP8: E4M3 times 2^(s - 127), exact where that stays a normal half.
 // After Strata (MIT, Copyright (c) 2026 Niko1221 and the Strata contributors; c6f6427,
-// engine/src/inkling2/metal/ink_metal_mpp.metal ink_mpp_moe_plan / _gather / _gu_dir / _dn_dir):
-// padded per-expert rows, a half gather, decode-once weight tiles shared by several row tiles,
-// the activation fused into gate_up. Changed: one tile kind (up to 4 sub-tiles of 32 rows, the
-// count per tile at run time) instead of four tile sizes, a stable plan (pairs in token order
-// within an expert), the MLX pack's tensors at any byte alignment, the global scale on the sums,
-// down written per pair for the existing ordered sum (ink_moe_sum).
+// engine/src/inkling2/metal/ink_metal_mpp.metal ink_mpp_moe_plan / _gather / _gu_dir / _dn_dir /
+// _combine): padded per-expert rows in 128 / 64 / 32 / 16-row tiles with exact indirect grids, a
+// half gather, decode-once weight tiles, the activation fused into gate_up, down stored in sorted
+// order and gathered by a combine. Changed: one tile list and one dispatch for all four tile sizes
+// (largest first), a stable plan (pairs in token order within an expert), the MLX pack's tensors
+// at any byte alignment, the global scales on the sums, the combine in the f32 path's order.
 #include <metal_stdlib>
 #include <metal_tensor>
 #include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
 using namespace metal;
 using namespace mpp::tensor_ops;
 
-constant constexpr uint IM_TN = 64, IM_TK = 64, IM_TM = 32, IM_NSUB = 4, IM_PAD = 32;
+constant constexpr uint IM_TN = 64, IM_TK = 64;
 
 inline float im_sigm(float x) { return 1.0f / (1.0f + exp(-x)); }
 inline float im_swiglu(float g, float u, float gcap, float ucap) {
@@ -32,17 +35,24 @@ inline float im_swiglu(float g, float u, float gcap, float ucap) {
 }
 
 // ---- plan -----------------------------------------------------------------------------------
-// n = T * K pairs (pair i: token i / K, slot i % K) with experts idx[i] < E (<= 128). Expert e's
-// rows start at off[e] (the padded counts of the experts before it, each rounded up to 32): its
-// pairs in token order, then pad rows. srt[row] = pair or -1 (pad), tiles[j] = (e, first row,
-// end of the valid rows, end of the padded rows), at most 128 rows a tile; meta = (tiles, rows).
+// n = T * K pairs (pair i: token i / K, slot i % K) with experts idx[i] < E (<= 128). An expert
+// with c pairs gets c / 128 tiles of 128 rows, the rest r in one more 128 if r > 112, else in at
+// most one each of 64 (r >= 64, or r > 48), 32 and 16 rows: at most 15 pad rows, all in its last
+// tile. Expert e's rows start at off[e]: its pairs in token order, then the pad rows.
+// srt[row] = pair or -1 (pad); pos[pair] = row; tiles[j] = (e, first row, end of the valid rows,
+// kind: 0 = 128 rows, 1 = 64, 2 = 32, 3 = 16), every 128-row tile first, then the 64, 32 and 16.
+// meta: [0] tiles, [1] rows; indirect grids (x, y, z): [4..6] (gx_gu, tiles, 1), [8..10]
+// (gx_dn, tiles, 1), [12..14] (rows, 1, 1).
 // One threadgroup of 1024 threads: simdgroup s takes pairs [s * blk, (s + 1) * blk).
-struct ImPlanP { uint E, n; };
+struct ImPlanP { uint E, n, gx_gu, gx_dn; };
+constant constexpr uint IM_KROWS[4] = {128, 64, 32, 16};
 kernel void ink_mpp_plan(device const uint *idx [[buffer(0)]], device int *srt [[buffer(1)]], device uint4 *tiles [[buffer(2)]],
-                         device uint *meta [[buffer(3)]], constant ImPlanP &p [[buffer(4)]], uint tid [[thread_index_in_threadgroup]],
-                         uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+                         device uint *meta [[buffer(3)]], device uint *pos [[buffer(4)]], constant ImPlanP &p [[buffer(5)]],
+                         uint tid [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]],
+                         uint lane [[thread_index_in_simdgroup]]) {
     threadgroup uint cnt[32][128];
-    threadgroup uint tot[128], eoff[129], toff[129];
+    threadgroup uint tot[128], eoff[129];
+    threadgroup uint nk[4][128], koff[4][128]; // tiles per kind and expert, their first index
     for (uint i = tid; i < 32 * 128; i += 1024) cnt[i / 128][i % 128] = 0;
     threadgroup_barrier(mem_flags::mem_threadgroup);
     const uint blk = (p.n + 31) / 32, b0 = sg * blk, b1 = min(p.n, b0 + blk);
@@ -66,18 +76,32 @@ kernel void ink_mpp_plan(device const uint *idx [[buffer(0)]], device int *srt [
         uint c = 0;
         for (uint s = 0; s < 32; s++) c += cnt[s][tid];
         tot[tid] = c;
+        uint n128 = c >> 7, rem = c & 127u, n64 = 0, n32 = 0, n16 = 0;
+        if (rem > 112) n128++, rem = 0;
+        if (rem >= 64) n64 = 1, rem -= 64;
+        if (rem > 48) n64++, rem = 0;
+        if (rem >= 32) n32 = 1, rem -= 32;
+        if (rem > 16) n32++, rem = 0;
+        if (rem > 0) n16 = 1;
+        nk[0][tid] = n128, nk[1][tid] = n64, nk[2][tid] = n32, nk[3][tid] = n16;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (tid == 0) {
-        eoff[0] = 0;
-        toff[0] = 0;
-        for (uint e = 0; e < p.E; e++) {
-            const uint pr = (tot[e] + IM_PAD - 1) / IM_PAD * IM_PAD;
-            eoff[e + 1] = eoff[e] + pr;
-            toff[e + 1] = toff[e] + (pr + IM_TM * IM_NSUB - 1) / (IM_TM * IM_NSUB);
+    if (tid < 4) {
+        // kind tid's tiles of every expert in order; its base is the counts of the larger kinds
+        uint b = 0;
+        for (uint k = 0; k < tid; k++)
+            for (uint e = 0; e < p.E; e++) b += nk[k][e];
+        for (uint e = 0; e < p.E; e++) koff[tid][e] = b, b += nk[tid][e];
+        if (tid == 3) {
+            meta[0] = b;
+            meta[4] = p.gx_gu, meta[5] = b, meta[6] = 1;
+            meta[8] = p.gx_dn, meta[9] = b, meta[10] = 1;
         }
-        meta[0] = toff[p.E];
+    } else if (tid == 32) {
+        eoff[0] = 0;
+        for (uint e = 0; e < p.E; e++) eoff[e + 1] = eoff[e] + nk[0][e] * 128 + nk[1][e] * 64 + nk[2][e] * 32 + nk[3][e] * 16;
         meta[1] = eoff[p.E];
+        meta[12] = eoff[p.E], meta[13] = 1, meta[14] = 1;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (tid < p.E) {
@@ -91,8 +115,9 @@ kernel void ink_mpp_plan(device const uint *idx [[buffer(0)]], device int *srt [
         }
         for (uint r = o; r < eoff[e + 1]; r++) srt[r] = -1;
         const uint vend = o;
-        for (uint j = 0, r0 = eoff[e]; r0 < eoff[e + 1]; j++, r0 += IM_TM * IM_NSUB)
-            tiles[toff[e] + j] = uint4(e, r0, min(vend, r0 + IM_TM * IM_NSUB), min(eoff[e + 1], r0 + IM_TM * IM_NSUB));
+        uint r0 = eoff[e];
+        for (uint k = 0; k < 4; k++)
+            for (uint j = 0; j < nk[k][e]; j++, r0 += IM_KROWS[k]) tiles[koff[k][e] + j] = uint4(e, r0, min(vend, r0 + IM_KROWS[k]), k);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint g0 = b0; g0 < b1; g0 += 32) {
@@ -105,18 +130,21 @@ kernel void ink_mpp_plan(device const uint *idx [[buffer(0)]], device int *srt [
             rank += j < lane && o == ex;
             last = last && !(j > lane && o == ex);
         }
-        if (ex != 0xFFFFFFFFu) srt[cnt[sg][ex] + rank] = int(i);
+        if (ex != 0xFFFFFFFFu) {
+            const uint row = cnt[sg][ex] + rank;
+            srt[row] = int(i);
+            pos[i] = row;
+        }
         simdgroup_barrier(mem_flags::mem_threadgroup);
         if (ex != 0xFFFFFFFFu && last) cnt[sg][ex] += rank + 1;
         simdgroup_barrier(mem_flags::mem_threadgroup);
     }
 }
 
-// xs[row] = half(x[token of srt[row]]) (zeros for pad rows), H columns. Grid rows bound x 256.
-kernel void ink_mpp_gather(device const float *x [[buffer(0)]], device const int *srt [[buffer(1)]], device const uint *meta [[buffer(2)]],
-                           device half *xs [[buffer(3)]], constant uint2 &p [[buffer(4)]] /* H, K */,
-                           uint row [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {
-    if (row >= meta[1]) return;
+// xs[row] = half(x[token of srt[row]]) (zeros for pad rows), H columns. Indirect grid (rows) x 256.
+kernel void ink_mpp_gather(device const float *x [[buffer(0)]], device const int *srt [[buffer(1)]], device half *xs [[buffer(2)]],
+                           constant uint2 &p [[buffer(3)]] /* H, K */, uint row [[threadgroup_position_in_grid]],
+                           uint tid [[thread_index_in_threadgroup]]) {
     const int pr = srt[row];
     device half4 *dst = (device half4 *)(xs + (ulong)row * p.x);
     if (pr >= 0) {
@@ -126,7 +154,6 @@ kernel void ink_mpp_gather(device const float *x [[buffer(0)]], device const int
         for (uint i = tid; i < p.x / 4; i += 256) dst[i] = half4(0.0h);
     }
 }
-
 // ---- weight tiles ---------------------------------------------------------------------------
 // 16 bytes at p, whose misalignment p & 3 is the same for every read of the tensor: aligned
 // words, funnel-shifted (an aligned word holding a byte of the tensor lies in its mapped page).
@@ -194,134 +221,131 @@ inline void im_dec32(device const uchar *W, device const uchar *S, uint K, uint 
 
 struct ImMoeP { uint H, I, K; uint sh_w, sh_s; ulong wsE, ssE; float gcap, ucap; };
 
-// C[sub-tile s][32 rows][64] = A[rows][Kd] . W[n0 .. n0 + 63][Kd]^T for the tile's nsub sub-tiles,
-// each stored to threadgroup ot (32 x 64 f32, aliasing the weight tile) and handed to out(s).
-template <bool MX, typename Out>
-inline void im_tile(device const uchar *W, device const uchar *S, uint Kd, uint n0, device half *A, uint row0, uint nsub, uint tid,
+// A[row0 .. row0 + NS * TM)[Kd] . W[n0 .. n0 + 63][Kd]^T as NS matmul2d calls of TM x 64 x 64 on
+// 4 simdgroups, sharing each decoded 64 x 64 weight tile (Wt, threadgroup half); out(acc, s)
+// takes call s's accumulator.
+template <bool MX, uint TM, uint NS, typename Out>
+inline void im_tile(device const uchar *W, device const uchar *S, uint Kd, uint n0, device half *A, uint row0, uint tid,
                     threadgroup half *Wt, threadgroup uint *lut, thread Out &out) {
     using T2 = dextents<int32_t, 2>;
     tensor<device half, T2, tensor_inline> tA(A, T2(Kd, 1 << 24));
     tensor<threadgroup half, T2, tensor_inline> tW(Wt, T2(IM_TK, IM_TN));
-    constexpr auto desc = matmul2d_descriptor(IM_TM, IM_TN, IM_TK, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
+    constexpr auto desc = matmul2d_descriptor(TM, IM_TN, IM_TK, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
     matmul2d<desc, execution_simdgroups<4>> op;
-    auto a0 = tA.template slice<IM_TK, IM_TM>(0, row0);
+    auto a0 = tA.template slice<IM_TK, TM>(0, row0);
     auto c0 = op.template get_destination_cooperative_tensor<decltype(a0), decltype(tW), float>();
     auto c1 = op.template get_destination_cooperative_tensor<decltype(a0), decltype(tW), float>();
-    auto c2 = op.template get_destination_cooperative_tensor<decltype(a0), decltype(tW), float>();
-    auto c3 = op.template get_destination_cooperative_tensor<decltype(a0), decltype(tW), float>();
 #pragma unroll
-    for (uint16_t i = 0; i < c0.get_capacity(); ++i) c0[i] = c1[i] = c2[i] = c3[i] = 0.0f;
+    for (uint16_t i = 0; i < c0.get_capacity(); ++i) c0[i] = c1[i] = 0.0f;
     im_lut<MX>(lut, tid);
     const uint r = tid / 2, part = tid % 2;
     threadgroup half4 *dst = (threadgroup half4 *)(Wt + r * IM_TK + part * 32);
     for (uint k0 = 0; k0 < Kd; k0 += IM_TK) {
         im_dec32<MX>(W, S, Kd, n0 + r, k0 + part * 32, lut, dst);
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        auto a0k = tA.template slice<IM_TK, IM_TM>(k0, row0);
+        auto a0k = tA.template slice<IM_TK, TM>(k0, row0);
         op.run(a0k, tW, c0);
-        if (nsub > 1) {
-            auto a1k = tA.template slice<IM_TK, IM_TM>(k0, row0 + IM_TM);
+        if (NS > 1) {
+            auto a1k = tA.template slice<IM_TK, TM>(k0, row0 + TM);
             op.run(a1k, tW, c1);
         }
-        if (nsub > 2) {
-            auto a2k = tA.template slice<IM_TK, IM_TM>(k0, row0 + 2 * IM_TM);
-            op.run(a2k, tW, c2);
-        }
-        if (nsub > 3) {
-            auto a3k = tA.template slice<IM_TK, IM_TM>(k0, row0 + 3 * IM_TM);
-            op.run(a3k, tW, c3);
-        }
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
-    threadgroup float *ot = (threadgroup float *)Wt;
-    tensor<threadgroup float, T2, tensor_inline> tO(ot, T2(IM_TN, IM_TM));
-    for (uint s = 0; s < nsub; s++) {
-        if (s == 0) c0.store(tO);
-        else if (s == 1) c1.store(tO);
-        else if (s == 2) c2.store(tO);
-        else c3.store(tO);
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        out(s, ot);
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
+    out.template put<TM>(c0, row0);
+    if (NS > 1) out.template put<TM>(c1, row0 + TM);
 }
 
-// gate_up and the activation over a tile: grid (2I / 64, tiles bound) x 128. W rows alternate
-// gate and up, so the 64 rows from n0 give the 32 activations from n0 / 2; hs [rows][I] half.
-template <bool MX>
+// gate_up and the activation: each call's sums staged in threadgroup f32 [TM][64] (aliasing the
+// weight tile); W rows alternate gate and up, so the 64 rows from n0 give the 32 activations from
+// n0 / 2; hs [rows][I] half.
 struct ImGuOut {
     device half *hs;
-    uint row0, I, c0, tid;
+    threadgroup float *ot;
+    uint I, c0, tid;
     float f, gcap, ucap;
-    void operator()(uint s, threadgroup float *ot) thread {
-        for (uint q = tid; q < IM_TM * 32; q += 128) {
+    template <uint TM, typename C>
+    void put(thread C &acc, uint row0) thread {
+        using T2 = dextents<int32_t, 2>;
+        tensor<threadgroup float, T2, tensor_inline> tO(ot, T2(IM_TN, TM));
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        acc.store(tO);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint q = tid; q < TM * 32; q += 128) {
             const uint m = q / 32, j = q % 32;
-            hs[(ulong)(row0 + s * IM_TM + m) * I + c0 + j] = half(im_swiglu(ot[m * IM_TN + 2 * j] * f, ot[m * IM_TN + 2 * j + 1] * f, gcap, ucap));
+            hs[(ulong)(row0 + m) * I + c0 + j] = half(im_swiglu(ot[m * IM_TN + 2 * j] * f, ot[m * IM_TN + 2 * j + 1] * f, gcap, ucap));
         }
     }
 };
-template <bool MX>
-inline void im_gu(device const uchar *W, device const uchar *S, device const float *gfac, device half *xs, device const uint4 *tiles,
-                  device const uint *meta, device half *hs, constant ImMoeP &p, uint2 tg, uint tid, threadgroup half *Wt, threadgroup uint *lut) {
-    if (tg.y >= meta[0]) return;
-    const uint4 tl = tiles[tg.y];
-    const uint e = tl.x, n0 = tg.x * IM_TN, nsub = (tl.w - tl.y) / IM_TM;
-    ImGuOut<MX> out = {hs, tl.y, p.I, n0 / 2, tid, MX ? 1.0f : gfac[e], p.gcap, p.ucap};
-    im_tile<MX>(W + p.sh_w + e * p.wsE, S + p.sh_s + e * p.ssE, p.H, n0, xs, tl.y, nsub, tid, Wt, lut, out);
-}
-
-// down over a tile, weighted: grid (H / 64, tiles bound) x 128. ys [pairs][H] at the row's pair,
-// times its router weight (pad rows skipped).
+// down: each call's sums stored to ye [rows][H] f32 at its rows (pad rows hold zeros' sums).
 struct ImDnOut {
-    device float *ys;
-    device const int *srt;
-    device const float *wts;
-    uint row0, vend, H, n0, tid;
-    float f;
-    void operator()(uint s, threadgroup float *ot) thread {
-        for (uint q = tid; q < IM_TM * IM_TN; q += 128) {
-            const uint m = q / IM_TN, n = q % IM_TN, row = row0 + s * IM_TM + m;
-            if (row >= vend) continue;
-            const uint pr = uint(srt[row]);
-            ys[(ulong)pr * H + n0 + n] = ot[m * IM_TN + n] * f * wts[pr];
-        }
+    device float *ye;
+    uint H, n0;
+    template <uint TM, typename C>
+    void put(thread C &acc, uint row0) thread {
+        using T2 = dextents<int32_t, 2>;
+        tensor<device float, T2, tensor_inline> tY(ye, T2(H, 1 << 24));
+        acc.store(tY.slice(n0, row0));
     }
 };
-template <bool MX>
-inline void im_dn(device const uchar *W, device const uchar *S, device const float *gfac, device half *hs, device const uint4 *tiles,
-                  device const uint *meta, device const int *srt, device const float *wts, device float *ys, constant ImMoeP &p, uint2 tg,
-                  uint tid, threadgroup half *Wt, threadgroup uint *lut) {
-    if (tg.y >= meta[0]) return;
-    const uint4 tl = tiles[tg.y];
-    const uint e = tl.x, n0 = tg.x * IM_TN, nsub = (tl.w - tl.y) / IM_TM;
-    ImDnOut out = {ys, srt, wts, tl.y, tl.z, p.H, n0, tid, MX ? 1.0f : gfac[e]};
-    im_tile<MX>(W + p.sh_w + e * p.wsE, S + p.sh_s + e * p.ssE, p.I, n0, hs, tl.y, nsub, tid, Wt, lut, out);
+template <bool MX, typename Out>
+inline void im_tiles(device const uchar *W, device const uchar *S, uint Kd, uint n0, device half *A, uint4 tl, uint tid, threadgroup half *Wt,
+                     threadgroup uint *lut, thread Out &out) {
+    switch (tl.w) {
+    case 0: im_tile<MX, 64, 2>(W, S, Kd, n0, A, tl.y, tid, Wt, lut, out); break;
+    case 1: im_tile<MX, 64, 1>(W, S, Kd, n0, A, tl.y, tid, Wt, lut, out); break;
+    case 2: im_tile<MX, 32, 1>(W, S, Kd, n0, A, tl.y, tid, Wt, lut, out); break;
+    default: im_tile<MX, 16, 1>(W, S, Kd, n0, A, tl.y, tid, Wt, lut, out); break;
+    }
 }
 
+// gate_up over a tile: indirect grid (2I / 64, tiles) x 128.
 #define IM_GU(NAME, MX)                                                                                                         \
     kernel void NAME(device const uchar *W [[buffer(0)]], device const uchar *S [[buffer(1)]], device const float *gfac [[buffer(2)]], \
-                     device half *xs [[buffer(3)]], device const uint4 *tiles [[buffer(4)]], device const uint *meta [[buffer(5)]],      \
-                     device half *hs [[buffer(6)]], constant ImMoeP &p [[buffer(7)]], uint2 tg [[threadgroup_position_in_grid]],         \
+                     device half *xs [[buffer(3)]], device const uint4 *tiles [[buffer(4)]], device half *hs [[buffer(5)]],             \
+                     constant ImMoeP &p [[buffer(6)]], uint2 tg [[threadgroup_position_in_grid]],                                     \
                      uint tid [[thread_index_in_threadgroup]]) {                                                                       \
-        threadgroup half Wt[IM_TN * IM_TK];                                                                                       \
+        threadgroup half Wt[64 * IM_TN * 2]; /* the weight tile, then f32 [64][64] sums */                                          \
         threadgroup uint lut[256];                                                                                                \
-        im_gu<MX>(W, S, gfac, xs, tiles, meta, hs, p, tg, tid, Wt, lut);                                                               \
+        const uint4 tl = tiles[tg.y];                                                                                             \
+        const uint e = tl.x, n0 = tg.x * IM_TN;                                                                                   \
+        ImGuOut out = {hs, (threadgroup float *)Wt, p.I, n0 / 2, tid, MX ? 1.0f : gfac[e], p.gcap, p.ucap};                        \
+        im_tiles<MX>(W + p.sh_w + e * p.wsE, S + p.sh_s + e * p.ssE, p.H, n0, xs, tl, tid, Wt, lut, out);                          \
     }
 IM_GU(ink_mpp_gu_nv, false)
 IM_GU(ink_mpp_gu_mx, true)
 
+// down over a tile, unweighted: indirect grid (H / 64, tiles) x 128; ye [rows][H] f32.
 #define IM_DN(NAME, MX)                                                                                                         \
-    kernel void NAME(device const uchar *W [[buffer(0)]], device const uchar *S [[buffer(1)]], device const float *gfac [[buffer(2)]], \
-                     device half *hs [[buffer(3)]], device const uint4 *tiles [[buffer(4)]], device const uint *meta [[buffer(5)]],      \
-                     device const int *srt [[buffer(6)]], device const float *wts [[buffer(7)]], device float *ys [[buffer(8)]],         \
-                     constant ImMoeP &p [[buffer(9)]], uint2 tg [[threadgroup_position_in_grid]],                                     \
-                     uint tid [[thread_index_in_threadgroup]]) {                                                                       \
+    kernel void NAME(device const uchar *W [[buffer(0)]], device const uchar *S [[buffer(1)]], device half *hs [[buffer(2)]],      \
+                     device const uint4 *tiles [[buffer(3)]], device float *ye [[buffer(4)]], constant ImMoeP &p [[buffer(5)]],      \
+                     uint2 tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {                         \
         threadgroup half Wt[IM_TN * IM_TK];                                                                                       \
         threadgroup uint lut[256];                                                                                                \
-        im_dn<MX>(W, S, gfac, hs, tiles, meta, srt, wts, ys, p, tg, tid, Wt, lut);                                                     \
+        const uint4 tl = tiles[tg.y];                                                                                             \
+        const uint e = tl.x, n0 = tg.x * IM_TN;                                                                                   \
+        ImDnOut out = {ye, p.H, n0};                                                                                              \
+        im_tiles<MX>(W + p.sh_w + e * p.wsE, S + p.sh_s + e * p.ssE, p.I, n0, hs, tl, tid, Wt, lut, out);                          \
     }
 IM_DN(ink_mpp_dn_nv, false)
 IM_DN(ink_mpp_dn_mx, true)
+
+// out[t][c] = sum over slots k in order of (ye[pos[t K + k]][c] * f) * wts[t K + k], f the
+// expert's global scale (NVFP4) or 1 (MXFP8, not applied): the f32 path's products and order
+// (ink_moe_dn_* then ink_moe_sum). Grid (H / 256, T) x 256.
+struct ImCombP { uint H, K, mx; };
+kernel void ink_mpp_comb(device const float *ye [[buffer(0)]], device const uint *pos [[buffer(1)]], device const uint *idx [[buffer(2)]],
+                         device const float *gfac [[buffer(3)]], device const float *wts [[buffer(4)]], device float *out [[buffer(5)]],
+                         constant ImCombP &p [[buffer(6)]], uint2 tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {
+    const uint c = tg.x * 256 + tid, t = tg.y;
+    if (c >= p.H) return;
+    float s = 0.0f;
+    for (uint k = 0; k < p.K; k++) {
+        const uint i = t * p.K + k;
+        const float y = ye[(ulong)pos[i] * p.H + c];
+        s += (p.mx ? y : y * gfac[idx[i]]) * wts[i];
+    }
+    out[(ulong)t * p.H + c] = s;
+}
 
 // ---- prompt attention (f16 KV cache) ----------------------------------------------------------
 // The scores q.k / sqrt(HD) + the relative bias rs . proj[:, distance] (0 from distance EXT on),

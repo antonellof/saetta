@@ -28,6 +28,7 @@
 #include <unistd.h>
 
 #include "download.h"
+#include "fit.h"
 
 #include "inkling.h"
 #include "ops.h"
@@ -92,6 +93,12 @@ __attribute__((constructor)) static void schedule(void) {
     for (v = 0; v < NVIS; v++) vis_kv[v] = (uint8_t)(is_full(vis_layer[v]) ? n_full_vis++ : n_swa_vis++);
 }
 
+// The dense projections' resident f16 copies for prompt chunks (Model.wres), per layer one stack
+// of rows [in = H] in this order: q, g, r, sink (24 rows and 8 zero rows), k, kd, v, vd (kd and
+// vd on full layers only), then o [H][QD].
+enum { P_Q, P_G, P_R, P_SINK, P_K, P_KD, P_V, P_VD, P_O, P_N };
+#define SINK_ROWS 32
+#define NO_RES SIZE_MAX
 typedef struct {
     bool full, mx;
     Linear q, k, v, o, g, sink, r, kd, vd; // kd, vd: the dynamic conv projections (full layers)
@@ -103,6 +110,7 @@ typedef struct {
     sx_arg gfu, gfd;                        // NVFP4 per-expert factors global_scale / 2688 [NE]
     TensorInfo guw, gus, dnw, dns;          // experts: gate_up and down weights, scales
     sx_arg md[4], mf[4], mg[4];             // message gates q, k, v, mlp: down bf16 [RANK][2H], forget, gain f32 [H][RANK]
+    size_t wf[P_N];                         // byte offsets of the projections' f16 copies in Model.wres
 } ILayer;
 
 typedef struct {
@@ -206,6 +214,9 @@ struct Model {
     sx_buffer *xs_h, *hs_h, *msrt, *mtiles, *mmeta, *mpos, *mye;
     // the dense projections: their input in half (xh [PCH][QD]), the weights unpacked to f16 (wh)
     sx_buffer *xh, *wh;
+    // the dense projections in f16, made once at load (ILayer.wf; NULL: unpacked per chunk into wh,
+    // where the copies do not fit: model_load)
+    sx_buffer *wres;
     sx_arg xh_of; // the input xh holds (none: {0}); reset at each visit and around o_proj
     // the prompt attention: queries in half per head (qh [NH][PCH][HD]), the chunk's keys and
     // values in half (kvh [2][PCH][KVD]), the relative bias table per layer (projt [NL][EXT + 1][16]
@@ -559,6 +570,60 @@ static bool load_mpp(Gpu *g, Pipes *pp) {
     return ok;
 }
 
+// The dense projections' f16 copies (Model.wres, ILayer.wf), unpacked once on the GPU by the
+// kernel that otherwise unpacks them per chunk (dq_f16_gen, so the same values). About 1.3 GB:
+// made where the pack, the copies and FIT_RESERVE_GB fit this Mac's memory (src/fit.c) and
+// SAETTA_INK_F16 is not 0; elsewhere prompt chunks unpack each projection into wh as before.
+// After Strata (MIT, Copyright (c) 2026 Niko1221 and the Strata contributors; c6f6427,
+// engine/src/inkling2/metal/ink_metal_runner.h: resident f16 trunk weights made at load, q, r,
+// sink and gate stacked); changed: every projection of a layer in one stack, the MLX pack's
+// affine weights through saetta's own unpack kernel, made only where they fit.
+static Err load_wres(Model *m, Gpu *g) {
+    const char *e = getenv("SAETTA_INK_F16");
+    if (e && strcmp(e, "0") == 0) return OK;
+    size_t total = 0;
+    for (size_t li = 0; li < NL; li++) {
+        ILayer *L = &m->L[li];
+        const size_t rows[P_N] = {QD, QD, NH * DREL, SINK_ROWS, KVD, L->full ? NKV * 4 : 0, KVD, L->full ? NKV * 4 : 0, 0};
+        for (size_t k = 0; k < P_O; k++) {
+            L->wf[k] = rows[k] ? total : NO_RES;
+            total += rows[k] * H * 2;
+        }
+        L->wf[P_O] = total;
+        total += (size_t)H * QD * 2;
+    }
+    const uint64_t ram = fit_ram_bytes();
+    if (ram && fit_pack_bytes(m->pack) + total + ((uint64_t)FIT_RESERVE_GB << 30) > ram) {
+        dbg("model: Inkling dense projections unpacked per prompt chunk (%.1f GB of f16 copies do not fit)\n", (double)total / 1e9);
+        for (size_t li = 0; li < NL; li++)
+            for (size_t k = 0; k < P_N; k++) m->L[li].wf[k] = NO_RES;
+        return OK;
+    }
+    TRY(gpu_new_buffer(g, total, &m->wres));
+    memset(sx_buffer_contents(m->wres), 0, total); // the sink's pad rows
+    Enc enc = {sx_cmd_begin(g->dev), g}, *c = &enc;
+    if (!c->cmd) return "GpuFailed";
+    for (size_t li = 0; li < NL; li++) {
+        ILayer *L = &m->L[li];
+        const Linear *ls[P_N] = {&L->q, &L->g, &L->r, &L->sink, &L->k, &L->kd, &L->v, &L->vd, &L->o};
+        for (size_t k = 0; k < P_N; k++) {
+            if (L->wf[k] == NO_RES) continue;
+            const Linear *l = ls[k];
+            uint32_t sh[3], q[2] = {l->bits, l->group_size}, d2[2] = {(uint32_t)l->in_features, (uint32_t)l->out_features};
+            sx_arg w = gpu_tensor_arg(g, &l->weight, &sh[0]), s = gpu_tensor_arg(g, &l->scales, &sh[1]), b = gpu_tensor_arg(g, &l->biases, &sh[2]);
+            DISP(c, m->p.im_dq, (l->out_features * l->in_features / 8 + 255) / 256, 1, 1, 256, w, s, b, AT(m->wres, L->wf[k]),
+                 gpu_bytes_arg(d2, 8), gpu_bytes_arg(sh, 12), BYTES(q));
+        }
+    }
+    char err[512];
+    if (sx_cmd_finish(c->cmd, err, sizeof err) != 0) {
+        dbg("command buffer: %s\n", err);
+        return "GpuFailed";
+    }
+    dbg("model: Inkling dense projections resident in f16 for prompt chunks (%.2f GB)\n", (double)total / 1e9);
+    return OK;
+}
+
 Err model_load(Arena *arena, const Pack *pack, Gpu *g, Model **out) {
     Model *m = ARENA_NEW(arena, Model);
     *m = (Model){0};
@@ -672,6 +737,7 @@ Err model_load(Arena *arena, const Pack *pack, Gpu *g, Model **out) {
                 for (size_t i = 0; i < (size_t)H * RANK; i++) o[i] = (_Float16)F[i], o[H * RANK + i] = (_Float16)G[i];
             }
     }
+    if (m->accel) TRY(load_wres(m, g));
     TRY(gpu_new_buffer(g, region_off[R_N] * 4, &m->scratch));
     TRY(gpu_new_buffer(g, (size_t)KMAX * NSPLIT_DEC * NH * (HD + 2) * 4, &m->part));
     TRY(gpu_new_buffer(g, (size_t)PCH * H * 4, &m->stage));
@@ -760,7 +826,7 @@ static void enc_xh(Model *m, Enc *c, sx_arg x, uint32_t n) {
     DISP(c, m->p.im_half, (n + 255) / 256, 1, 1, 256, x, B(m->xh), BYTES(n));
     m->xh_of = x;
 }
-static void enc_lin(Model *m, Enc *c, const Linear *l, sx_arg x, sx_arg y, uint32_t T, uint32_t out) {
+static void enc_lin(Model *m, Enc *c, const Linear *l, size_t res, sx_arg x, sx_arg y, uint32_t T, uint32_t out) {
     uint32_t sh[3], q[2] = {l->bits, l->group_size}, in = (uint32_t)l->in_features;
     sx_arg w = gpu_tensor_arg(m->g, &l->weight, &sh[0]), s = gpu_tensor_arg(m->g, &l->scales, &sh[1]),
            b = gpu_tensor_arg(m->g, &l->biases, &sh[2]);
@@ -769,6 +835,10 @@ static void enc_lin(Model *m, Enc *c, const Linear *l, sx_arg x, sx_arg y, uint3
         // the weights unpacked to f16, then the f16 GEMM with f32 sums; the input in half
         enc_xh(m, c, x, T * in);
         uint32_t d2[2] = {in, out}, dims[3] = {in, out, T};
+        if (m->wres && res != NO_RES) { // the resident f16 copy
+            DISP(c, m->p.im_mm, (out + 31) / 32, (T + 63) / 64, 1, 32, B(m->xh), AT(m->wres, res), y, gpu_bytes_arg(dims, 12));
+            return;
+        }
         DISP(c, m->p.im_dq, ((size_t)out * in / 8 + 255) / 256, 1, 1, 256, w, s, b, B(m->wh), gpu_bytes_arg(d2, 8), gpu_bytes_arg(sh, 12),
              BYTES(q));
         DISP(c, m->p.im_mm, (out + 31) / 32, (T + 63) / 64, 1, 32, B(m->xh), B(m->wh), y, gpu_bytes_arg(dims, 12));
@@ -872,15 +942,15 @@ static void enc_visit(Model *m, InkSession *d, Enc *c, size_t v, uint32_t T, uin
         nk = nv = nq;
     }
     // projections
-    enc_lin(m, c, &L->q, nq, reg(m, R_Q), T, QD);
-    enc_lin(m, c, &L->g, nq, reg(m, R_GT), T, QD);
-    enc_lin(m, c, &L->sink, nq, reg(m, R_SK), T, NH);
-    enc_lin(m, c, &L->r, nq, reg(m, R_RS), T, NH * DREL);
-    enc_lin(m, c, &L->k, nk, reg(m, R_K), T, KVD);
-    enc_lin(m, c, &L->v, nv, reg(m, R_V), T, KVD);
+    enc_lin(m, c, &L->q, L->wf[P_Q], nq, reg(m, R_Q), T, QD);
+    enc_lin(m, c, &L->g, L->wf[P_G], nq, reg(m, R_GT), T, QD);
+    enc_lin(m, c, &L->sink, L->wf[P_SINK], nq, reg(m, R_SK), T, NH);
+    enc_lin(m, c, &L->r, L->wf[P_R], nq, reg(m, R_RS), T, NH * DREL);
+    enc_lin(m, c, &L->k, L->wf[P_K], nk, reg(m, R_K), T, KVD);
+    enc_lin(m, c, &L->v, L->wf[P_V], nv, reg(m, R_V), T, KVD);
     if (full) {
-        enc_lin(m, c, &L->kd, nk, reg(m, R_KD), T, NKV * 4);
-        enc_lin(m, c, &L->vd, nv, reg(m, R_VD), T, NKV * 4);
+        enc_lin(m, c, &L->kd, L->wf[P_KD], nk, reg(m, R_KD), T, NKV * 4);
+        enc_lin(m, c, &L->vd, L->wf[P_VD], nv, reg(m, R_VD), T, NKV * 4);
     }
     {
         QrP p = {NH, HD, DREL, pos0, full, CONFIG_QK_L2_CLIP_THRESHOLD, CONFIG_REL_L2_CLIP_THRESHOLD, CONFIG_LOG_SCALING_ALPHA,
@@ -954,7 +1024,7 @@ static void enc_visit(Model *m, InkSession *d, Enc *c, size_t v, uint32_t T, uin
         }
     }
     m->xh_of = (sx_arg){0};
-    enc_lin(m, c, &L->o, reg(m, R_ATT), reg(m, R_A), T, H);
+    enc_lin(m, c, &L->o, L->wf[P_O], reg(m, R_ATT), reg(m, R_A), T, H);
     m->xh_of = (sx_arg){0};
     // post-attention conv and the residual (M:899-905)
     {
@@ -1084,7 +1154,7 @@ static void enc_forward(Model *m, InkSession *d, Enc *c, uint32_t T, sx_buffer *
     if (m->ds.on) enc_copy(m, c, reg(m, R_XM), OFF(reg(m, R_TAP), 3 * PH), T * H); // and the final norm's output (visit 48)
     const uint32_t nl = all_logits ? T : 1;
     const sx_arg xl = all_logits ? reg(m, R_XM) : regt(m, R_XM, T - 1);
-    enc_lin(m, c, &m->lm_head, xl, B(m->logits), nl, VOCAB);
+    enc_lin(m, c, &m->lm_head, NO_RES, xl, B(m->logits), nl, VOCAB);
     CapP cp = {nl * VOCAB, CONFIG_FINAL_LOGIT_SOFTCAPPING};
     DISP(c, m->p.softcap, (cp.n + 255) / 256, 1, 1, 256, B(m->logits), BYTES(cp));
 }
@@ -1391,7 +1461,7 @@ static Err ds_draft(Model *m, Session *d, uint32_t x, size_t k, uint32_t *out, s
         enc_copy(m, c, dsa(m, DA_FRNN), OFF(dsa(m, DA_INP), i * 2 * H + H), H);
     }
     ds_lin(m, c, ds->rnn, 2 * DS_R + 2 * H, 2 * DS_R, 2 * H, 3 * DS_R, dsa(m, DA_INP), 2 * H, dsa(m, DA_MCTX), 3 * DS_R, nk);
-    enc_lin(m, c, &m->lm_head, OFF(xn, H), dsa(m, DA_BASE), nk, VOCAB);
+    enc_lin(m, c, &m->lm_head, NO_RES, OFF(xn, H), dsa(m, DA_BASE), nk, VOCAB);
     const uint32_t ng = (VOCAB + 255) / 256, ldr = 2 * DS_R + 2 * H;
     for (uint32_t i = 0; i < nk; i++) {
         DISP(c, m->p.ds_step, 1, 1, 1, 256, OFF(dsa(m, DA_MCTX), i * 3 * DS_R), dsw(m, ds->rnnb), dsa(m, DA_STATE), dsa(m, DA_PREV),
@@ -1546,7 +1616,7 @@ static Err ds_load_file(Arena *arena, Model *m, Gpu *g, const char **pathp) {
     if (!e && !fenc.cmd) e = "GpuFailed";
     if (!e) {
         Enc *c = &fenc;
-        enc_lin(m, c, &m->lm_head, B(xin), B(prod), DS_R + 1, VOCAB);
+        enc_lin(m, c, &m->lm_head, NO_RES, B(xin), B(prod), DS_R + 1, VOCAB);
         uint32_t fp[2] = {VOCAB, DS_R};
         DISP(c, m->p.ds_fold_t, (VOCAB + 255) / 256, DS_R, 1, 256, B(prod), B(ds->fold), gpu_bytes_arg(fp, 8));
         uint32_t nb = VOCAB;

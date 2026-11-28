@@ -2037,11 +2037,61 @@ Err model_step(Model *m, Session *s, uint32_t token, float **logits) {
     return err;
 }
 
+// Tokens [t0, t1) of a chunk's host inputs whose n-gram ids are known: prefetch, embeddings,
+// n-gram rows.
+typedef struct {
+    const Model *m;
+    const Ple *P;
+    const uint32_t *toks;
+    uint64_t (*rows)[NG_HEADS];
+    float *sf;
+    size_t t0, t1;
+} PrepPart;
+
+static void *prep_part(void *arg) {
+    const PrepPart *a = arg;
+    const Pack *pack = a->m->pack;
+    if (a->P)
+        for (size_t t = a->t0; t < a->t1; t++)
+            for (size_t k = 0; k < NG_HEADS; k++) ple_row_prefetch(pack, a->P, a->rows[t][k]);
+    for (size_t t = a->t0; t < a->t1; t++) dequant_row(pack, &a->m->embed, a->toks[t], a->sf + t * H);
+    if (a->P)
+        for (size_t t = a->t0; t < a->t1; t++) ple_rows_read(pack, a->P, a->rows[t], a->sf + CH * H + t * CONFIG_PLE_EMBED_DIM);
+    return NULL;
+}
+
+// Chunks of at least PREP_PAR_MIN tokens prepare their host inputs on PREP_THREADS threads (the
+// first chunk of a prompt waits for it: about 0.2 s per 4,096 tokens on one thread); the same
+// values either way.
+#define PREP_PAR_MIN 256
+#define PREP_THREADS 8
+
 // Host inputs of a chunk into stage buffer stg: n-gram ids (and their prefetch, so the page
 // faults overlap), the embeddings, then the n-gram rows.
 static void prep_chunk(const Model *m, const Ple *P, Session *s, const uint32_t *toks, size_t n,
                        uint64_t (*rows)[NG_HEADS], sx_buffer *stg) {
     float *sf_ = gpu_floats(stg);
+    if (n >= PREP_PAR_MIN) {
+        // ids in order (each reads the history the one before leaves), the rest in parallel
+        if (P)
+            for (size_t t = 0; t < n; t++) ple_row_ids(P, s, toks[t], rows[t]);
+        PrepPart parts[PREP_THREADS];
+        pthread_t th[PREP_THREADS];
+        bool on[PREP_THREADS] = {0};
+        size_t per = (n + PREP_THREADS - 1) / PREP_THREADS;
+        for (size_t i = 0; i < PREP_THREADS; i++) {
+            parts[i] = (PrepPart){m, P, toks, rows, sf_, MIN(n, i * per), MIN(n, (i + 1) * per)};
+            if (i > 0) on[i] = pthread_create(&th[i], NULL, prep_part, &parts[i]) == 0;
+        }
+        prep_part(&parts[0]);
+        for (size_t i = 1; i < PREP_THREADS; i++) {
+            if (on[i])
+                pthread_join(th[i], NULL);
+            else
+                prep_part(&parts[i]);
+        }
+        return;
+    }
     if (P)
         for (size_t t = 0; t < n; t++) {
             ple_row_ids(P, s, toks[t], rows[t]);

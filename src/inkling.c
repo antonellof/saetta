@@ -108,7 +108,7 @@ typedef struct {
 typedef struct {
     sx_pipeline *mix, *norm, *msg_down, *msg_out, *qr, *kv_conv, *conv_res, *conv_state, *router, *moe_sum, *softcap, *copy,
         *kv_store, *kv_store_h, *attn_part, *attn_part_h, *attn_flash, *attn_flash_h, *attn_merge, *gu_nv, *dn_nv, *gu_mx, *dn_mx, *plan, *gu_nv_g, *gu_mx_g, *dn_nv_g,
-        *dn_mx_g, *router_lg;
+        *dn_mx_g, *router_lg, *embed;
     // the DSpark drafter (inkling_dspark.metal)
     sx_pipeline *ds_mv, *ds_mix, *ds_rope, *ds_attn, *ds_attn_h, *ds_addn, *ds_silu, *ds_step, *ds_fold, *ds_argmax, *ds_fold_t,
         *ds_ring;
@@ -193,6 +193,7 @@ struct Model {
     Linear embed, lm_head;
     sx_arg embed_norm, final_norm, final_q, msg_q; // msg_q: message_input.query [NLOOP][4][H]
     sx_buffer *params, *scratch, *part, *stage, *logits;
+    sx_buffer *toks; // the chunk's token ids [PCH] (enc_embed)
     // Prompt chunks of PCH tokens (fast_prefill, the default), else one token at a time, which
     // gives decode's streams bit for bit (verify's exact prefill).
     bool fast_prefill;
@@ -577,7 +578,7 @@ Err model_load(Arena *arena, const Pack *pack, Gpu *g, Model **out) {
         K(ds_mv, "ds_mv"), K(ds_mix, "ds_mix_norm"), K(ds_rope, "ds_norm_rope"), K(ds_attn, "ds_attn_part"), K(ds_attn_h, "ds_attn_part_h"),
         K(ds_addn, "ds_add_norm"), K(ds_silu, "ds_silu_mul"), K(ds_step, "ds_markov_step"), K(ds_fold, "ds_fold_argmax"),
         K(ds_argmax, "ds_argmax_final"), K(ds_fold_t, "ds_fold_t"), K(ds_ring, "ds_ring_copy"),
-        K(moe_sum, "ink_moe_sum"), K(softcap, "ink_softcap"), K(copy, "ink_copy"), K(kv_store, "ink_kv_store"),
+        K(embed, "ink_embed"), K(moe_sum, "ink_moe_sum"), K(softcap, "ink_softcap"), K(copy, "ink_copy"), K(kv_store, "ink_kv_store"),
         K(attn_part, "ink_attn_part"), K(attn_part_h, "ink_attn_part_h"), K(attn_flash, "ink_attn_flash"),
         K(attn_flash_h, "ink_attn_flash_mma"), K(kv_store_h, "ink_kv_store_h"), K(attn_merge, "ink_attn_merge"), K(gu_nv, "ink_moe_gu_nv"), K(dn_nv, "ink_moe_dn_nv"),
         K(gu_mx, "ink_moe_gu_mx"), K(dn_mx, "ink_moe_dn_mx"), K(plan, "ink_moe_plan"),
@@ -627,6 +628,8 @@ Err model_load(Arena *arena, const Pack *pack, Gpu *g, Model **out) {
     if (m->half_prefill) dbg("model: Inkling prompt chunks on the tensor ops (half activations, f32 sums)\n");
 
     TRY(lin(pack, PFX, "embed_tokens", CONFIG_VOCAB_SIZE, H, &m->embed));
+    // ink_embed reads affine 4-bit rows with groups of a multiple of 8 columns
+    if (m->embed.bits != 4 || m->embed.group_size % 8 || H % m->embed.group_size) return "PackShapeMismatch";
     TRY(lin(pack, "", "lm_head", CONFIG_VOCAB_SIZE, H, &m->lm_head));
     // two passes over the small tensors: measure, then fill
     Prm P = {.pack = pack};
@@ -672,6 +675,7 @@ Err model_load(Arena *arena, const Pack *pack, Gpu *g, Model **out) {
     TRY(gpu_new_buffer(g, region_off[R_N] * 4, &m->scratch));
     TRY(gpu_new_buffer(g, (size_t)KMAX * NSPLIT_DEC * NH * (HD + 2) * 4, &m->part));
     TRY(gpu_new_buffer(g, (size_t)PCH * H * 4, &m->stage));
+    TRY(gpu_new_buffer(g, (size_t)PCH * 4, &m->toks));
     TRY(gpu_new_buffer(g, (size_t)KMAX * VOCAB * 4, &m->logits));
     // the DSpark drafter, when downloaded: its planes in every session, the verification buffers
     TRY(ds_load(arena, m, g));
@@ -1037,13 +1041,16 @@ static void enc_visit(Model *m, InkSession *d, Enc *c, size_t v, uint32_t T, uin
     }
 }
 
-// The whole forward pass of T tokens (embeddings in Model.stage) at s->pos: hidden states after
+static void enc_embed(Model *m, Enc *c, uint32_t T);
+
+// The whole forward pass of T tokens (token ids in Model.toks) at s->pos: hidden states after
 // each visit to trace rows (v * tstride + trow) when trace is set; logits of the last row (all
 // rows when all_logits) into Model.logits.
 static void enc_forward(Model *m, InkSession *d, Enc *c, uint32_t T, sx_buffer *trace, size_t trow, size_t tstride,
                         bool all_logits) {
     const uint32_t pos0 = (uint32_t)d->pos, PH = PCH * H;
     const sx_arg h = reg(m, R_H), bs = reg(m, R_BS);
+    enc_embed(m, c, T);
     enc_norm(m, c, B(m->stage), H, m->embed_norm, true, h, T); // M:1240-1246
     uint32_t n = 0, npre = 0;
     for (size_t v = 0; v < NVIS; v++) {
@@ -1082,25 +1089,22 @@ static void enc_forward(Model *m, InkSession *d, Enc *c, uint32_t T, sx_buffer *
     DISP(c, m->p.softcap, (cp.n + 255) / 256, 1, 1, 256, B(m->logits), BYTES(cp));
 }
 
-// Embedding rows of tokens (affine 4-bit, dequantized on the host as the kernels do) into stage.
+// The tokens of a chunk into Model.toks, checked; enc_embed then writes their embedding rows.
 static Err stage_tokens(Model *m, const uint32_t *toks, size_t T) {
-    const Linear *l = &m->embed;
-    const size_t in = H, groups = in / l->group_size;
-    const uint8_t *w = pack_data(m->pack, &l->weight), *s = pack_data(m->pack, &l->scales), *b = pack_data(m->pack, &l->biases);
-    float *out = gpu_floats(m->stage);
+    uint32_t *o = sx_buffer_contents(m->toks);
     for (size_t t = 0; t < T; t++) {
-        const size_t r = toks[t];
-        if (r >= CONFIG_VOCAB_SIZE) return "BadToken";
-        const uint8_t *row = w + r * (in / 2);
-        for (size_t i = 0; i < in; i++) {
-            const uint32_t q = (row[i / 2] >> (4 * (i & 1))) & 15;
-            const size_t g = r * groups + i / l->group_size;
-            const float sc = ops_bf16_to_f32((uint16_t)(s[g * 2] | (s[g * 2 + 1] << 8)));
-            const float bi = ops_bf16_to_f32((uint16_t)(b[g * 2] | (b[g * 2 + 1] << 8)));
-            out[t * H + i] = (float)q * sc + bi;
-        }
+        if (toks[t] >= CONFIG_VOCAB_SIZE) return "BadToken";
+        o[t] = toks[t];
     }
     return OK;
+}
+// Embedding rows of the staged tokens (affine 4-bit) into Model.stage, on the GPU (ink_embed).
+static void enc_embed(Model *m, Enc *c, uint32_t T) {
+    const Linear *l = &m->embed;
+    uint32_t sh[3], p[2] = {H, l->group_size};
+    sx_arg w = gpu_tensor_arg(m->g, &l->weight, &sh[0]), s = gpu_tensor_arg(m->g, &l->scales, &sh[1]),
+           b = gpu_tensor_arg(m->g, &l->biases, &sh[2]);
+    DISP(c, m->p.embed, T, 1, 1, 256, w, s, b, B(m->toks), B(m->stage), gpu_bytes_arg(p, 8), gpu_bytes_arg(sh, 12));
 }
 
 // One chunk of T <= PCH tokens, one command buffer.
@@ -1335,6 +1339,7 @@ static Err ds_draft(Model *m, Session *d, uint32_t x, size_t k, uint32_t *out, s
     if (!c->cmd) return "GpuFailed";
     const sx_arg res = dsa(m, DA_RES), xn = dsa(m, DA_XN), cs = AT(ds->cs, PCH * (HD / 2) * 2 * 4);
     // the block: the anchor's normalized embedding, then mask rows
+    enc_embed(m, c, 1);
     enc_norm(m, c, B(m->stage), H, m->embed_norm, true, res, 1);
     for (uint32_t r = 1; r < DS_BLK; r++) enc_copy(m, c, dsw(m, ds->mask), OFF(res, r * H), H);
     for (size_t l = 0; l < DS_L; l++) {

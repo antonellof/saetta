@@ -4,6 +4,7 @@
 #include <stdlib.h>
 
 #include "../inkling_ref.h"
+#include "../ops.h"
 #include "../qgen.h"
 #include "../test.h"
 #include "../tolerances.h"
@@ -778,6 +779,50 @@ static Err mpp_expert_case(Arena *a, QgenCtx *x, bool mx, size_t sh, size_t T, s
         *ey = fmaxf(*ey, rel(gpu_floats(by) + t * H, ya, H));
     }
     return OK;
+}
+
+// The embedding rows on the GPU (ink_embed) against the host's dequantization, bit for bit: 300
+// tokens of a random 1000-row affine 4-bit table (groups of 64, bf16 scales and biases), the
+// tensors at byte offsets 0 to 15 as in the pack.
+TEST(ink_embed) {
+    Arena a = {0};
+    QgenCtx x;
+    EXPECT_OK(qgen_ctx_init(&a, &x));
+    const size_t V = 1000, T = 300, gsz = 64, groups = H / gsz;
+    const uint32_t sh[3] = {3, 6, 13};
+    sx_buffer *bw, *bs, *bb, *bt, *bo;
+    EXPECT_OK(gpu_new_buffer(&x.g, V * H / 2 + 16, &bw));
+    EXPECT_OK(gpu_new_buffer(&x.g, V * groups * 2 + 16, &bs));
+    EXPECT_OK(gpu_new_buffer(&x.g, V * groups * 2 + 16, &bb));
+    EXPECT_OK(gpu_new_buffer(&x.g, T * 4, &bt));
+    EXPECT_OK(fbuf(&x, NULL, T * H, &bo));
+    uint8_t *w = (uint8_t *)sx_buffer_contents(bw) + sh[0], *sc = (uint8_t *)sx_buffer_contents(bs) + sh[1],
+            *bi = (uint8_t *)sx_buffer_contents(bb) + sh[2];
+    qgen_prng_bytes(&x.rng, w, V * H / 2);
+    for (size_t i = 0; i < V * groups; i++) {
+        float f = ur(&x, -0.05f, 0.05f), g = ur(&x, -1.0f, 1.0f);
+        uint32_t u, v;
+        memcpy(&u, &f, 4), memcpy(&v, &g, 4);
+        sc[2 * i] = (uint8_t)(u >> 16), sc[2 * i + 1] = (uint8_t)(u >> 24), bi[2 * i] = (uint8_t)(v >> 16), bi[2 * i + 1] = (uint8_t)(v >> 24);
+    }
+    uint32_t *tk = sx_buffer_contents(bt);
+    for (size_t t = 0; t < T; t++) tk[t] = (uint32_t)(qgen_prng_next(&x.rng) % V);
+    uint32_t p[2] = {H, (uint32_t)gsz};
+    sx_arg ae[] = {BA(bw), BA(bs), BA(bb), BA(bt), BA(bo), gpu_bytes_arg(p, 8), gpu_bytes_arg(sh, 12)};
+    EXPECT_OK(run(&x, "ink_embed", ae, COUNT(ae), T, 1, 1, 256));
+    const float *o = gpu_floats(bo);
+    size_t bad = 0;
+    for (size_t t = 0; t < T; t++)
+        for (size_t i = 0; i < H; i++) {
+            const size_t r = tk[t], g = r * groups + i / gsz;
+            const uint32_t q = (w[r * (H / 2) + i / 2] >> (4 * (i & 1))) & 15;
+            const float s1 = ops_bf16_to_f32((uint16_t)(sc[g * 2] | (sc[g * 2 + 1] << 8)));
+            const float b1 = ops_bf16_to_f32((uint16_t)(bi[g * 2] | (bi[g * 2 + 1] << 8)));
+            const float ref = (float)q * s1 + b1;
+            bad += memcmp(&ref, &o[t * H + i], 4) != 0;
+        }
+    if (bad) dbg("ink_embed: %zu of %zu values differ from the host's\n", bad, T * H);
+    EXPECT(bad == 0);
 }
 
 TEST(ink_mpp_experts) {

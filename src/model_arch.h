@@ -56,6 +56,6 @@ struct ModelArch {
     bool (*s_layout)(const Session *s, size_t slot, size_t n, StLayout *out);
 };
 
-extern const ModelArch flash_arch, dense_arch, dsv4_arch, inkling_arch;
+extern const ModelArch flash_arch, dense_arch, dsv4_arch, inkling_arch, ornith35b_arch, ornith122b_arch;
 
 #endif

@@ -32,6 +32,9 @@ When no pack is named, `saetta start` uses the first downloaded pack that fits t
 | **Inkling 2 Mini** | | | | | | |
 | `inkling` | [Inkling 2 Mini](https://huggingface.co/mlx-community/Inkling-2-Mini-4bit), dense 4-bit, experts NVFP4 / MXFP8 | 17 GB | 32 GB | prompt lookup; 1M context | Verified 79.2 ⁴ | 71.6 ⁴ |
 | `inkling-dspark` | [DSpark drafter](https://huggingface.co/thinkingmachines/Inkling-2-Mini) for `inkling` | 0.6 GB | | opt-in, `SAETTA_DSPARK=1` | | |
+| **Ornith-1.5** | | | | | | |
+| `ornith-35b` | [Ornith-1.5-35B-A3B](https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B-MLX-4bit), 256 experts, 8 active, 4-bit | 20 GB | 32 GB | prompt lookup | Verified 79.0 ⁶, Pro 59.6 ⁶ | 67.8 ⁶ |
+| `ornith-122b` | [Ornith-1.5-122B](https://huggingface.co/ornith-ai/Ornith-1.5-122B-MLX-4bit), 256 experts, 8 active, 4-bit | 70 GB | 96 GB | prompt lookup | Verified 84.5 ⁶, Pro 76.9 ⁶ | 81.2 ⁶ |
 
 SWE-bench and Terminal-Bench are the publishers' scores for the full-precision model, each with its own harness, not measured by Saetta on these packs:
 
@@ -40,6 +43,7 @@ SWE-bench and Terminal-Bench are the publishers' scores for the full-precision m
 3. [harness-hub](https://huggingface.co/harness-hub/Qwen3.8-27B-pi-adapted) (the adapter under pi, SWE-bench Pro's hard 51 tasks; the base model scores 39.2 and 39.5 there).
 4. [Thinking Machines](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (Inkling 2 Mini: SWE-bench Verified with bash only, Terminal-Bench 2.1 with pi).
 5. [Jackrong](https://huggingface.co/Jackrong/Qwopus3.8-27B-Coder-Flash) publishes only its own local tests for Qwopus (an MMLU-Pro subset of 1,500 questions, 93.87; 9 of 9 runs of a 3-task coding-agent test), not comparable with these.
+6. [ornith-ai](https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B) ([122B](https://huggingface.co/ornith-ai/Ornith-1.5-122B); SWE-bench with OpenHands; Terminal-Bench 2.1 with Terminus-2 for the 35B, with Claude Code for the 122B).
 
 n/p: not published (Qwen publishes no Terminal-Bench score for Flash-Next; the fine-tunes publish none for either).
 
@@ -58,4 +62,4 @@ Inside Saetta Code, `/model` lists every pack, shows its size and the free disk,
 
 ## Licenses
 
-Flash-Next: Qwen Community License 1.0. Qwen3.8-27B, the pi adapter, TURBO, Coder390, Fable-5, Qwopus and Inkling 2 Mini: Apache-2.0. No weights are part of the Saetta repository.
+Flash-Next: Qwen Community License 1.0. Qwen3.8-27B, the pi adapter, TURBO, Coder390, Fable-5, Qwopus and Inkling 2 Mini: Apache-2.0. Ornith-1.5: MIT. No weights are part of the Saetta repository.

@@ -24,9 +24,11 @@ saetta download inkling                 # Inkling 2 Mini, 17 GB, from 32 GB of m
 saetta start code --pack inkling
 saetta download 27b-qwopus              # Qwopus, a Qwen3.8-27B coding fine-tune, 16 GB
 saetta start code --pack 27b-qwopus
+saetta download ornith-35b              # Ornith-1.5-35B-A3B, 20 GB, from 32 GB of memory
+saetta start code --pack ornith-35b
 ```
 
-Inside the agent, `/model` lists the packs on this Mac and the ones you can download (with their size and the free disk), downloads the one you pick and switches to it in the running session. Inkling 2 Mini is Thinking Machines' 26B mixture of experts with 3.4B active per token; it is not picked automatically. See [Choosing a model](choosing-a-model.md).
+Inside the agent, `/model` lists the packs on this Mac and the ones you can download (with their size and the free disk), downloads the one you pick and switches to it in the running session. Inkling 2 Mini is Thinking Machines' 26B mixture of experts with 3.4B active per token; it is not picked automatically. Ornith-1.5 (`ornith-35b`, and `ornith-122b` at 70 GB from 96 GB) is ornith-ai's pair of coding models on Qwen3.5, mixtures of 256 experts with 8 active per token; not picked automatically either. See [Choosing a model](choosing-a-model.md).
 
 ## Every model in one place
 
@@ -46,6 +48,10 @@ saetta start code --pack 27b-8bit --lora-modules qwen3.8-pi=27b-pi
 # Inkling 2 Mini (32 GB+), optionally with its DSpark drafter
 saetta download inkling && saetta start code --pack inkling
 saetta download inkling-dspark && SAETTA_DSPARK=1 saetta start code --pack inkling
+
+# Ornith-1.5: the 35B-A3B (32 GB+) or the 122B (96 GB+)
+saetta download ornith-35b && saetta start code --pack ornith-35b
+saetta download ornith-122b && saetta start code --pack ornith-122b
 
 # Any Qwen3.8-27B GGUF, imported into a pack (the folder holds the model's config.json and tokenizer)
 saetta import my-finetune.gguf ~/Models/my-finetune && saetta start code --pack ~/Models/my-finetune

@@ -99,6 +99,13 @@ const DownloadPack download_packs[DOWNLOAD_NPACKS] = {
     {.name = "inkling-dspark", .title = "Inkling 2 Mini DSpark drafter", .disk_gb = 1, .min_ram_gb = 0,
      .repo = "thinkingmachines/Inkling-2-Mini", .rev = "b85c3cfa615fc413cc9af3379f491b963f3b586a", .only = dspark_files,
      .dir = "thinkingmachines/Inkling-2-Mini-DSpark", .note = "speculative decoding for inkling (DSpark block drafter), 0.6 GB"},
+    // Ornith-1.5 (ornith-ai, MIT): the official MLX conversions, affine 4-bit group 64 (routers
+    // 8-bit); 19.5 GB of weights for the 35B-A3B (32 GB Macs), 69.6 GB for the 122B with its
+    // unused vision tower (96 GB, fit.h). Neither carries the MTP head.
+    {.name = "ornith-35b", .title = "Ornith-1.5-35B-A3B", .disk_gb = 20, .min_ram_gb = 32, .repo = "ornith-ai/Ornith-1.5-35B-A3B-MLX-4bit",
+     .rev = "19504d912fa8fc7622bf6b1de3db5d5d890b1f02", .note = "Ornith-1.5-35B-A3B, 35B MoE, 3B active, 4-bit, 20 GB"},
+    {.name = "ornith-122b", .title = "Ornith-1.5-122B", .disk_gb = 70, .min_ram_gb = 96, .repo = "ornith-ai/Ornith-1.5-122B-MLX-4bit",
+     .rev = "06a57aba4fbae218efc9716bcdf7d6b3035331c8", .note = "Ornith-1.5-122B, 122B MoE, 4-bit, 70 GB"},
 };
 
 // Idle timeout of a transfer (between bytes); a stalled connection fails and is retried.
@@ -130,7 +137,7 @@ Err download_pack_dir(Arena *a, const DownloadPack *p, char **out) {
 }
 
 const char *download_usage(void) {
-    return "usage: saetta download [coder|full|all|27b-8bit|27b-4bit|27b-pi|27b-turbo|27b-turbo-8bit|27b-coder390|27b-coder390-8bit|27b-fable5|27b-fable5-8bit|27b-qwopus|27b-qwopus-8bit|inkling|inkling-dspark] [--jobs N]   (default: coder with 96 GB of memory or more, 27b-turbo with 36, 27b-4bit with 32; all = coder and "
+    return "usage: saetta download [coder|full|all|27b-8bit|27b-4bit|27b-pi|27b-turbo|27b-turbo-8bit|27b-coder390|27b-coder390-8bit|27b-fable5|27b-fable5-8bit|27b-qwopus|27b-qwopus-8bit|inkling|inkling-dspark|ornith-35b|ornith-122b] [--jobs N]   (default: coder with 96 GB of memory or more, 27b-turbo with 36, 27b-4bit with 32; all = coder and "
            "full; into $SAETTA_MODELS, default ~/Models)\n";
 }
 

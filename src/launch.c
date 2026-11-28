@@ -21,6 +21,7 @@
 #include "download.h"
 #include "instance.h"
 #include "metal/shim.h"
+#include "model_ids.h"
 
 extern char **environ;
 
@@ -758,6 +759,7 @@ static Err run_in(Arena *a, const char *const *args, size_t n, int *code) {
     }
     // the model the agent asks for: the adapter's name with --lora, else the pack's base id
     bool is27 = false, inkling = false;
+    const char *moe35_id = NULL, *moe35_name = NULL; // Ornith-1.5: its own id and name
     if (pack_arg) {
         const char *dir;
         TRY(pack_for(a, pack_arg, &dir));
@@ -767,6 +769,7 @@ static Err run_in(Arena *a, const char *const *args, size_t n, int *code) {
             if (!read_file(path_join(a, dir, "config.json"), 4u << 20, &cfg, &cl)) {
                 is27 = strstr(cfg, "\"qwen3_5_text\"") != NULL;
                 inkling = strstr(cfg, "\"inkling2_loop_text\"") != NULL;
+                if (strstr(cfg, "\"qwen3_5_moe_text\"") != NULL) model_ids_dir(a, dir, &moe35_id, &moe35_name);
                 free(cfg);
             }
         }
@@ -818,6 +821,9 @@ static Err run_in(Arena *a, const char *const *args, size_t n, int *code) {
     } else if (is27) {
         model_id = "qwen3.8-27b";
         model_label = "Qwen3.8-27B (saetta)";
+    } else if (moe35_id) {
+        model_id = moe35_id;
+        model_label = arena_printf(a, "%s (saetta)", moe35_name);
     }
     // the server: join the one running on this machine, else start one
     TRY(instance_register(agent_names[agent]));

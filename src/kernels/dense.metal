@@ -125,3 +125,77 @@ kernel void attn_full_6h(device const float *q [[buffer(0)]], device const half 
     threadgroup float stat[6][3];
     attn_full_q<half, 6>(q, kc, vc, part, p, g, tid, qs, pr, stat);
 }
+
+// Ornith-1.5 (src/ornith35b.c, src/ornith122b.c): 16 query heads over 2 kv heads (35B-A3B, 8 per
+// kv head) and 32 over 2 (122B, 16 per kv head).
+#define ATTN_FULL_QH(NAME, KV, QH)                                                                                           \
+    kernel void NAME(device const float *q [[buffer(0)]], device const KV *kc [[buffer(1)]], device const KV *vc [[buffer(2)]], \
+                     device float *part [[buffer(3)]], constant AttnSP &p [[buffer(4)]],                                      \
+                     uint3 g [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {                    \
+        threadgroup float qs[QH][256];                                                                                        \
+        threadgroup float pr[QH][SPL];                                                                                        \
+        threadgroup float stat[QH][3];                                                                                        \
+        attn_full_q<KV, QH>(q, kc, vc, part, p, g, tid, qs, pr, stat);                                                       \
+    }
+ATTN_FULL_QH(attn_full_8, float, 8)
+ATTN_FULL_QH(attn_full_8h, half, 8)
+ATTN_FULL_QH(attn_full_16, float, 16)
+ATTN_FULL_QH(attn_full_16h, half, 16)
+
+// ---- verify: the reference's experts (Ornith-1.5, src/ornith.h) ---------------------------------
+//
+// moe_topk (src/kernels/decode.metal) with the experts given: token t at position pos0 + t of
+// layer `layer` takes routes[(layer * n + pos0 + t) * 8 ..] (the oracle's top-k ids) when that
+// position is below n, weighted by its own softmax probabilities of those ids renormalized; else
+// its own top-k. Counts the tokens whose own top-k set differs from the given one: cnt[0] where
+// the given 8th - 9th margin exceeds tol, cnt[1] at the near ties. k <= 8; threads = experts.
+struct MoeFixP { uint experts, k, n, layer, pos0; float tol; };
+kernel void moe_topk_fixed(device const float *logits0 [[buffer(0)]], device uint *idx0 [[buffer(1)]], device float *wts0 [[buffer(2)]],
+                           device const uchar *routes [[buffer(3)]], device const float *margins [[buffer(4)]],
+                           device atomic_uint *cnt [[buffer(5)]], constant MoeFixP &p [[buffer(6)]],
+                           uint t [[threadgroup_position_in_grid]], uint tid [[thread_position_in_threadgroup]],
+                           uint nt [[threads_per_threadgroup]]) {
+    threadgroup float sh[32];
+    threadgroup uint shi[32];
+    threadgroup float prob[1024];
+    threadgroup uint own[8];
+    device const float *logits = logits0 + t * p.experts;
+    device uint *idx = idx0 + t * p.k;
+    device float *wts = wts0 + t * p.k;
+    const float l = tid < p.experts ? logits[tid] : -INFINITY;
+    const float mx = tg_max(l, sh, tid, nt);
+    const float ex = tid < p.experts ? exp(l - mx) : 0.0f;
+    const float v = ex / tg_sum(ex, sh, tid, nt);
+    if (tid < p.experts) prob[tid] = v;
+    bool taken = tid >= p.experts;
+    float wsum = 0;
+    for (uint r = 0; r < p.k; r++) {
+        const float cand = taken ? -1.0f : v;
+        const float best = tg_max(cand, sh, tid, nt);
+        const uint bi = tg_min_u(cand == best ? tid : 0xffffffffu, shi, tid, nt);
+        if (tid == bi) taken = true;
+        if (tid == 0) { own[r] = bi; idx[r] = bi; wts[r] = best; }
+        wsum += best;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid != 0) return;
+    const uint pos = p.pos0 + t;
+    if (pos >= p.n) {
+        for (uint r = 0; r < p.k; r++) wts[r] /= wsum;
+        return;
+    }
+    const uint row = p.layer * p.n + pos;
+    float gsum = 0;
+    bool differs = false;
+    for (uint r = 0; r < p.k; r++) {
+        const uint e = routes[row * 8 + r];
+        bool found = false;
+        for (uint j = 0; j < p.k; j++) found = found || own[j] == e;
+        differs = differs || !found;
+        idx[r] = e;
+        wts[r] = prob[e];
+        gsum += prob[e];
+    }
+    for (uint r = 0; r < p.k; r++) wts[r] /= gsum;
+    if (differs) atomic_fetch_add_explicit(&cnt[margins[row] > p.tol ? 0 : 1], 1u, memory_order_relaxed);
+}

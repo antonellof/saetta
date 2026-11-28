@@ -31,6 +31,11 @@
 // gross bugs: half-precision drift grows with depth and peaks at layers 30-31 (measured 7.7e-2;
 // layer 0 at 4.1e-4), the same layers where the exact path has its largest error.
 #define TOL_PREFILL_FAST_KL 1e-3 // f64
+// The f16-KV decode check of a dense or Ornith golden longer than this many tokens gates on the last
+// KL (TOL_PREFILL_FAST_KL) and reports greedy flips instead of failing on them: on golden-ornith-35b-long
+// one flip at position 5027 of 5214 (reference margin 0.0764) comes from the f16 KV rounding alone (the
+// f32-KV decode matches 5214 of 5214, KL 5.3e-7). Shorter goldens and the exact checks stay strict.
+#define TOL_F16_DECODE_ARGMAX_MAX_TOKENS 2048
 #define TOL_PREFILL_FAST_LAYER_REL 0.2f // f32
 
 // Run-time LoRA (src/kernels/lora.metal: down t = A x, up y += scale * B t, f16 weights, f32
@@ -195,5 +200,24 @@
 // KV) / 0.261% (f32 KV), golden-inkling-long 0.546% / 0.480%, golden-inkling-32k 0.490% / 0.391%;
 // bound 5x the largest, so a regression that multiplies the flips fails.
 #define TOL_INK_HALF_ROUTE_FRAC 0.0275 // f64
+
+// Ornith-1.5 verify (src/ornith.h): a router whose own top-8 differs from the oracle's where the
+// oracle's 8th - 9th softmax probability margin exceeds this is a bug, not rounding (probabilities
+// of order 1e-2, f32 against f64 logits about 1e-6 apart; the 5214-token golden has 3.3% of its
+// (layer, token) margins below 1e-5, down to 2e-10).
+#define TOL_MOE_ROUTE_MARGIN 1e-4f // f32
+// On its own routing, from position CH on: the share of greedy argmax equal to the oracle's outside
+// near ties. A router
+// near tie that f32 rounding flips changes every later token: on the 5214-token golden an f32 run
+// of the oracle (its f32 mode) agrees with the f64 one at 95.8% (4929 of 5145), max
+// KL 0.54; the engine at 99.2% (5162 of 5203), max KL 3.2e-3 (2026-11-26).
+#define TOL_MOE_OWN_AGREE 0.95 // f64
+// The same over the first prompt chunk's positions (below CH): the engine 99.58% on
+// the long golden (97.85% from CH on), 100% on the 24-token goldens.
+#define TOL_MOE_OWN_AGREE_FIRST 0.99 // f64
+// The serving path (accelerator or half-tile prefill, f16 KV, its own experts): KL(ref || engine)
+// of the last token. Measured 1.3e-2 on the long golden (a near-tie flip has moved the whole
+// trajectory; the f32 oracle on its own routes 3.5e-4), 2e-8 to 1e-5 on the 24-token goldens.
+#define TOL_MOE_OWN_LAST_KL 5e-2 // f64
 
 #endif

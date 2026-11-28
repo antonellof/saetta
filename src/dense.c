@@ -2,10 +2,22 @@
 // Formulas follow the Hugging Face transformers qwen3_5 model (M27, its modeling file) on an
 // MLX pack (norm weights stored as 1 + w by mlx-lm's qwen3_5 conversion) and are checked
 // against a numpy reference by `saetta verify`. The encoder helpers, the GDN and the
-// session code follow src/model.c; the hyper-connections, MoE, PLE and the QSA indexer are
-// not in this model.
+// session code follow src/model.c; the hyper-connections, PLE and the QSA indexer are not in
+// this model. With CONFIG_MOE (Ornith-1.5, qwen3_5_moe: the transformers qwen3_5_moe model, the
+// same decoder with Qwen3_5MoeSparseMoeBlock as the FFN) the MoE block and its encoders follow
+// src/model.c's (enc_moe, enc_moe_t), without expert streaming; see dense.h for the wrappers.
 #include "dense.h"
+#ifndef ARCH_PFX
 #define ARCH_PFX dense_
+#endif
+#ifndef DENSE_ARCH
+#define DENSE_ARCH dense_arch
+#define DENSE_ID "qwen3.8-27b"
+#define DENSE_NAME "Qwen3.8-27B"
+#endif
+#ifndef DENSE_CHAT
+#define DENSE_CHAT CHAT_QWEN
+#endif
 #include "model_rename.h"
 
 #include <math.h>
@@ -18,9 +30,21 @@
 #include "ops.h"
 #include "qgen.h"
 #include "safetensors.h"
+#include "tolerances.h"
+#if CONFIG_MOE
+#include "ornith.h"
+#endif
 
 #define H CONFIG_HIDDEN_SIZE        // 5120
+#if CONFIG_MOE
+// MoE
+#define NE CONFIG_NUM_EXPERTS
+#define TOPK CONFIG_NUM_EXPERTS_PER_TOK
+#define FF CONFIG_MOE_INTERMEDIATE_SIZE
+#define SFF CONFIG_SHARED_EXPERT_INTERMEDIATE_SIZE
+#else
 #define FFN CONFIG_INTERMEDIATE_SIZE // 17408
+#endif
 #define EPS CONFIG_RMS_NORM_EPS
 // GDN
 #define NK CONFIG_LINEAR_NUM_KEY_HEADS     // 16
@@ -39,8 +63,19 @@
 #define VOCAB CONFIG_VOCAB_SIZE
 #define NLAYERS CONFIG_NUM_HIDDEN_LAYERS
 #define SMALL MODEL_SMALL
-static_assert(NQ / NKV == 6 && HD == 256); // attn_full_6 shape (src/kernels/dense.metal)
+static_assert(NQ / NKV == DENSE_QH && HD == 256); // attn_full_<QH> shape (src/kernels/dense.metal)
+#if DENSE_ATTN_FAST
 static_assert(NQ == ATTN27_NQ && NKV == ATTN27_NKV && HD == ATTN27_HD); // attn_fl shape (src/kernels/dense_attn.metal)
+#endif
+// Largest dense matrix (elements) a prompt matmul unpacks to f16 in B.wh, and widest input row
+// of a prompt matmul (its half copy in B.xh).
+#if CONFIG_MOE
+#define WMAX (H * MAX(MAX(CONV, 2 * NQ * HD), VD))
+#define XMAX MAX(MAX(TOPK * H, VD), NQ * HD)
+#else
+#define WMAX (FFN * H)
+#define XMAX FFN
+#endif
 
 // Attention splits: decode and verification chunks up to NSPLIT_DEC (few queries, long rows),
 // prompt chunks NSPLIT_PRE over slices of AB queries.
@@ -82,10 +117,29 @@ constexpr size_t S_qn = S_qg + NQ * 2 * HD;
 constexpr size_t S_kx = S_qn + NQ * HD;
 constexpr size_t S_vx = S_kx + NKV * HD;
 constexpr size_t S_att = S_vx + NKV * HD;
+#if CONFIG_MOE
+// router logits, top-k ids and weights, routed gate / up / SwiGLU (slot TOPK: the shared
+// expert), routed down outputs, shared expert, its gate logit
+constexpr size_t S_rl = S_att + NQ * HD;
+constexpr size_t S_topi = S_rl + NE;
+constexpr size_t S_topw = S_topi + 64;
+constexpr size_t S_eg = S_topw + 64;
+constexpr size_t S_eu = S_eg + TOPK * FF;
+constexpr size_t S_eh = S_eu + TOPK * FF;
+constexpr size_t S_ed = S_eh + (TOPK + 1) * FF;
+constexpr size_t S_shg = S_ed + (TOPK + 1) * H;
+constexpr size_t S_shu = S_shg + SFF;
+constexpr size_t S_shh = S_shu + SFF;
+constexpr size_t S_sh = S_shh + SFF;
+constexpr size_t S_sgs = S_sh + H;
+constexpr size_t S_h = S_sgs + 64;
+static_assert(TOPK <= 64);
+#else
 constexpr size_t S_g = S_att + NQ * HD;
 constexpr size_t S_u = S_g + FFN;
 constexpr size_t S_hh = S_u + FFN;
 constexpr size_t S_h = S_hh + FFN;
+#endif
 constexpr size_t S_lt = S_h + H; // LoRA t = A x, [LORA_MAX_RT]
 #define LORA_MAX_RT (3 * LORA_MAX_R)
 constexpr size_t S_total = S_lt + LORA_MAX_RT;
@@ -105,17 +159,43 @@ constexpr size_t B_qn = B_qg + CH * NQ * 2 * HD;
 constexpr size_t B_kx = B_qn + CH * NQ * HD;
 constexpr size_t B_vx = B_kx + CH * NKV * HD;
 constexpr size_t B_att = B_vx + CH * NKV * HD;
+#if CONFIG_MOE
+// as S_ above per token; then the expert-grouped rows of moe_group: inputs [CH*TOPK][H], token
+// of each grouped row, grouped row of each token-slot, tile table uint4 [CH*TOPK/32 + NE], count
+constexpr size_t B_rl = B_att + CH * NQ * HD;
+constexpr size_t B_topi = B_rl + CH * NE;
+constexpr size_t B_topw = B_topi + CH * TOPK;
+constexpr size_t B_eg = B_topw + CH * TOPK;
+constexpr size_t B_eu = B_eg + CH * TOPK * FF;
+constexpr size_t B_eh = B_eu + CH * TOPK * FF;
+constexpr size_t B_ed = B_eh + CH * TOPK * FF;
+constexpr size_t B_shg = B_ed + CH * TOPK * H;
+constexpr size_t B_shu = B_shg + CH * SFF;
+constexpr size_t B_shh = B_shu + CH * SFF;
+constexpr size_t B_sh = B_shh + CH * SFF;
+constexpr size_t B_sgs = B_sh + CH * H;
+constexpr size_t B_xg = B_sgs + CH;
+constexpr size_t B_gtok = B_xg + CH * TOPK * H;
+constexpr size_t B_ginv = B_gtok + CH * TOPK;
+constexpr size_t B_gtiles = B_ginv + CH * TOPK;
+constexpr size_t B_gnt = B_gtiles + 4 * (CH * TOPK / 32 + NE);
+constexpr size_t B_ffn_end = B_gnt + 16;
+#else
 constexpr size_t B_g = B_att + CH * NQ * HD;
 constexpr size_t B_u = B_g + CH * FFN;
 constexpr size_t B_hh = B_u + CH * FFN;
+constexpr size_t B_ffn_end = B_hh + CH * FFN;
+#endif
 constexpr size_t PART_ROWS = MAX((size_t)AB * NQ * NSPLIT_PRE, (size_t)KMAX * NQ * NSPLIT_DEC);
-constexpr size_t B_part = B_hh + CH * FFN; // attention partials [rows][HD+2]
+constexpr size_t B_part = B_ffn_end; // attention partials [rows][HD+2]
 constexpr size_t B_xh = B_part + PART_ROWS * (HD + 2); // half copy of a matmul input
-constexpr size_t B_wh = B_xh + CH * FFN / 2 + 16;     // f16 copy of one weight matrix
-constexpr size_t B_lt = B_wh + FFN * H / 2 + 16; // LoRA t = A x, [CH][LORA_MAX_RT]
+constexpr size_t B_wh = B_xh + CH * XMAX / 2 + 16;     // f16 copy of one weight matrix
+constexpr size_t B_lt = B_wh + WMAX / 2 + 16; // LoRA t = A x, [CH][LORA_MAX_RT]
 constexpr size_t B_total = B_lt + CH * LORA_MAX_RT;
+#if DENSE_ATTN_FAST
 // attn_fl's permuted half queries [NKV][T rounded up to 16][6][HD] live in B_xh
 static_assert((size_t)NKV * (CH + 16) * (NQ / NKV) * HD <= CH * FFN);
+#endif
 
 static const char kernel_src[] = {
 #embed "kernels/qmatvec.metal"
@@ -149,6 +229,12 @@ static Err gen_load(Gpu *g, Gen *r) {
     TRY(gpu_pipeline(g, src, "qmm_gen", &r->qmm));
     if (gpu_pipeline(g, qgen_mpp_src, "dq_f16_gen", &r->dq)) r->dq = NULL;
     if (gpu_pipeline(g, qgen_mpp_src, "qmmh_gen", &r->qmmh)) r->qmmh = NULL;
+#if CONFIG_MOE
+    TRY(gpu_pipeline(g, src, "qmatvec_expert_gen", &r->expert));
+    TRY(gpu_pipeline(g, src, "qmv_gate_up_gen", &r->gate_up));
+    TRY(gpu_pipeline(g, src, "qmm_grouped_gen", &r->qmm_grouped));
+    if (gpu_pipeline(g, qgen_mpp_src, "qmmh_g_gen", &r->qmmh_g)) r->qmmh_g = NULL;
+#endif
     return OK;
 }
 
@@ -177,7 +263,7 @@ static const char *const pipe_names[] = {
 static_assert(sizeof(Pipes) == NPIPES * sizeof(sx_pipeline *));
 
 // An env switch is on when set to anything but "" or "0".
-static bool env_on(const char *k) {
+[[maybe_unused]] static bool env_on(const char *k) {
     const char *v = getenv(k);
     return v && v[0] && strcmp(v, "0") != 0;
 }
@@ -194,11 +280,16 @@ Err model_load(Arena *arena, const Pack *pack, Gpu *g, Model **out) {
             if (gpu_pipeline(g, mpp_src, "dq_f16_4_32", &mp.dq)) mp.dq = NULL;
             if (gpu_pipeline(g, mpp_src, "dq_bf16_f16", &mp.dq_bf16)) mp.dq_bf16 = NULL;
             mp.attn_qb = 8;
+#if DENSE_ATTN_FAST
             if (!env_on("SAETTA_ATTN27_SIMD") &&
                 (gpu_pipeline(g, attn27_src, "attn_fl_q6h", &mp.attn_q6h) || gpu_pipeline(g, attn27_src, "attn_fl_6_q8", &mp.attn_fl))) {
                 dbg("model: accelerator prompt attention unavailable, attn_full_6h serves every chunk\n");
                 mp.attn_q6h = mp.attn_fl = NULL;
             }
+#endif
+#if CONFIG_MOE
+            if (gpu_pipeline(g, mpp_src, "qmmh_g_4_32", &mp.grouped)) mp.grouped = NULL;
+#endif
             mpp = ARENA_NEW(arena, Mpp);
             *mpp = mp;
         }
@@ -206,7 +297,7 @@ Err model_load(Arena *arena, const Pack *pack, Gpu *g, Model **out) {
     if (mpp == NULL) dbg("model: accelerator matmul kernels unavailable, prompt matmuls on half tiles (qmm_plain; f32 with SAETTA_QMMP=off)\n");
     Model *m = ARENA_NEW(arena, Model);
     *m = (Model){0};
-    m->arch = &dense_arch;
+    m->arch = &DENSE_ARCH;
     *out = m;
     for (int t = 1; t <= SMALL; t++) {
         char nm[64];
@@ -233,15 +324,25 @@ Err model_load(Arena *arena, const Pack *pack, Gpu *g, Model **out) {
         QmmpVariant v = qgen_plain_variant();
         if (v.rows) {
             TRY(gpu_pipeline(g, qgen_plain_src, v.dense, &m->qmmp));
+#if CONFIG_MOE
+            TRY(gpu_pipeline(g, qgen_plain_src, v.grouped, &m->qmmp_g));
+#endif
             m->qmmp_rows = v.rows;
             m->plain_half = getenv("SAETTA_PREFILL_F32") == NULL;
         }
     }
     TRY(gpu_require_threads(pipes.add_rmsnorm, 1024));
+#if CONFIG_MOE
+    TRY(gpu_require_threads(pipes.moe_group, 1024));
+    TRY(gpu_require_threads(pipes.moe_topk, NE)); // one thread per expert
+    TRY(gpu_require_threads(pipes.moe_topk_fixed, NE));
+#endif
+#if DENSE_ATTN_FAST
     if (!env_on("SAETTA_ATTN_SG_OLD") && attn_sg_load_27(g, &m->sg27)) {
         dbg("model: simdgroup prompt attention unavailable, attn_full_6h serves every chunk\n");
         m->sg27 = (AttnSg27){0};
     }
+#endif
     m->lora_on = -1;
     // the packs are 4-bit and 8-bit with group 64: the run-time (bits, group) kernels serve
     // every matrix outside the 4/32 and 8/64 templated ones
@@ -296,13 +397,67 @@ Err model_load(Arena *arena, const Pack *pack, Gpu *g, Model **out) {
             break;
         }
         }
+#if CONFIG_MOE
+        Moe *E = &L->moe;
+        TRY(lin(arena, pack, p, "mlp.gate", &E->router));
+        TRY(lin(arena, pack, p, "mlp.shared_expert_gate", &E->shared_gate));
+        TRY(lin(arena, pack, p, "mlp.shared_expert.gate_proj", &E->sg));
+        TRY(lin(arena, pack, p, "mlp.shared_expert.up_proj", &E->su));
+        TRY(lin(arena, pack, p, "mlp.shared_expert.down_proj", &E->sd));
+        TRY(lin(arena, pack, p, "mlp.switch_mlp.gate_proj", &E->eg));
+        TRY(lin(arena, pack, p, "mlp.switch_mlp.up_proj", &E->eu));
+        TRY(lin(arena, pack, p, "mlp.switch_mlp.down_proj", &E->ed));
+        E->ne = (uint32_t)E->router.out_features;
+        // hidden and expert widths are compile-time constants: a pack of another size is refused here
+        if (E->ne != NE || E->eg.weight.rank != 3 || E->eg.weight.shape[0] != NE || E->router.in_features != H ||
+            E->eg.out_features != FF || E->eg.in_features != H || E->eu.out_features != FF || E->ed.out_features != H ||
+            E->ed.in_features != FF || E->sg.out_features != SFF || E->sd.in_features != SFF)
+            return "PackShapeMismatch";
+        // the expert kernels take one (bits, group) for gate, up and down (enc_gate_up, grouped_half)
+        if (E->eu.bits != E->eg.bits || E->ed.bits != E->eg.bits || E->eu.group_size != E->eg.group_size ||
+            E->ed.group_size != E->eg.group_size)
+            return "PackQuantMismatch";
+#else
         TRY(lin(arena, pack, p, "mlp.gate_proj", &L->mlp.gate));
         TRY(lin(arena, pack, p, "mlp.up_proj", &L->mlp.up));
         TRY(lin(arena, pack, p, "mlp.down_proj", &L->mlp.down));
+#endif
     }
-    // the MTP draft head, when the pack has it (SAETTA_MTP=0 leaves it off)
+#if CONFIG_MOE
+    // verify: the reference's routes (src/ornith.h)
+    const char *rdir = getenv("SAETTA_DENSE_ROUTES");
+    if (rdir && rdir[0]) {
+        char *rb, *mb;
+        size_t rl, ml;
+        TRY(read_file(path_join(arena, rdir, "routes.u8"), (size_t)1 << 31, &rb, &rl));
+        Err re = read_file(path_join(arena, rdir, "margins.f32"), (size_t)1 << 31, &mb, &ml);
+        if (re) {
+            free(rb);
+            return re;
+        }
+        const size_t n = rl / (NLAYERS * 8);
+        if (TOPK > 8 || n == 0 || rl != NLAYERS * n * 8 || ml != NLAYERS * n * 4) re = "GoldenRoutesSize";
+        if (!re) re = gpu_new_buffer(g, rl, &m->routes);
+        if (!re) re = gpu_new_buffer(g, ml, &m->margins);
+        if (!re) re = gpu_new_buffer(g, 16, &m->route_cnt);
+        if (!re) {
+            memcpy(sx_buffer_contents(m->routes), rb, rl);
+            memcpy(sx_buffer_contents(m->margins), mb, ml);
+            memset(sx_buffer_contents(m->route_cnt), 0, 16);
+            m->routes_n = n;
+            m->routes_on = true;
+        }
+        free(rb);
+        free(mb);
+        TRY(re);
+        dbg("model: the reference's routes for %zu positions (verify)\n", n);
+    }
+#endif
+    // the MTP draft head, when the pack has it (SAETTA_MTP=0 leaves it off); the MoE models'
+    // head (one attention + MoE layer) is not wired yet
     const char *mv = getenv("SAETTA_MTP");
-    if ((mv ? mv[0] != '0' : true) && pack_get(pack, S("mtp.fc.weight")) != NULL) {
+    if (CONFIG_MOE && pack_get(pack, S("mtp.fc.weight")) != NULL) dbg("model: the pack's MTP head is not used (MoE head not supported yet)\n");
+    if (!CONFIG_MOE && (mv ? mv[0] != '0' : true) && pack_get(pack, S("mtp.fc.weight")) != NULL) {
         Mtp *mt = ARENA_NEW(arena, Mtp);
         TRY(load_mtp(arena, pack, &m->params, mt));
         TRY(gpu_new_buffer(g, (CH + 1) * H * 4, &m->mtp_hid));
@@ -446,7 +601,7 @@ static bool is_accel(const Model *m, const sx_pipeline *p) {
     const Mpp *mp = m->mpp;
     if (!mp) return false;
     return p == mp->dense || p == mp->to_half || p == mp->dq || p == mp->mmh || p == mp->dq_bf16 || p == m->gen->dq ||
-           p == m->gen->qmmh;
+           p == m->gen->qmmh || (CONFIG_MOE && p != NULL && (p == mp->grouped || p == m->gen->qmmh_g));
 }
 
 static void prof_cut(Enc *e, sx_pipeline *p) {
@@ -608,12 +763,12 @@ static void enc_out_writes_range(Enc *e, sx_arg y, size_t n) {
 
 // Whether enc_mm over T rows takes its input from the half copy in B.xh (the accelerator
 // paths), so a producer can write that copy directly and skip to_half.
-static bool mm_reads_xh(const Model *m, const Linear *l, size_t T) {
+[[maybe_unused]] static bool mm_reads_xh(const Model *m, const Linear *l, size_t T) {
     if (l->bits == 16 || T <= SMALL || !m->fast_prefill) return false;
     const Mpp *mp = m->mpp;
     bool gen = !is4_32(l);
     sx_pipeline *dq = gen ? m->gen->dq : mp->dq;
-    if (mp->mmh && dq && (size_t)l->in_features * l->out_features <= (size_t)FFN * H) return true;
+    if (mp->mmh && dq && (size_t)l->in_features * l->out_features <= (size_t)WMAX) return true;
     return gen ? m->gen->qmmh != NULL : mp->dense != NULL;
 }
 
@@ -646,7 +801,10 @@ static void enc_mm(Enc *e, const Linear *l, sx_arg x, sx_arg y, size_t T) {
             enc_d(e, m->rows1_p[bi][T], args, 7, dims[1], 1, 32);
         return;
     }
-    if (m->fast_prefill) {
+    // MoE: the 8-bit router-sized matrices (router, shared-expert gate) stay on the exact f32
+    // path, as in src/model.c (the routing decisions)
+    const bool router_like = CONFIG_MOE && l->bits == 8 && l->out_features <= 512;
+    if (m->fast_prefill && !router_like) {
         enc_to_half(e, x, T * (size_t)l->in_features);
         uint32_t sh[3];
         sx_arg args[8] = {TARG(l->weight, &sh[0]), TARG(l->scales, &sh[1]), TARG(l->biases, &sh[2]),
@@ -655,7 +813,7 @@ static void enc_mm(Enc *e, const Linear *l, sx_arg x, sx_arg y, size_t T) {
         uint32_t q[2] = {l->bits, l->group_size};
         bool gen = !is4_32(l);
         sx_pipeline *dq = gen ? m->gen->dq : mp->dq;
-        if (mp->mmh && dq && (size_t)dims[0] * dims[1] <= (size_t)FFN * H) {
+        if (mp->mmh && dq && (size_t)dims[0] * dims[1] <= (size_t)WMAX) {
             // unpack W to f16 in B.wh, then the f16 GEMM
             uint32_t d2[2] = {dims[0], dims[1]};
             if (gen) {
@@ -683,7 +841,7 @@ static void enc_mm(Enc *e, const Linear *l, sx_arg x, sx_arg y, size_t T) {
         }
     }
     uint32_t sh[3];
-    if (m->plain_half) {
+    if (m->plain_half && !router_like) {
         // no tensor ops: half tiles on simdgroup matrices, any (bits, group)
         uint32_t q[2] = {l->bits, l->group_size};
         sx_arg ga[] = {TARG(l->weight, &sh[0]), TARG(l->scales, &sh[1]), TARG(l->biases, &sh[2]), x, y,
@@ -790,6 +948,7 @@ static void enc_gdn_t(Enc *e, const Gdn *G, Session *s, size_t T, sx_arg xa, sx_
 static void enc_attn_full(Enc *e, Session *s, sx_arg q, sx_arg kc, sx_arg vc, sx_arg gate, sx_arg att, size_t pos0,
                           size_t T) {
     Model *m = e->m;
+#if DENSE_ATTN_FAST
     const Mpp *mp = m->mpp;
     if (T > KMAX && s->kv_half && m->fast_prefill && mp->attn_fl) {
         // prompt chunks: every query block of a kv head shares its K / V tiles, on the
@@ -821,6 +980,7 @@ static void enc_attn_full(Enc *e, Session *s, sx_arg q, sx_arg kc, sx_arg vc, sx
         }
         return;
     }
+#endif
     size_t nsplit = T <= KMAX ? NSPLIT_DEC : NSPLIT_PRE;
     size_t slice = T <= KMAX ? T : AB;
     AttnSP p = {(uint32_t)pos0, 0, 1, (uint32_t)HD, (uint32_t)(NKV * HD), (uint32_t)(NQ / NKV), (uint32_t)(2 * HD),
@@ -870,6 +1030,204 @@ static void enc_attn_t(Enc *e, const Attn *A, Session *s, size_t T, size_t pos0,
     enc_lora(e, lora_group(m, li, LORA_O), barg(b, o_att), T, (const sx_arg[]){y}, dec);
 }
 
+#if CONFIG_MOE
+// ---- MoE (Ornith-1.5: Qwen3_5MoeSparseMoeBlock) ----------------------------------------------
+// As src/model.c's enc_moe / enc_moe_t (same kernels): router logits, softmax top-k
+// renormalized (moe_topk: lowest index on ties), SwiGLU experts weighted, plus the shared expert
+// times sigmoid(shared_expert_gate x). Experts at any (bits, group): the 4-bit group-32
+// templated kernels or the run-time ones (src/qgen.h).
+
+static uint32_t xstride(const Linear *l, int k) {
+    const TensorInfo *t = k == 0 ? &l->weight : &l->scales;
+    return (uint32_t)(t->nbytes / t->shape[0]);
+}
+#define XARGS(l, sh) TARG((l)->weight, &(sh)[0]), TARG((l)->scales, &(sh)[1]), TARG((l)->biases, &(sh)[2])
+
+static bool same_quant(const Linear *a, const Linear *b) { return a->bits == b->bits && a->group_size == b->group_size; }
+
+// h = silu(gate x) * (up x): routed experts idx[slot] (slots = tokens x TOPK, x row slot / TOPK)
+// or, with routed false, the shared expert (one slot per token).
+static void enc_gate_up(Enc *e, const Linear *gate, const Linear *up, sx_arg x, sx_arg h, bool routed, sx_arg idx,
+                        size_t slots) {
+    Model *m = e->m;
+    uint32_t sh[6];
+    uint32_t dm[4] = {(uint32_t)gate->in_features, (uint32_t)gate->out_features, (uint32_t)H, routed ? (uint32_t)TOPK : 1};
+    uint32_t es[4] = {routed ? xstride(gate, 0) : 0, routed ? xstride(gate, 1) : 0, routed, 0};
+    sx_arg args[13] = {XARGS(gate, &sh[0]), XARGS(up, &sh[3]), x, h, idx, gpu_bytes_arg(dm, 16), gpu_bytes_arg(es, 16),
+                       gpu_bytes_arg(sh, 24)};
+    if (!is4_32(gate) || !is4_32(up)) {
+        // one (bits, group) for both in qmv_gate_up_gen
+        uint32_t q[2] = {gate->bits, gate->group_size};
+        args[12] = BYTES(q);
+        enc_d(e, m->gen->gate_up, args, 13, dm[1], slots, 32);
+        return;
+    }
+    enc_d(e, m->p.qmv_gate_up, args, 12, dm[1], slots, 32);
+}
+
+// Routed experts idx[] (T tokens x TOPK slots) of a rank-3 linear; slot s reads x + (s / div) * x_stride.
+static void enc_mv_expert(Enc *e, const Linear *l, sx_arg x, uint32_t x_stride, uint32_t div, sx_arg y, size_t T,
+                          sx_arg idx) {
+    Model *m = e->m;
+    uint32_t in = (uint32_t)l->in_features;
+    uint32_t out = (uint32_t)l->out_features;
+    uint32_t sh[3];
+    uint32_t stride[4] = {xstride(l, 0), xstride(l, 1), x_stride, div};
+    sx_arg args[11] = {XARGS(l, sh), x, y, BYTES(in), BYTES(out), gpu_bytes_arg(sh, 12), idx, gpu_bytes_arg(stride, 16)};
+    if (!is4_32(l)) {
+        uint32_t q[2] = {l->bits, l->group_size};
+        args[10] = BYTES(q);
+        enc_d(e, m->gen->expert, args, 11, out, TOPK * T, 32);
+        return;
+    }
+    enc_d(e, m->p.qe4, args, 10, out, TOPK * T, 32);
+}
+
+// Grouped expert matmul over the tile table of moe_group (T tokens, TOPK slots each).
+static void enc_mm_grouped(Enc *e, const Linear *l, sx_arg x, sx_arg y, size_t T) {
+    Model *m = e->m;
+    sx_buffer *b = m->bscratch;
+    uint32_t stride[2] = {xstride(l, 0), xstride(l, 1)};
+    uint32_t sh[3];
+    uint32_t q[2] = {l->bits, l->group_size};
+    if (m->fast_prefill && (is4_32(l) ? m->mpp->grouped != NULL : m->gen->qmmh_g != NULL)) {
+        enc_to_half(e, x, T * TOPK * (size_t)l->in_features);
+        uint32_t dims[3] = {(uint32_t)l->in_features, (uint32_t)l->out_features, (uint32_t)(T * TOPK)};
+        sx_arg args[11] = {XARGS(l, sh), barg(b, B_xh), y, gpu_bytes_arg(dims, 12), gpu_bytes_arg(sh, 12), barg(b, B_gtiles),
+                           barg(b, B_gnt), gpu_bytes_arg(stride, 8)};
+        if (!is4_32(l)) {
+            args[10] = BYTES(q);
+            enc_d(e, m->gen->qmmh_g, args, 11, dims[1] / 64, (T * TOPK + 63) / 64 + NE, 128);
+        } else
+            enc_d(e, m->mpp->grouped, args, 10, dims[1] / 64, (T * TOPK + 63) / 64 + NE, 128);
+        enc_out_writes_range(e, y, T * TOPK * dims[1]);
+        return;
+    }
+    uint32_t dims[3] = {(uint32_t)l->in_features, (uint32_t)l->out_features, 0};
+    sx_arg args[11] = {XARGS(l, sh), x, y, gpu_bytes_arg(dims, 12), gpu_bytes_arg(sh, 12), barg(b, B_gtiles), barg(b, B_gnt),
+                       gpu_bytes_arg(stride, 8)};
+    if (m->plain_half) {
+        // no tensor ops: half tiles over moe_group's 32-row tile table, any (bits, group)
+        args[10] = BYTES(q);
+        enc_d(e, m->qmmp_g, args, 11, (dims[1] + m->qmmp_rows - 1) / m->qmmp_rows, (T * TOPK + 31) / 32 + NE, 128);
+        return;
+    }
+    if (!is4_32(l)) {
+        args[10] = BYTES(q);
+        enc_d(e, m->gen->qmm_grouped, args, 11, (dims[1] + 31) / 32, (T * TOPK + 31) / 32 + NE, 128);
+        return;
+    }
+    enc_d(e, m->p.mmg4, args, 10, (dims[1] + 31) / 32, (T * TOPK + 31) / 32 + NE, 128);
+}
+
+// Whether the grouped matmuls of a chunk read the half copy in B.xh (moe_group's tiles are then
+// 64 rows, else 32).
+static bool grouped_half(const Model *m, const Moe *E) {
+    return m->fast_prefill && (is4_32(&E->eg) ? m->mpp->grouped != NULL : m->gen->qmmh_g != NULL);
+}
+
+// The MoE FFN over T tokens: input xa ([T][H], normed), output y.
+static void enc_moe_t(Enc *e, const Moe *E, size_t T, sx_arg xa, sx_arg y, bool dec, size_t li, size_t pos0) {
+    Model *m = e->m;
+    sx_buffer *b = dec ? m->scratch : m->bscratch;
+    if (dec) {
+        // router and shared gate (both 8-bit group 64: one dispatch)
+        if (E->router.bits == 8 && E->router.group_size == 64 && E->shared_gate.bits == 8 && E->shared_gate.group_size == 64) {
+            uint32_t sh[3], sh2[3];
+            uint32_t dm[2] = {(uint32_t)E->router.in_features, (uint32_t)E->router.out_features};
+            sx_arg args[] = {XARGS(&E->router, sh), xa, sarg(m, S_rl), gpu_bytes_arg(dm, 8), gpu_bytes_arg(sh, 12),
+                             XARGS(&E->shared_gate, sh2), sarg(m, S_sgs), gpu_bytes_arg(sh2, 12)};
+            D(e, m->p.qmv8_router_sg, args, dm[1] + 1, 1, 32);
+        } else {
+            enc_mv(e, &E->router, xa, sarg(m, S_rl));
+            enc_mv(e, &E->shared_gate, xa, sarg(m, S_sgs));
+        }
+    } else {
+        enc_mm(e, &E->router, xa, barg(b, B_rl), T);
+        enc_mm(e, &E->shared_gate, xa, barg(b, B_sgs), T);
+    }
+    const size_t o_rl = dec ? S_rl : B_rl, o_topi = dec ? S_topi : B_topi, o_topw = dec ? S_topw : B_topw;
+    const size_t o_eh = dec ? S_eh : B_eh, o_ed = dec ? S_ed : B_ed, o_shg = dec ? S_shg : B_shg, o_shu = dec ? S_shu : B_shu;
+    const size_t o_shh = dec ? S_shh : B_shh, o_sh = dec ? S_sh : B_sh, o_sgs = dec ? S_sgs : B_sgs;
+    if (m->routes_on) {
+        struct {
+            uint32_t experts, k, n, layer, pos0;
+            float tol;
+        } fp = {E->ne, (uint32_t)TOPK, (uint32_t)m->routes_n, (uint32_t)li, (uint32_t)pos0, TOL_MOE_ROUTE_MARGIN};
+        sx_arg a[] = {barg(b, o_rl), barg(b, o_topi), barg(b, o_topw), barg(m->routes, 0), barg(m->margins, 0),
+                      barg(m->route_cnt, 0), BYTES(fp)};
+        D(e, m->p.moe_topk_fixed, a, T, 1, E->ne);
+    } else {
+        uint32_t tp[2] = {E->ne, (uint32_t)TOPK};
+        sx_arg a[] = {barg(b, o_rl), barg(b, o_topi), barg(b, o_topw), gpu_bytes_arg(tp, 8)};
+        D(e, m->p.moe_topk, a, T, 1, E->ne);
+    }
+    uint32_t cp[3] = {(uint32_t)H, (uint32_t)TOPK, (uint32_t)T};
+    if (T <= SMALL) {
+        // routed experts per (token, slot) with the decode kernels: each slot reads its expert
+        enc_gate_up(e, &E->eg, &E->eu, xa, barg(b, o_eh), true, barg(b, o_topi), T * TOPK);
+        enc_mv_expert(e, &E->ed, barg(b, o_eh), FF, 1, barg(b, o_ed), T, barg(b, o_topi));
+        if (same_quant(&E->sg, &E->su))
+            enc_gate_up(e, &E->sg, &E->su, xa, barg(b, o_shh), false, barg(b, o_topi), T);
+        else {
+            enc_mm(e, &E->sg, xa, barg(b, o_shg), T);
+            enc_mm(e, &E->su, xa, barg(b, o_shu), T);
+            uint32_t ns = (uint32_t)(T * SFF);
+            sx_arg c[] = {barg(b, o_shg), barg(b, o_shu), barg(b, o_shh), BYTES(ns)};
+            D1(e, m->p.swiglu, c, T * SFF);
+        }
+        if (dec)
+            enc_mv(e, &E->sd, barg(b, o_shh), barg(b, o_sh));
+        else
+            enc_mm(e, &E->sd, barg(b, o_shh), barg(b, o_sh), T);
+        sx_arg c[] = {barg(b, o_ed), barg(b, o_topw), barg(b, o_sh), barg(b, o_sgs), y, gpu_bytes_arg(cp, 12)};
+        D1(e, m->p.moe_combine, c, T * H);
+        return;
+    }
+    // prompt chunk: rows grouped by expert, one tiled matmul per projection over the tile table
+    const bool half = grouped_half(m, E);
+    uint32_t gp[4] = {(uint32_t)(T * TOPK), (uint32_t)TOPK, E->ne, half ? 64u : 32u};
+    sx_arg g1[] = {barg(b, B_topi), barg(b, B_gtok), barg(b, B_ginv), barg(b, B_gtiles), barg(b, B_gnt), gpu_bytes_arg(gp, 16)};
+    D(e, m->p.moe_group, g1, 1, 1, 1024);
+    uint32_t rp[2] = {(uint32_t)H, (uint32_t)(T * TOPK)};
+    if (half) {
+        // straight to the half input of the accelerator matmul (the cache says B.xg is in B.xh)
+        sx_arg c[] = {xa, barg(b, B_gtok), barg(b, B_xh), gpu_bytes_arg(rp, 8)};
+        D1(e, m->p.gather_rows_h, c, T * TOPK * H);
+        e->xh_set = true;
+        e->xh_buf = b;
+        e->xh_off = B_xg * 4;
+        e->xh_n = T * TOPK * H;
+    } else {
+        sx_arg c[] = {xa, barg(b, B_gtok), barg(b, B_xg), gpu_bytes_arg(rp, 8)};
+        D1(e, m->p.gather_rows, c, T * TOPK * H);
+    }
+    enc_mm_grouped(e, &E->eg, barg(b, B_xg), barg(b, B_eg), T);
+    enc_mm_grouped(e, &E->eu, barg(b, B_xg), barg(b, B_eu), T);
+    uint32_t ne = (uint32_t)(T * TOPK * FF);
+    if (half) {
+        sx_arg c[] = {barg(b, B_eg), barg(b, B_eu), barg(b, B_xh), BYTES(ne)};
+        D1(e, m->p.swiglu_h, c, T * TOPK * FF);
+        e->xh_set = true;
+        e->xh_buf = b;
+        e->xh_off = B_eh * 4;
+        e->xh_n = T * TOPK * FF;
+    } else {
+        sx_arg c[] = {barg(b, B_eg), barg(b, B_eu), barg(b, B_eh), BYTES(ne)};
+        D1(e, m->p.swiglu, c, T * TOPK * FF);
+    }
+    enc_mm_grouped(e, &E->ed, barg(b, B_eh), barg(b, B_ed), T);
+    enc_mm(e, &E->sg, xa, barg(b, B_shg), T);
+    enc_mm(e, &E->su, xa, barg(b, B_shu), T);
+    uint32_t ns = (uint32_t)(T * SFF);
+    sx_arg c[] = {barg(b, B_shg), barg(b, B_shu), barg(b, B_shh), BYTES(ns)};
+    D1(e, m->p.swiglu, c, T * SFF);
+    enc_mm(e, &E->sd, barg(b, B_shh), barg(b, B_sh), T);
+    sx_arg f[] = {barg(b, B_ed), barg(b, B_topw), barg(b, B_sh), barg(b, B_sgs), y, gpu_bytes_arg(cp, 12), barg(b, B_ginv)};
+    D1(e, m->p.moe_combine_g, f, T * H);
+}
+#else
+
 // Dense SwiGLU MLP over T tokens (M27:818-831): down(silu(gate x) * up x).
 static void enc_mlp_t(Enc *e, const Mlp *M, size_t T, sx_arg xa, sx_arg y, bool dec, size_t li) {
     Model *m = e->m;
@@ -903,6 +1261,7 @@ static void enc_mlp_t(Enc *e, const Mlp *M, size_t T, sx_arg xa, sx_arg y, bool 
         enc_mm(e, &M->down, barg(b, o_hh), y, T);
     enc_lora(e, lora_group(m, li, LORA_DOWN), barg(b, o_hh), T, (const sx_arg[]){y}, dec);
 }
+#endif
 
 // The layers over T rows whose residual stream is at x ([T][H]) and whose first input norm is
 // already in xa; leaves the final-normed rows in xa. dec: the decode scratch (T == 1).
@@ -916,7 +1275,11 @@ static void enc_layers(Enc *e, Session *s, size_t T, size_t pos0, sx_arg x, sx_a
         else
             enc_attn_t(e, L->attn, s, T, pos0, xa, y, dec, li);
         enc_add_norm(e, x, y, L->post_norm, xa, T);
+#if CONFIG_MOE
+        enc_moe_t(e, &L->moe, T, xa, y, dec, li, pos0);
+#else
         enc_mlp_t(e, &L->mlp, T, xa, y, dec, li);
+#endif
         enc_add_norm(e, x, y, li + 1 < NLAYERS ? m->layers[li + 1].in_norm : m->final_norm, xa, T);
         if (trace) enc_copy(e, x, barg(trace, li * T * HCW), T * HCW);
     }
@@ -930,9 +1293,12 @@ static void enc_layers(Enc *e, Session *s, size_t T, size_t pos0, sx_arg x, sx_a
 // streams before those norms). Leaves the head's outputs after mtp.norm in a ([T][H]) and,
 // with logits, the last row's logits in mtp_logits. dec: the decode scratch (T == 1), else
 // the chunk scratch.
-static sx_arg mtp_x(Model *m, bool dec) { return dec ? sarg(m, S_X) : barg(m->bscratch, B_X); }
+[[maybe_unused]] static sx_arg mtp_x(Model *m, bool dec) { return dec ? sarg(m, S_X) : barg(m->bscratch, B_X); }
 
 static void enc_mtp_rows(Enc *e, Session *s, sx_arg emb, sx_arg hid, size_t T, size_t p0, bool dec, bool logits) {
+#if CONFIG_MOE
+    (void)e, (void)s, (void)emb, (void)hid, (void)T, (void)p0, (void)dec, (void)logits; // no MoE head (m->mtp NULL)
+#else
     Model *m = e->m;
     const Mtp *mt = m->mtp;
     sx_buffer *b = dec ? m->scratch : m->bscratch;
@@ -953,6 +1319,7 @@ static void enc_mtp_rows(Enc *e, Session *s, sx_arg emb, sx_arg hid, size_t T, s
     enc_mlp_t(e, &L->mlp, T, xa, y, dec, NLAYERS);
     enc_add_norm(e, x, y, mt->norm, xa, T);
     if (logits) enc_mv(e, &m->lm_head, offa(xa, (T - 1) * H), barg(m->mtp_logits, 0));
+#endif
 }
 
 // ---- host math ------------------------------------------------------------------------------
@@ -1217,7 +1584,7 @@ static size_t kv_bytes(size_t cap, size_t elem) { return (n_kv * 2 * cap + KV_TA
 
 Err session_create_cap(Gpu *g, bool kv_half, size_t cap, size_t max_cap, Session **out) {
     Session *s = xcalloc(1, sizeof *s);
-    s->arch = &dense_arch;
+    s->arch = &DENSE_ARCH;
     s->cap = cap;
     s->max_cap = max_cap;
     s->roll = SESSION_NO_ROLL;
@@ -1504,9 +1871,13 @@ static const Linear *base_linear(const Layer *L, size_t k) {
     case 1: return L->attn ? &L->attn->k : NULL;
     case 2: return L->attn ? &L->attn->v : NULL;
     case 3: return L->attn ? &L->attn->o : NULL;
+#if CONFIG_MOE
+    default: return NULL; // the MoE FFN takes no adapter
+#else
     case 4: return &L->mlp.gate;
     case 5: return &L->mlp.up;
     default: return &L->mlp.down;
+#endif
     }
 }
 
@@ -1724,10 +2095,14 @@ static Err load_mtp(Arena *a, const Pack *pack, Params *P, Mtp *mt) {
     TRY(vec(a, pack, P, p, "self_attn.k_norm.weight", &A->k_norm));
     L->attn = A;
     L->gdn = NULL;
+#if CONFIG_MOE
+    return "MtpUnsupported";
+#else
     TRY(lin(a, pack, p, "mlp.gate_proj", &L->mlp.gate));
     TRY(lin(a, pack, p, "mlp.up_proj", &L->mlp.up));
     TRY(lin(a, pack, p, "mlp.down_proj", &L->mlp.down));
     return OK;
+#endif
 }
 
 // Dequantizes row r of an affine quantized matrix into out[in_features] (see model.c).
@@ -1753,6 +2128,21 @@ static void dequant_row(const Pack *pack, const Linear *l, size_t r, float *out)
 }
 
 
+#if CONFIG_MOE
+// ---- verify: the reference's routes (src/ornith.h) ----------------------------------------------
+bool MR_CAT(ARCH_PFX, has_routes)(const Model *m) { return m->routes != NULL; }
+void MR_CAT(ARCH_PFX, set_routes)(Model *m, bool replay) { m->routes_on = replay && m->routes != NULL; }
+OrnithRouteStats MR_CAT(ARCH_PFX, route_stats)(Model *m) {
+    OrnithRouteStats st = {0};
+    if (!m->route_cnt) return st;
+    uint32_t *c = sx_buffer_contents(m->route_cnt);
+    st.sure = c[0];
+    st.near = c[1];
+    c[0] = c[1] = 0;
+    return st;
+}
+#endif
+
 // ---- the table model_api.c dispatches through ----------------------------------------------
 
 bool model_has_mtp(const Model *m) { return m->mtp != NULL; }
@@ -1765,13 +2155,18 @@ void model_set_fast_prefill(Model *m, bool on) {
 }
 
 size_t model_check_pack(Arena *a, const Pack *pack, FILE *out) {
+#if CONFIG_MOE
+    fprintf(out, "model: %s (%s), %zu layers, hidden %zu, %zu experts of %zu, top %zu, shared expert %zu\n", DENSE_NAME,
+            CONFIG_MODEL_TYPE, NLAYERS, H, NE, FF, TOPK, SFF);
+#else
     fprintf(out, "model: Qwen3.8-27B (%s), %zu layers, hidden %zu, dense MLP %zu\n", CONFIG_MODEL_TYPE, NLAYERS, H, FFN);
+#endif
     size_t n = 0, bad = 0;
     for (size_t l = 0; l <= NLAYERS; l++) {
         struct {
             const char *name;
             uint64_t out, in;
-        } want[8];
+        } want[16];
         size_t k = 0;
         if (l == NLAYERS) {
             want[k++] = (typeof(want[0])){"language_model.lm_head", VOCAB, H};
@@ -1789,9 +2184,20 @@ size_t model_check_pack(Arena *a, const Pack *pack, FILE *out) {
                 want[k++] = (typeof(want[0])){"self_attn.v_proj", NKV * HD, H};
                 want[k++] = (typeof(want[0])){"self_attn.o_proj", H, NQ * HD};
             }
+#if CONFIG_MOE
+            want[k++] = (typeof(want[0])){"mlp.gate", NE, H};
+            want[k++] = (typeof(want[0])){"mlp.shared_expert_gate", 1, H};
+            want[k++] = (typeof(want[0])){"mlp.shared_expert.gate_proj", SFF, H};
+            want[k++] = (typeof(want[0])){"mlp.shared_expert.up_proj", SFF, H};
+            want[k++] = (typeof(want[0])){"mlp.shared_expert.down_proj", H, SFF};
+            want[k++] = (typeof(want[0])){"mlp.switch_mlp.gate_proj", FF, H};
+            want[k++] = (typeof(want[0])){"mlp.switch_mlp.up_proj", FF, H};
+            want[k++] = (typeof(want[0])){"mlp.switch_mlp.down_proj", H, FF};
+#else
             want[k++] = (typeof(want[0])){"mlp.gate_proj", FFN, H};
             want[k++] = (typeof(want[0])){"mlp.up_proj", FFN, H};
             want[k++] = (typeof(want[0])){"mlp.down_proj", H, FFN};
+#endif
         }
         for (size_t i = 0; i < k; i++) {
             const char *mod = l == NLAYERS ? want[i].name : arena_printf(a, "%slayers.%zu.%s", WEIGHTS_PREFIX, l, want[i].name);
@@ -1808,7 +2214,8 @@ size_t model_check_pack(Arena *a, const Pack *pack, FILE *out) {
             }
         }
     }
-    if (pack_get(pack, S("mtp.fc.weight")) != NULL) {
+    if (!CONFIG_MOE && pack_get(pack, S("mtp.fc.weight")) != NULL) {
+#if !CONFIG_MOE
         static const struct {
             const char *name;
             uint64_t out, in;
@@ -1836,15 +2243,16 @@ size_t model_check_pack(Arena *a, const Pack *pack, FILE *out) {
                 bad++;
             }
         }
+#endif
     }
     fprintf(out, "linears: %zu checked, %zu problems\n", n, bad);
     return bad;
 }
 
-const ModelArch dense_arch = MODEL_ARCH_TABLE({
+const ModelArch DENSE_ARCH = MODEL_ARCH_TABLE({
     .model_type = CONFIG_MODEL_TYPE,
-    .id = "qwen3.8-27b",
-    .name = "Qwen3.8-27B",
+    .id = DENSE_ID,
+    .name = DENSE_NAME,
     .layers = NLAYERS,
     .width = HCW,
     .vocab = VOCAB,
@@ -1852,4 +2260,5 @@ const ModelArch dense_arch = MODEL_ARCH_TABLE({
     .eos = config_eos_token_ids,
     .n_eos = CONFIG_N_EOS_TOKEN_IDS,
     .max_positions = CONFIG_MAX_POSITION_EMBEDDINGS,
+    .chat = DENSE_CHAT,
 });

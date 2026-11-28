@@ -28,7 +28,7 @@ static const char *const engine_env_rows[] = {
 static const char *const engine_env_other[] = {
     "HF_TOKEN",          "HOME",               "PATH",                "SAETTA_AHEAD",        "SAETTA_AUTOSTOP",     "SAETTA_CHUNK_COST",
     "SAETTA_CONVERSATIONS", "SAETTA_CTX", "SAETTA_DS_DUMP", "SAETTA_DSV4_FORCE",   "SAETTA_DUMP_LOGITS",  "SAETTA_IGNORE_MEMORY",
-    "SAETTA_INK_ROUTES", "SAETTA_INPROC_LOCK_FD", "SAETTA_LORA",       "SAETTA_MODELS",       "SAETTA_MTP_K",
+    "SAETTA_DENSE_ROUTES", "SAETTA_INK_ROUTES", "SAETTA_INPROC_LOCK_FD", "SAETTA_LORA",       "SAETTA_MODELS",       "SAETTA_MTP_K",
     "SAETTA_NLL",        "SAETTA_NLL_STEP",    "SAETTA_PACK",         "SAETTA_PORT",         "SAETTA_PROFILE",
     "SAETTA_QGEN_BENCH", "SAETTA_RAM_GB",      "SAETTA_SPIN",         "SAETTA_TIMING",       "SAETTA_VERIFY_DUMP",
     "SAETTA_VERIFY_FREE_RUN", "SAETTA_VERIFY_LAYERS",

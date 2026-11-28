@@ -106,6 +106,21 @@ kernel void gdn_qknorm(device float *conv [[buffer(0)]], constant uint4 &p [[buf
     for (uint i = tid; i < p.y; i += nt) v[i] *= r;
 }
 
+// softplus(x) = log(1 + exp(x)) (torch threshold 20), keeping its relative precision for very
+// negative x: log1p(e) as its series for e = exp(x) < 0.1 (truncation at most 1.1e-9 relative).
+inline float gdn_softplus(float x) {
+    if (x > 20.0f) return x;
+    const float e = exp(x);
+    if (e >= 0.1f) return log(1.0f + e);
+    return e * (1.0f - e * (1.0f / 2 - e * (1.0f / 3 - e * (1.0f / 4 - e * (1.0f / 5 - e * (1.0f / 6 - e * (1.0f / 7 - e * (1.0f / 8))))))));
+}
+// expm1(g) for g <= 0, keeping its relative precision near 0: Taylor series of degree 9 for
+// |g| < 0.5 (truncation below 1e-9 relative), else exp(g) - 1.
+inline float gdn_expm1(float g) {
+    if (g < -0.5f) return exp(g) - 1.0f;
+    return g * (1.0f + g * (1.0f / 2 + g * (1.0f / 6 + g * (1.0f / 24 + g * (1.0f / 120 + g * (1.0f / 720 + g * (1.0f / 5040 + g * (1.0f / 40320 + g * (1.0f / 362880)))))))));
+}
+
 struct GdnP { uint nk, nv, dk, dv, key_dim, conv_dim, T; float eps; uint save, slot; };
 
 // Gated delta rule, one threadgroup per value head, one thread per value column j,
@@ -138,9 +153,16 @@ kernel void gdn_step(device const float *conv [[buffer(0)]], device const float 
         threadgroup_barrier(mem_flags::mem_threadgroup);
         const float beta = sigm(gb[t * p.nv + hv]);
         const float xa = ga[t * p.nv + hv] + dtb;
-        const float decay = exp(-alog * (xa > 20.0f ? xa : log(1.0f + exp(xa))));
+        // decay - 1 = expm1(g), g = -exp(A_log) * softplus(xa): heads that keep their state for
+        // 1e5 tokens and more have g near -1e-6, where exp(g) rounded to f32 (spacing 6e-8 below 1)
+        // is off by a percent of 1 - decay, the same way at every token, and the state drifts
+        // by that bias times its memory. So the state takes fma(st, expm1(g), st) (an explicit
+        // fma: fast math may not fold it back into st * (1 + em)), expm1 and the
+        // softplus of very negative xa (log(1 + e) loses e's digits) from series where small.
+        const float sp = gdn_softplus(xa);
+        const float em = gdn_expm1(-alog * sp);
         float kv = 0;
-        for (uint r = 0; r < 32; r++) { st[r] *= decay; kv += st[r] * kk[qb + r]; }
+        for (uint r = 0; r < 32; r++) { st[r] = fma(st[r], em, st[r]); kv += st[r] * kk[qb + r]; }
         kv += simd_shuffle_xor(kv, 1);
         kv += simd_shuffle_xor(kv, 2);
         const float delta = (ct[2 * p.key_dim + hv * p.dv + j] - kv) * beta;

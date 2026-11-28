@@ -1,7 +1,8 @@
-// Chat prompt rendering for the Qwen3.8-Flash-Next and Inkling 2 templates (see chat.h).
+// Chat prompt rendering for the Qwen3.8-Flash-Next, Ornith-1.5 and Inkling 2 templates (see chat.h).
 #include "chat.h"
 
 #include <inttypes.h>
+#include <math.h>
 #include <stdlib.h>
 
 #include "unicode.h"
@@ -124,7 +125,51 @@ static Err trimmed_content(Arena *a, const JValue *m, Str *out) {
     return OK;
 }
 
-static Err render(Arena *a, const JValue *req, Buf *o) {
+// pystr: Ornith-1.5-122B's template (HF 7681ef6:118): non-string scalar tool-call arguments
+// written by Python str(), not JSON.
+// q35: Ornith-1.5's template (the Qwen3.5 one: HF ornith-ai/Ornith-1.5-35B-A3B 10fbf86
+// chat_template.jinja, also its MLX conversion's): no reasoning-effort instructions, the system
+// turn written even when empty, every assistant turn with its <think> block (reasoning_content,
+// else what precedes </think> in the content), preserve_thinking not read.
+// Python's repr of a float and of a JSON number after json.loads (the Inkling helpers below;
+// json.dumps spelling: Infinity, NaN).
+static void py_float(Buf *o, double x);
+static void py_number(Buf *o, const JValue *v);
+
+// Python str() of a JSON scalar (the 122B template's `args_value | string`): True, False, None,
+// numbers as py_number but inf, -inf and nan as str() spells them.
+static void py_str(Buf *o, const JValue *v) {
+    if (v->kind == J_BOOL) {
+        buf_adds(o, v->b ? "True" : "False");
+        return;
+    }
+    if (v->kind == J_NULL) {
+        buf_adds(o, "None");
+        return;
+    }
+    double x = 0;
+    if (v->kind == J_FLOAT) x = v->f;
+    else if (v->kind == J_NUMBER_STRING) {
+        // an integer literal past f64's range is still an int in Python: its digits, not inf
+        bool is_float = false;
+        for (size_t i = 0; i < v->s.len; i++)
+            if (v->s.ptr[i] == '.' || v->s.ptr[i] == 'e' || v->s.ptr[i] == 'E') is_float = true;
+        if (!is_float) {
+            py_number(o, v);
+            return;
+        }
+        char nb[400];
+        const size_t nl = MIN(v->s.len, sizeof nb - 1);
+        memcpy(nb, v->s.ptr, nl);
+        nb[nl] = 0;
+        x = strtod(nb, NULL);
+    }
+    if (isnan(x)) buf_adds(o, "nan");
+    else if (isinf(x)) buf_adds(o, x < 0 ? "-inf" : "inf");
+    else py_number(o, v);
+}
+
+static Err render_q(Arena *a, const JValue *req, Buf *o, bool q35, bool pystr) {
     const JValue *msgs = get(req, "messages");
     if (!msgs || msgs->kind != J_ARRAY || msgs->arr.len == 0) return "NoMessages";
     JValue *const *M = msgs->arr.items;
@@ -133,7 +178,7 @@ static Err render(Arena *a, const JValue *req, Buf *o) {
     const JValue *thinking = kwarg(req, "enable_thinking");
     bool thinking_on = thinking == NULL || is_bool(thinking, true);
     const char *reasoning = "";
-    if (thinking_on) {
+    if (thinking_on && !q35) {
         const JValue *e = kwarg(req, "reasoning_effort");
         Str eff = S("xhigh");
         if (e) {
@@ -169,7 +214,11 @@ static Err render(Arena *a, const JValue *req, Buf *o) {
     } else {
         Str sc = S("");
         if (first_system) TRY(trimmed_content(a, M[0], &sc));
-        if (sc.len > 0) {
+        if (q35 && first_system) {
+            buf_adds(o, "<|im_start|>system\n");
+            buf_addstr(o, sc);
+            buf_adds(o, "<|im_end|>\n");
+        } else if (sc.len > 0) {
             buf_adds(o, "<|im_start|>system\n");
             if (reasoning[0]) buf_printf(o, "%s\n\n", reasoning);
             buf_addstr(o, sc);
@@ -211,8 +260,24 @@ static Err render(Arena *a, const JValue *req, Buf *o) {
         } else if (str_eqz(r, "assistant")) {
             const JValue *x = get(m, "reasoning_content");
             Str rc = x && x->kind == J_STRING ? trim(x->s) : S("");
+            if (q35 && !(x && x->kind == J_STRING)) {
+                // content.split('</think>')[0].rstrip('\n').split('<think>')[-1].lstrip('\n'),
+                // then content.split('</think>')[-1].lstrip('\n')
+                ptrdiff_t e = str_find(c, S("</think>"), 0);
+                if (e >= 0) {
+                    Str head = str_sub(c, 0, (size_t)e);
+                    while (head.len > 0 && head.ptr[head.len - 1] == '\n') head.len--;
+                    for (ptrdiff_t k; (k = str_find(head, S("<think>"), 0)) >= 0;) head = str_sub(head, (size_t)k + 7, head.len);
+                    while (head.len > 0 && head.ptr[0] == '\n') head = str_sub(head, 1, head.len);
+                    rc = trim(head);
+                    Str tail = c;
+                    for (ptrdiff_t k; (k = str_find(tail, S("</think>"), 0)) >= 0;) tail = str_sub(tail, (size_t)k + 8, tail.len);
+                    while (tail.len > 0 && tail.ptr[0] == '\n') tail = str_sub(tail, 1, tail.len);
+                    c = tail;
+                }
+            }
             buf_adds(o, "<|im_start|>assistant\n");
-            if (preserve || i > lq) {
+            if (q35 || preserve || i > lq) {
                 buf_adds(o, "<think>\n");
                 buf_addstr(o, rc);
                 buf_adds(o, "\n</think>\n\n");
@@ -257,6 +322,7 @@ static Err render(Arena *a, const JValue *req, Buf *o) {
                                 buf_addstr(o, e->key);
                                 buf_adds(o, ">\n");
                                 if (e->val->kind == J_STRING) buf_addstr(o, e->val->s);
+                                else if (pystr && e->val->kind != J_ARRAY && e->val->kind != J_OBJECT) py_str(o, e->val);
                                 else chat_to_json(o, e->val);
                                 buf_adds(o, "\n</parameter>\n");
                             }
@@ -281,6 +347,8 @@ static Err render(Arena *a, const JValue *req, Buf *o) {
     else buf_adds(o, "<think>\n");
     return OK;
 }
+
+static Err render(Arena *a, const JValue *req, Buf *o) { return render_q(a, req, o, false, false); }
 
 // ---- Inkling 2 -------------------------------------------------------------------------
 // The template (HF thinkingmachines/Inkling-2-Mini b85c3cf chat_template.jinja) as jinja2
@@ -661,7 +729,7 @@ static Err render_inkling(Arena *a, const JValue *req, Buf *o) {
 
 Err chat_render_as(Arena *a, ChatFormat f, const JValue *req, Str *out) {
     Buf o = {0};
-    Err err = f == CHAT_INKLING ? render_inkling(a, req, &o) : render(a, req, &o);
+    Err err = f == CHAT_INKLING ? render_inkling(a, req, &o) : render_q(a, req, &o, f == CHAT_QWEN35 || f == CHAT_QWEN35_PY, f == CHAT_QWEN35_PY);
     if (!err) *out = str_n(arena_dup(a, o.ptr ? o.ptr : "", o.len + 1), o.len);
     buf_free(&o);
     return err;
@@ -686,7 +754,7 @@ void chat_to_json(Buf *o, const JValue *v) {
         buf_add(o, tmp, MIN((size_t)n, sizeof tmp - 1));
         break;
     }
-    case J_NUMBER_STRING: buf_addstr(o, v->s); break;
+    case J_NUMBER_STRING: py_number(o, v); break; // as the template's tojson writes it after json.loads
     case J_STRING: chat_json_string(o, v->s); break;
     case J_ARRAY:
         buf_addc(o, '[');

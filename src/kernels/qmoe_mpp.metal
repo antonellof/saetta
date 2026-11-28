@@ -13,7 +13,7 @@
 // scale and bias are read into registers before the step's products and unpacked after them.
 // Bits and group are template constants (one kernel per format). The former kernels ran
 // four-simdgroup 64 x 64 x 64 matmul2d operations on tensors (25-30 TFLOP/s on these shapes;
-// these 37-47: SAETTA_QGEN_BENCH=experts saetta qgen-bench).
+// these 34-36 at 4,096 tokens: SAETTA_QGEN_BENCH=experts saetta qgen-bench).
 //
 // Adapted from MLX v0.32.2 (github.com/ml-explore/mlx, MIT, Copyright 2023-2025 Apple Inc.):
 // steel/gemm/nax.h (the 16 x 16 fragment lane layout of BaseNAXFrag::get_coord and the
@@ -77,7 +77,7 @@ inline short2 qn_coord(ushort lane) {
 
 // c0 (output columns 0-15) and c1 (16-31) += a [16 rows x 16 of K] times b0 and b1 (16 output
 // columns x 16 of K each). Every loop over fragment values must be fully unrolled: an indexed
-// fragment left in a loop goes through memory and runs the tensor ops 5x slower.
+// fragment left in a loop goes through memory and runs the tensor ops several times slower.
 inline __attribute__((always_inline)) void qn_mma(thread qn_ff &c0, thread qn_ff &c1, thread const qn_hf &a,
                                                   thread const qn_hf &b0, thread const qn_hf &b1) {
     constexpr auto desc = matmul2d_descriptor(16, 32, 16, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
@@ -115,6 +115,11 @@ inline void qn_frag(thread qn_hf &f, P p, uint ld) {
 // silu(X W_g^T) * (X W_u^T); else w0 only, output columns n0 .. n0 + 63 of X W^T. K % 64 == 0.
 // MAP: row i of the product is row tok[i] of X (the token rows, read in place, instead of a
 // gathered copy).
+// A down output in OutT: half saturates at the half range (an f32 sum past 65504 would become
+// inf before moe_combine_gh weighs it), f32 is stored as is.
+template <typename OutT> inline OutT qn_out(float v) { return OutT(v); }
+template <> inline half qn_out<half>(float v) { return half(clamp(v, -65504.0f, 65504.0f)); }
+
 template <int BITS, int GS, bool GU, typename OutT, bool MAP = false>
 inline void qn_tile(device const uchar *w0, device const uchar *s0, device const uchar *b0, device const uchar *w1,
                     device const uchar *s1, device const uchar *b1, device const half *X, device OutT *Y, uint K,
@@ -201,7 +206,7 @@ inline void qn_tile(device const uchar *w0, device const uchar *s0, device const
                 for (short nn = 0; nn < 2; nn++) {
                     vec<OutT, 4> o;
 #pragma clang loop unroll(full)
-                    for (short j = 0; j < 4; j++) o[j] = OutT(acc[mm][nn][h * 4 + j]);
+                    for (short j = 0; j < 4; j++) o[j] = qn_out<OutT>(acc[mm][nn][h * 4 + j]);
                     *(device vec<OutT, 4> *)(y + n0 + sc + nn * 16 + fc.x) = o;
                 }
             }

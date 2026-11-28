@@ -1256,7 +1256,6 @@ static void enc_out_writes_range(Enc *e, sx_arg y, size_t n) {
         e->xh_set = false;
 }
 
-// The accelerator grouped matmul with its half input already at xh (enc_mm_grouped's fast path).
 // The routed slots' down outputs as half (B.ed, qn_mm_*_h; moe_combine_gh sums them in f32)
 // unless SAETTA_ED_F32=1.
 static bool ed_half(void) {
@@ -1271,6 +1270,7 @@ static bool grouped_h_writes_half(const Model *m, const Linear *l) {
     return ed_half() && f >= 0 && m->qn_mh[f] && l->in_features % 64 == 0 && l->out_features % 64 == 0;
 }
 
+// The accelerator grouped matmul with its half input already at xh (enc_mm_grouped's fast path).
 static void enc_mm_grouped_h(Enc *e, const Linear *l, sx_arg xh, sx_arg y, size_t T) {
     Model *m = e->m;
     sx_buffer *b = m->bscratch;
@@ -1333,11 +1333,13 @@ static bool enc_gate_up_grouped(Enc *e, const Linear *g, const Linear *u, sx_arg
 // The routed experts' gate, up and SwiGLU of a prompt chunk reading the token rows in place
 // (qn_gu_map_*: B.a's half copy in B.xh and moe_group's row -> token map) into h, half
 // [T * TOPK][FF]; false (nothing encoded) when the fragment kernels do not serve g and u or with
-// SAETTA_GATHER=1 (the gathered half copy then feeds enc_gate_up_grouped).
+// SAETTA_GATHER=1 (the gathered half copy then feeds enc_gate_up_grouped) or SAETTA_GU_SPLIT=1.
 static bool enc_gate_up_map(Enc *e, const Linear *g, const Linear *u, sx_arg h, size_t T) {
     Model *m = e->m;
     static int gather = -1;
-    if (gather < 0) gather = getenv("SAETTA_GATHER") != NULL && strcmp(getenv("SAETTA_GATHER"), "0") != 0;
+    if (gather < 0)
+        gather = (getenv("SAETTA_GATHER") != NULL && strcmp(getenv("SAETTA_GATHER"), "0") != 0) ||
+                 (getenv("SAETTA_GU_SPLIT") != NULL && strcmp(getenv("SAETTA_GU_SPLIT"), "0") != 0);
     const int f = qn_format(g);
     if (gather || f < 0 || m->qn_gum[f] == NULL || !same_quant(g, u) || g->in_features != u->in_features ||
         g->out_features != u->out_features || g->in_features != H || g->out_features % 32)

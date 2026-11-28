@@ -558,10 +558,6 @@ static Err plain_bench(QgenCtx *x, FILE *out) {
     return OK;
 }
 
-// Decode matvecs: 24 distinct copies of the matrix per command buffer (more than the system
-// cache), GB/s of weights + scales + biases. Expert matvec: 10 slots x 24 reps over 240
-// distinct experts [640][2560]. Prompt grouped expert matmul (accelerators): 2048 rows over
-// 32 experts [640][2560], TFLOP/s.
 // ---- prompt-chunk routed experts at the Flash-Next shapes (SAETTA_QGEN_BENCH=experts) ------
 
 typedef struct {
@@ -770,6 +766,10 @@ static Err gdn_bench(QgenCtx *x, FILE *out) {
     return OK;
 }
 
+// Decode matvecs: 24 distinct copies of the matrix per command buffer (more than the system
+// cache), GB/s of weights + scales + biases. Expert matvec: 10 slots x 24 reps over 240
+// distinct experts [640][2560]. Prompt grouped expert matmul (accelerators): 2048 rows over
+// 32 experts [640][2560], TFLOP/s.
 Err qgen_bench(Arena *a, FILE *out) {
     QgenCtx x;
     TRY(qgen_ctx_init(a, &x));

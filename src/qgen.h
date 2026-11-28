@@ -17,7 +17,7 @@
 extern const char qgen_src[];
 extern const char qgen_mpp_src[];
 // qgen_common.metal + "\n" + qmoe_mpp.metal: routed experts of prompt chunks with compile-time
-// (bits, group) and tiles of up to 128 rows, NUL terminated.
+// (bits, group) and tiles of up to 64 rows, NUL terminated.
 extern const char qgen_moe_src[];
 // qgen_common.metal + "\n" + qmm_plain.metal: the prompt matmuls for GPUs without tensor ops
 // (half tiles on simdgroup matrices), NUL terminated.

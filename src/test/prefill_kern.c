@@ -469,3 +469,101 @@ TEST(prefill_gdn_step_t_matches_gdn_step) {
         for (size_t i = 0; i < COUNT(bs); i++) sx_buffer_release(bs[i]);
     }
 }
+
+// gdn_step_t against a scalar f64 recurrence (docs/model.md: per token g = -exp(A_log) *
+// softplus(a + dt_bias), S <- S * exp(g), delta = (v - S k) * sigmoid(b), S <- S + k delta,
+// o = S q), the same layout as the kernel: state [hv][dv][dk], conv rows q | k | v.
+TEST(prefill_gdn_step_t_matches_a_scalar_recurrence) {
+    static Arena ar;
+    QgenCtx x;
+    EXPECT_OK(qgen_ctx_init(&ar, &x));
+    sx_pipeline *p1;
+    EXPECT_OK(qgen_ctx_pipe(&x, dec_src, "gdn_step_t", &p1));
+    enum { NK = 2, NV = 4, DK = 128, DV = 32, KD = NK * DK, CONV = 2 * KD + NV * DV };
+    static const uint32_t Ts[] = {1, 8, 21};
+    for (size_t ti = 0; ti < COUNT(Ts); ti++) {
+        const uint32_t T = Ts[ti];
+        sx_buffer *cv, *ga, *gb, *al, *dt, *s0, *sb, *ob, *h;
+        EXPECT_OK(qgen_ctx_floats(&x, (size_t)T * CONV, -0.3f, 0.3f, &cv));
+        EXPECT_OK(qgen_ctx_floats(&x, (size_t)T * NV, -4, 4, &ga));
+        EXPECT_OK(qgen_ctx_floats(&x, (size_t)T * NV, -3, 3, &gb));
+        EXPECT_OK(qgen_ctx_floats(&x, NV, -3, 1, &al));
+        EXPECT_OK(qgen_ctx_floats(&x, NV, -1, 1, &dt));
+        EXPECT_OK(qgen_ctx_floats(&x, (size_t)NV * DK * DV, -0.5f, 0.5f, &s0));
+        EXPECT_OK(gpu_new_buffer(&x.g, (size_t)NV * DK * DV * 4, &sb));
+        EXPECT_OK(gpu_new_buffer(&x.g, (size_t)T * NV * DV * 4, &ob));
+        EXPECT_OK(gpu_new_buffer(&x.g, 16, &h));
+        struct { uint32_t nk, nv, dk, dv, key_dim, conv_dim, T; float eps; uint32_t save, slot; } gp = {NK, NV, DK, DV, KD, CONV, T, 1e-6f, 0, 0};
+        sx_arg a1[] = {gpu_buf_arg(cv), gpu_buf_arg(ga), gpu_buf_arg(gb), gpu_buf_arg(al), gpu_buf_arg(dt), gpu_buf_arg(sb),
+                       gpu_buf_arg(ob), gpu_bytes_arg(&gp, sizeof gp), gpu_buf_arg(h), gpu_buf_arg(s0)};
+        EXPECT_OK(qgen_ctx_run(&x, p1, a1, COUNT(a1), DV / 16, NV, 64));
+        const float *C = gpu_floats(cv), *A = gpu_floats(ga), *B = gpu_floats(gb), *AL = gpu_floats(al), *DT = gpu_floats(dt);
+        double *S = malloc((size_t)NV * DK * DV * sizeof *S), *O = malloc((size_t)T * NV * DV * sizeof *O);
+        for (size_t i = 0; i < (size_t)NV * DK * DV; i++) S[i] = gpu_floats(s0)[i];
+        for (uint32_t t = 0; t < T; t++)
+            for (uint32_t hv = 0; hv < NV; hv++) {
+                const uint32_t kh = hv / (NV / NK);
+                const float *q = C + (size_t)t * CONV + kh * DK, *k = q + KD, *v = C + (size_t)t * CONV + 2 * KD + hv * DV;
+                const double z = (double)A[t * NV + hv] + DT[hv], sp = z > 20 ? z : log1p(exp(z));
+                const double decay = exp(-exp((double)AL[hv]) * sp), beta = 1 / (1 + exp(-(double)B[t * NV + hv]));
+                for (uint32_t j = 0; j < DV; j++) {
+                    double *s = S + ((size_t)hv * DV + j) * DK, kv = 0, o = 0;
+                    for (uint32_t r = 0; r < DK; r++) { s[r] *= decay; kv += s[r] * k[r]; }
+                    const double delta = (v[j] - kv) * beta;
+                    for (uint32_t r = 0; r < DK; r++) { s[r] += k[r] * delta; o += s[r] * q[r]; }
+                    O[((size_t)t * NV + hv) * DV + j] = o;
+                }
+            }
+        // f32 sums of 128 products over up to 21 steps of a contracting recurrence, against the
+        // largest output (the layer-level f32 bound)
+        double omax = 0, oerr = 0, smax = 0, serr = 0;
+        const float *go = gpu_floats(ob), *gs = gpu_floats(sb);
+        for (size_t i = 0; i < (size_t)T * NV * DV; i++) omax = fmax(omax, fabs(O[i])), oerr = fmax(oerr, fabs(go[i] - O[i]));
+        for (size_t i = 0; i < (size_t)NV * DK * DV; i++) smax = fmax(smax, fabs(S[i])), serr = fmax(serr, fabs(gs[i] - S[i]));
+        dbg("gdn_step_t T %u vs f64: output err %.2e of max %.2e, state err %.2e of max %.2e\n", T, oerr, omax, serr, smax);
+        EXPECT(oerr <= TOL_LAYER_REL * omax);
+        EXPECT(serr <= TOL_LAYER_REL * smax);
+        free(S), free(O);
+        sx_buffer *bs[] = {cv, ga, gb, al, dt, s0, sb, ob, h};
+        for (size_t i = 0; i < COUNT(bs); i++) sx_buffer_release(bs[i]);
+    }
+}
+
+// moe_combine_gh against a scalar f64 sum: y = sum over slots of weight * half slot output
+// (read through inv) + sigmoid(shared gate) * shared expert output.
+TEST(prefill_moe_combine_gh_matches_a_scalar_sum) {
+    static Arena ar;
+    QgenCtx x;
+    EXPECT_OK(qgen_ctx_init(&ar, &x));
+    sx_pipeline *p;
+    EXPECT_OK(qgen_ctx_pipe(&x, dec_src, "moe_combine_gh", &p));
+    enum { H = 256, K = 10, T = 7 };
+    sx_buffer *yd, *wt, *sy, *sg, *y, *inv;
+    EXPECT_OK(gpu_new_buffer(&x.g, (size_t)T * K * H * 2, &yd));
+    EXPECT_OK(qgen_ctx_floats(&x, (size_t)T * K, 0, 1, &wt));
+    EXPECT_OK(qgen_ctx_floats(&x, (size_t)T * H, -2, 2, &sy));
+    EXPECT_OK(qgen_ctx_floats(&x, T, -3, 3, &sg));
+    EXPECT_OK(gpu_new_buffer(&x.g, (size_t)T * H * 4, &y));
+    EXPECT_OK(gpu_new_buffer(&x.g, (size_t)T * K * 4, &inv));
+    _Float16 *hd = sx_buffer_contents(yd);
+    uint32_t *iv = sx_buffer_contents(inv);
+    for (size_t i = 0; i < (size_t)T * K * H; i++) hd[i] = (_Float16)(((int)(i * 2654435761u % 2001) - 1000) * 0.03f);
+    for (uint32_t i = 0; i < T * K; i++) iv[i] = (i * 37 + 5) % (T * K); // a permutation (gcd(37, 70) = 1)
+    uint32_t pr[3] = {H, K, T};
+    sx_arg a[] = {gpu_buf_arg(yd), gpu_buf_arg(wt), gpu_buf_arg(sy), gpu_buf_arg(sg), gpu_buf_arg(y), gpu_bytes_arg(pr, 12), gpu_buf_arg(inv)};
+    EXPECT_OK(qgen_ctx_run(&x, p, a, COUNT(a), (T * H + 63) / 64, 1, 64));
+    const float *W = gpu_floats(wt), *SY = gpu_floats(sy), *SG = gpu_floats(sg), *Y = gpu_floats(y);
+    double err = 0, ymax = 0;
+    for (uint32_t t = 0; t < T; t++)
+        for (uint32_t j = 0; j < H; j++) {
+            double r = 0;
+            for (uint32_t s = 0; s < K; s++) r += (double)W[t * K + s] * (double)hd[(size_t)iv[t * K + s] * H + j];
+            r += SY[t * H + j] / (1 + exp(-(double)SG[t]));
+            ymax = fmax(ymax, fabs(r));
+            err = fmax(err, fabs(Y[t * H + j] - r));
+        }
+    dbg("moe_combine_gh vs f64: max err %.2e of max %.2e\n", err, ymax);
+    EXPECT(err <= TOL_QMATVEC_REL * ymax);
+    sx_buffer *bs[] = {yd, wt, sy, sg, y, inv};
+    for (size_t i = 0; i < COUNT(bs); i++) sx_buffer_release(bs[i]);
+}

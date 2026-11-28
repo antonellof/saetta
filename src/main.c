@@ -93,7 +93,7 @@ static Err decode_loop(Model *m, Session *s, float *logits, const uint32_t *toks
     const ModelInfo *mi = model_info(m);
     Depth depth = DEPTH_INIT;
     if (mi->depth_ms) memcpy(depth.ms, mi->depth_ms, sizeof depth.ms);
-    const size_t mtp_k = mi->mtp_kmax ? mi->mtp_kmax : KMAX - 1, lookup_enough = mi->mtp_no_lookup ? 1 : 3;
+    const size_t mtp_k = mi->mtp_kmax ? mi->mtp_kmax : KMAX - 1;
     for (size_t i = 0; i < ntoks; i++) lookup_push(lk, toks[i]);
     uint32_t x = model_argmax(logits, model_info(m)->vocab);
     while (gs->done < n) {
@@ -102,12 +102,17 @@ static Err decode_loop(Model *m, Session *s, float *logits, const uint32_t *toks
         if (is_eos(m, x)) return OK;
         lookup_push(lk, x);
         uint32_t drafts[KMAX - 1];
-        // a long prompt-lookup copy first (no head pass needed), else the MTP head
+        // prompt lookup when its window pays better than the MTP head's (or a plain step's) round
+        // (Gate in src/spec.h), else the MTP head
         uint64_t tr0 = now_ns();
-        size_t nd = use_spec ? lookup_draft(lk, drafts, gate_depth(&gate, KMAX - 1)) : 0;
+        size_t match = 0;
+        bool has_mtp = use_spec && model_has_mtp(m);
+        // without an MTP head the gate's depth caps the draft and its pause skips it
+        size_t nd = use_spec ? lookup_draft_in(lk, lk->hist.ptr, lk->hist.len, drafts, has_mtp ? KMAX - 1 : gate_depth(&gate, KMAX - 1), &match) : 0;
+        if (has_mtp && nd > 0 && !mi->mtp_no_lookup) nd = gate_pick(&gate, nd, match, depth_rate(&depth, mtp_k), depth_scale(&depth));
+        else if (!has_mtp && nd > 0 && !gate_allow(&gate)) nd = 0;
         bool from_mtp = false;
-        // a lookup the gate holds back runs an MTP round instead of a plain step
-        if (use_spec && model_has_mtp(m) && (nd < lookup_enough || !gate_allow(&gate))) {
+        if (has_mtp && nd == 0) {
             // SAETTA_MTP_K fixes the depth; otherwise the controller picks it
             size_t k;
             const char *kv = getenv("SAETTA_MTP_K");
@@ -118,12 +123,12 @@ static Err decode_loop(Model *m, Session *s, float *logits, const uint32_t *toks
             TRY(model_draft_mtp(m, s, x, MIN(k, (size_t)(KMAX - 1)), drafts, &nd));
             gs->t_draft += now_ns() - td0;
             from_mtp = nd > 0;
-        } else if (nd > 0 && !gate_allow(&gate)) nd = 0;
+        }
         gs->steps += 1;
         if (nd == 0) {
             TRY(model_step(m, s, x, &logits));
             x = model_argmax(logits, model_info(m)->vocab);
-            if (use_spec && model_has_mtp(m)) depth_record(&depth, 0, 0, (float)(now_ns() - tr0) / 1e6f);
+            if (has_mtp) depth_record(&depth, 0, 0, (float)(now_ns() - tr0) / 1e6f);
             gs->done += 1;
             continue;
         }
@@ -137,7 +142,8 @@ static Err decode_loop(Model *m, Session *s, float *logits, const uint32_t *toks
             gs->mtp_drafted += nd;
             gs->mtp_accepted += r.accepted;
         }
-        else gate_record(&gate, r.accepted + 1);
+        else if (has_mtp) gate_record(&gate, nd, r.accepted, match, (float)(now_ns() - tr0) / 1e6f);
+        else gate_note(&gate, r.accepted + 1);
         gs->done += 1;
         for (size_t i = 0; i < r.accepted; i++) {
             uint32_t d = drafts[i];

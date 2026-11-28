@@ -1360,7 +1360,7 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
     size_t n_gen_ids = 0;
     // speculation counters of this request (the "spec:" log line): passes, drafted, accepted
     size_t lk_p = 0, lk_d = 0, lk_a = 0, mtp_p = 0, mtp_d = 0, mtp_a = 0, fed_p = 0;
-    // plain steps by cause: lookup paused by the gate, MTP depth 0, MTP gave no draft, nothing to draft from
+    // plain steps by cause: lookup paused by the gate (no MTP head), MTP depth 0, MTP gave no draft, nothing to draft from
     size_t pl_pause = 0, pl_depth0 = 0, pl_nomtp = 0, pl_none = 0;
     while (n_gen < max_tokens) {
         uint32_t t = next;
@@ -1403,34 +1403,41 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
         passes += 1;
         atomic_store_explicit(&e->st->passes, (uint32_t)passes, memory_order_release);
         uint32_t drafts[KMAX - 1];
-        // a long prompt-lookup copy first (no head pass), else the MTP head at the depth the
-        // controller picks (Depth in src/spec.h)
+        // prompt lookup when its window pays better than the MTP head's (or a plain step's) round
+        // (Gate in src/spec.h), else the MTP head at the depth the controller picks (Depth)
         uint64_t tr0 = now_ns();
-        size_t nd = 0;
+        size_t nd = 0, match = 0;
         bool from_fed = false;
-        if (spec_on && !flk) nd = lookup_draft(lk, drafts, gate_depth(gate, KMAX - 1));
-        else if (spec_on) {
+        bool has_mtp = spec_on && model_has_mtp(e->m);
+        // without an MTP head the gate's depth (about 1.5x the recent tokens per pass) caps the draft
+        const size_t dep = has_mtp ? KMAX - 1 : gate_depth(gate, KMAX - 1);
+        if (spec_on) {
             // the history's draft, or the fed texts' when its occurrence shares a longer context
             // with the tokens so far, or when the history has too short a draft
-            size_t dep = gate_depth(gate, KMAX - 1), hm, fm;
+            size_t fm;
             uint32_t fd[KMAX - 1];
-            nd = lookup_draft_in(lk, lk->hist.ptr, lk->hist.len, drafts, dep, &hm);
-            size_t nf = lookup_draft_in(flk, lk->hist.ptr, lk->hist.len, fd, dep, &fm);
-            if (nf > 0 && (fm > hm || (nd < 3 && nf > nd))) {
+            nd = lookup_draft_in(lk, lk->hist.ptr, lk->hist.len, drafts, dep, &match);
+            size_t nf = flk ? lookup_draft_in(flk, lk->hist.ptr, lk->hist.len, fd, dep, &fm) : 0;
+            if (nf > 0 && (fm > match || (nd < 3 && nf > nd))) {
                 memcpy(drafts, fd, nf * sizeof *fd);
                 nd = nf;
+                match = fm;
                 from_fed = true;
             }
         }
+        const size_t mtp_k = mi->mtp_kmax ? mi->mtp_kmax : KMAX - 1;
+        static_assert(GATE_TMAX == KMAX, "lookup windows up to a verification chunk");
+        // the plain step's cause, if it comes to one: 4 lookup paused (no MTP head), 2 MTP depth 0, 3 no MTP draft
+        int why = 0;
+        if (has_mtp && nd > 0 && !mi->mtp_no_lookup) nd = gate_pick(gate, nd, match, depth_rate(depth, mtp_k), depth_scale(depth));
+        else if (!has_mtp && nd > 0 && !gate_allow(gate)) nd = 0, why = 4;
         bool from_mtp = false;
-        int why = 0; // the plain step's cause, if it comes to one: 1 paused, 2 depth 0, 3 no MTP draft
-        // a lookup the gate holds back runs an MTP round instead of a plain step
-        if (spec_on && model_has_mtp(e->m) && (nd < (mi->mtp_no_lookup ? 1u : 3u) || !gate_allow(gate))) {
-            size_t k = depth_pick(depth, mi->mtp_kmax ? mi->mtp_kmax : KMAX - 1);
+        if (has_mtp && nd == 0) {
+            size_t k = depth_pick(depth, mtp_k);
             TRY(model_draft_mtp(e->m, e->s, t, k, drafts, &nd));
             from_mtp = nd > 0;
             why = k == 0 ? 2 : 3;
-        } else if (nd > 0 && !gate_allow(gate)) nd = 0, why = 1;
+        }
         if (nd > 0) {
             SpecResult sr;
             Budget bc = bud; // the round's copy
@@ -1448,7 +1455,8 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
                 TRY(model_spec_verify(e->m, e->s, t, drafts, nd, server_sample_pick, &ch, &sr));
             }
             if (from_mtp) depth_record(depth, nd, sr.accepted, depth_ms(depth, nd, tr0, fixed));
-            else gate_record(gate, sr.accepted + 1);
+            else if (has_mtp) gate_record(gate, nd, sr.accepted, match, fixed ? gate->ms[MIN(nd + 1, (size_t)GATE_TMAX)] : round_ms(tr0));
+            else gate_note(gate, sr.accepted + 1);
             if (from_mtp) mtp_p++, mtp_d += nd, mtp_a += sr.accepted;
             else lk_p++, lk_d += nd, lk_a += sr.accepted, fed_p += from_fed;
             memcpy(queue, drafts, sr.accepted * sizeof(uint32_t));
@@ -1458,13 +1466,13 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
             qi = 1;
         } else {
             TRY(model_step(e->m, e->s, t, &logits));
-            if (why == 1) pl_pause++;
+            if (why == 4) pl_pause++;
             else if (why == 2) pl_depth0++;
             else if (why == 3) pl_nomtp++;
             else pl_none++;
             if (budget_forcing(&bud)) next = bud.close[bud.fi];
             else next = gr ? gram_sample(e, gr, &gs, logits, vocab, sp, cand, &g_masked, &glog) : sample(e, logits, vocab, sp, cand);
-            if (spec_on && model_has_mtp(e->m)) depth_record(depth, 0, 0, depth_ms(depth, 0, tr0, fixed));
+            if (has_mtp) depth_record(depth, 0, 0, depth_ms(depth, 0, tr0, fixed));
         }
     }
     uint64_t t2 = now_ns();
@@ -1747,7 +1755,7 @@ typedef struct {
     Gate gate;
     Depth depth;
 } SpecSaved;
-#define SPEC_SAVED_MAGIC 0x53504331u // "SPC1"
+#define SPEC_SAVED_MAGIC 0x53504332u // "SPC2" (Gate as a window price table since SPC1)
 
 static void state_restore(Engine *e, const uint32_t *ids, size_t n) {
     Start cur = plan(e, ids, n, true);

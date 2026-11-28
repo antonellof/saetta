@@ -27,6 +27,35 @@ TEST(depth_controller) {
     EXPECT(zeros >= 14);
 }
 
+TEST(lookup_window_priced_against_the_alternative) {
+    Gate g = GATE_INIT;
+    Depth d = DEPTH_INIT;
+    float mtp = depth_rate(&d, 4); // depth 1 at p0 0.7: 1.7 tokens in 19.6 ms
+    EXPECT(mtp > 0.086f && mtp < 0.088f);
+    // long matches start confident: a deep window
+    EXPECT(gate_pick(&g, 7, 32, mtp, 1.0f) >= 5);
+    // a short match whose drafts keep failing loses to the MTP round, and only in its bucket
+    for (int i = 0; i < 40; i++) gate_record(&g, 3, 0, 3, 27.9f);
+    EXPECT_EQ(gate_pick(&g, 7, 3, mtp, 1.0f), 0);
+    EXPECT(gate_pick(&g, 7, 30, mtp, 1.0f) >= 5);
+    // drafts always accepted: the deepest window offered
+    for (int i = 0; i < 40; i++) gate_record(&g, 7, 7, 30, 49.7f);
+    EXPECT_EQ(gate_pick(&g, 7, 30, mtp, 1.0f), 7);
+    EXPECT_EQ(gate_pick(&g, 2, 30, mtp, 1.0f), 2);
+    // after its first round, a round costing more than measured moves a price at most by 2x its share
+    Gate h = GATE_INIT;
+    gate_record(&h, 1, 1, 30, 17.0f);
+    gate_record(&h, 1, 1, 30, 1000.0f);
+    EXPECT(h.ms[2] < 17.0f * 1.11f);
+    // unmeasured sizes scale with the model's MTP round: a model twice as slow prices lookups twice
+    Gate u = GATE_INIT;
+    EXPECT_EQ(gate_pick(&u, 7, 32, mtp / 2.0f, 2.0f), gate_pick(&u, 7, 32, mtp, 1.0f));
+    // the gate of models without an MTP head: pauses after a poor stretch
+    Gate p = GATE_INIT;
+    for (int i = 0; i < 5; i++) gate_note(&p, 1);
+    EXPECT(!gate_allow(&p));
+}
+
 TEST(lookup_draft_in_another_source) {
     // the history: ... 7 8 9 | the source: 1 7 8 9 4 5 SEP 6 7 8 9 2 3
     Lookup h = {0}, f = {0};

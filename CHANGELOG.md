@@ -3,6 +3,12 @@
 All notable changes to saetta and Saetta Code (`saetta code`), newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions are saetta's.
 
+## [0.30.0] - 2026-11-28
+
+### Changed
+
+- Faster prompt reading on Qwen3.8-Flash-Next, full pack and Coder: the routed experts' matrix multiplies of prompt chunks run on tensor operations held in registers (after MLX and oMLX; bit-identical results), their down outputs are kept in half precision and summed in f32, their gate and up read the token rows in place instead of from a gathered copy, and the Gated DeltaNet layers read a prompt chunk's inputs 8 tokens at a time. On an M5 Max with the full pack, the first token comes in 1.56 s on a 4K prompt instead of 1.90, 6.87 s on 16K instead of 8.43, 31.3 s on 64K instead of 39.0, 6.80 s on a first turn instead of 8.38 and 7.87 s on a 400-token edit instead of 9.76; the Coder pack gains the same 17 to 20 percent. `SAETTA_QN_OFF=1`, `SAETTA_ED_F32=1`, `SAETTA_GATHER=1` and `SAETTA_GDN_OLD=1` turn each change off.
+
 ## [0.29.0] - 2026-11-28
 
 ### Fixed

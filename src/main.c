@@ -106,7 +106,8 @@ static Err decode_loop(Model *m, Session *s, float *logits, const uint32_t *toks
         uint64_t tr0 = now_ns();
         size_t nd = use_spec ? lookup_draft(lk, drafts, gate_depth(&gate, KMAX - 1)) : 0;
         bool from_mtp = false;
-        if (use_spec && nd < lookup_enough && model_has_mtp(m)) {
+        // a lookup the gate holds back runs an MTP round instead of a plain step
+        if (use_spec && model_has_mtp(m) && (nd < lookup_enough || !gate_allow(&gate))) {
             // SAETTA_MTP_K fixes the depth; otherwise the controller picks it
             size_t k;
             const char *kv = getenv("SAETTA_MTP_K");

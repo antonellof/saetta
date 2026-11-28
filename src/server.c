@@ -1424,7 +1424,8 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
         }
         bool from_mtp = false;
         int why = 0; // the plain step's cause, if it comes to one: 1 paused, 2 depth 0, 3 no MTP draft
-        if (spec_on && nd < (mi->mtp_no_lookup ? 1u : 3u) && model_has_mtp(e->m)) {
+        // a lookup the gate holds back runs an MTP round instead of a plain step
+        if (spec_on && model_has_mtp(e->m) && (nd < (mi->mtp_no_lookup ? 1u : 3u) || !gate_allow(gate))) {
             size_t k = depth_pick(depth, mi->mtp_kmax ? mi->mtp_kmax : KMAX - 1);
             TRY(model_draft_mtp(e->m, e->s, t, k, drafts, &nd));
             from_mtp = nd > 0;

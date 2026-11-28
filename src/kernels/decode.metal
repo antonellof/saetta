@@ -523,6 +523,18 @@ kernel void moe_combine_g(device const float *yd [[buffer(0)]], device const flo
     y[i] = acc + sigm(sg[t]) * shared_y[i];
 }
 
+// As moe_combine_g with the slot outputs in half (the prompt chunks' fragment down matmul,
+// qmoe_mpp.metal qn_mm_*_h); the sum stays f32.
+kernel void moe_combine_gh(device const half *yd [[buffer(0)]], device const float *wts [[buffer(1)]], device const float *shared_y [[buffer(2)]],
+                           device const float *sg [[buffer(3)]], device float *y [[buffer(4)]], constant uint3 &p [[buffer(5)]] /* H, k, T */,
+                           device const uint *inv [[buffer(6)]], uint i [[thread_position_in_grid]]) {
+    if (i >= p.x * p.z) return;
+    const uint t = i / p.x, j = i % p.x;
+    float acc = 0;
+    for (uint s = 0; s < p.y; s++) acc += wts[t * p.y + s] * float(yd[inv[t * p.y + s] * p.x + j]);
+    y[i] = acc + sigm(sg[t]) * shared_y[i];
+}
+
 // ---- attention, split over the selected tokens (flash-decoding) -----------------------
 
 struct AttnSP { uint pos0, budget_blocks, ratio, head_dim, kv_stride, q_per_kv, gate_stride, nq, nsplit, maxsel; float scale; };

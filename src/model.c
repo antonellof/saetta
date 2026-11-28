@@ -1254,6 +1254,20 @@ static void enc_out_writes_range(Enc *e, sx_arg y, size_t n) {
 }
 
 // The accelerator grouped matmul with its half input already at xh (enc_mm_grouped's fast path).
+// The routed slots' down outputs as half (B.ed, qn_mm_*_h; moe_combine_gh sums them in f32)
+// unless SAETTA_ED_F32=1.
+static bool ed_half(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("SAETTA_ED_F32") == NULL || strcmp(getenv("SAETTA_ED_F32"), "0") == 0;
+    return on;
+}
+
+// enc_mm_grouped_h writes half to y (the fragment kernels serve l and ed_half()).
+static bool grouped_h_writes_half(const Model *m, const Linear *l) {
+    const int f = qn_format(l);
+    return ed_half() && f >= 0 && m->qn_mh[f] && l->in_features % 64 == 0 && l->out_features % 64 == 0;
+}
+
 static void enc_mm_grouped_h(Enc *e, const Linear *l, sx_arg xh, sx_arg y, size_t T) {
     Model *m = e->m;
     sx_buffer *b = m->bscratch;
@@ -1264,8 +1278,8 @@ static void enc_mm_grouped_h(Enc *e, const Linear *l, sx_arg xh, sx_arg y, size_
                        gpu_bytes_arg(stride, 8)};
     const int f = qn_format(l);
     if (f >= 0 && m->qn_mf[f] && dims[0] % 64 == 0 && dims[1] % 64 == 0) {
-        // fragment tensor ops (qmoe_mpp.metal qn_mm_*_f), the same tile table
-        enc_d(e, m->qn_mf[f], args, 10, dims[1] / 64, (T * TOPK + 63) / 64 + NE, 128);
+        // fragment tensor ops (qmoe_mpp.metal qn_mm_*), the same tile table
+        enc_d(e, grouped_h_writes_half(m, l) ? m->qn_mh[f] : m->qn_mf[f], args, 10, dims[1] / 64, (T * TOPK + 63) / 64 + NE, 128);
         enc_out_writes_range(e, y, T * TOPK * dims[1]);
         return;
     }
@@ -1788,7 +1802,9 @@ static void enc_moe_t(Enc *e, const Moe *E, size_t T) {
         D1(e, m->p.gather_rows, c, T * TOPK * H);
     }
     // fused: h as half in B.eg's space (the gathered rows stay in B.xh while it runs), then down
+    bool ed_h = false; // B.ed holds half outputs
     if (m->fast_prefill && enc_gate_up_grouped(e, &E->eg, &E->eu, barg(b, B_eg), T)) {
+        ed_h = grouped_h_writes_half(m, &E->ed);
         if (!skip.experts) enc_mm_grouped_h(e, &E->ed, barg(b, B_eg), barg(b, B_ed), T);
         goto shared;
     }
@@ -1817,7 +1833,7 @@ shared:
     uint32_t cp[3] = {(uint32_t)H, (uint32_t)TOPK, (uint32_t)T};
     sx_arg f[] = {barg(b, B_ed), barg(b, B_topw), barg(b, B_sh),          barg(b, B_sgs),
                   barg(b, B_y),  gpu_bytes_arg(cp, 12), barg(b, B_ginv)};
-    D1(e, m->p.moe_combine_g, f, T * H);
+    D1(e, ed_h ? m->p.moe_combine_gh : m->p.moe_combine_g, f, T * H);
 }
 
 static void enc_ple_t(Enc *e, const Ple *P, Session *s, size_t T) {

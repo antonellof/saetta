@@ -1426,18 +1426,17 @@ static void enc_gdn_t(Enc *e, const Gdn *G, Session *s, size_t T) {
 static void enc_residual(Enc *e, const Residual *R, size_t out);
 static void enc_moe_t(Enc *e, const Moe *E, size_t T);
 
-static void enc_attn_t_at(Enc *e, const Attn *A, Session *s, size_t T, size_t pos0) {
-    Model *m = e->m;
-    sx_buffer *b = m->bscratch;
+// What attention layer A keeps of T tokens at pos0 (B.a holds their input): K and V in the KV
+// cache, the raw indexer keys and the pooled keys of the blocks they complete; B.ix keeps the
+// indexer queries.
+static void enc_attn_kv_t(Enc *e, const Attn *A, Session *s, size_t T, size_t pos0) {
+    sx_buffer *b = e->m->bscratch;
     size_t kv_row = NKV * HD;
     size_t kbase = A->slot * 2 * s->cap * kv_row;
     size_t vbase = kbase + s->cap * kv_row;
-    enc_mm(e, &A->q, barg(b, B_a), barg(b, B_qg), T);
     enc_mm(e, &A->k, barg(b, B_a), barg(b, B_kx), T);
     enc_mm(e, &A->v, barg(b, B_a), barg(b, B_vx), T);
     enc_mm(e, &A->ix, barg(b, B_a), barg(b, B_ix), T);
-    enc_norm(e, barg(b, B_qg), A->q_norm, barg(b, B_qn), T * NQ, HD, 2 * HD, HD, 0, true);
-    enc_rope_t(e, barg(b, B_qn), NQ, HD, T, barg(s->rope, pos0 * ROT));
     enc_norm(e, barg(b, B_kx), A->k_norm, barg(b, B_kx), T * NKV, HD, HD, HD, 0, true);
     enc_rope_t(e, barg(b, B_kx), NKV, HD, T, barg(s->rope, pos0 * ROT));
     enc_kv_store(e, s, barg(b, B_kx), kbase + pos0 * kv_row, kv_row, T);
@@ -1445,6 +1444,18 @@ static void enc_attn_t_at(Enc *e, const Attn *A, Session *s, size_t T, size_t po
     enc_copy_rows(e, barg(b, B_ix + IXH * IXD), barg(s->ixk, A->slot * s->cap * IXD + pos0 * IXD), IXD, T,
                   (IXH + 1) * IXD, IXD);
     enc_ix_blocks(e, A, s, pos0 / BLOCK, (pos0 + T) / BLOCK - pos0 / BLOCK);
+}
+
+static void enc_attn_t_at(Enc *e, const Attn *A, Session *s, size_t T, size_t pos0) {
+    Model *m = e->m;
+    sx_buffer *b = m->bscratch;
+    size_t kv_row = NKV * HD;
+    size_t kbase = A->slot * 2 * s->cap * kv_row;
+    size_t vbase = kbase + s->cap * kv_row;
+    enc_mm(e, &A->q, barg(b, B_a), barg(b, B_qg), T);
+    enc_attn_kv_t(e, A, s, T, pos0);
+    enc_norm(e, barg(b, B_qg), A->q_norm, barg(b, B_qn), T * NQ, HD, 2 * HD, HD, 0, true);
+    enc_rope_t(e, barg(b, B_qn), NQ, HD, T, barg(s->rope, pos0 * ROT));
     // QSA selection for the chunk's tokens past the budget: batched scores, then one
     // selection threadgroup per token (session scores buffer holds [T][stride])
     size_t nbs = (pos0 + T) / BLOCK;
@@ -1518,6 +1529,24 @@ static void enc_mtp_rows(Enc *e, const Mtp *mt, Session *s, sx_arg hid, size_t T
         enc_residual(e, &mt->mixer, S_h);
         enc_mv(e, &m->lm_head, sarg(m, S_h), barg(m->mtp_logits, 0));
     }
+}
+
+// MTP rows of a prompt chunk: only what the head's drafts read later, its K, V and indexer keys at
+// these positions (the same kernels on the same inputs as enc_mtp_rows); the attention output,
+// the MoE and the streams after them are never read for prompt rows (the idea from Strata
+// metal/window.cpp, MIT, Copyright (c) 2026 Niko1221 and the Strata contributors, 13eedf55).
+static void enc_mtp_kv_rows(Enc *e, const Mtp *mt, Session *s, sx_arg hid, size_t T, size_t pos0) {
+    Model *m = e->m;
+    sx_buffer *b = m->bscratch;
+    enc_norm(e, barg(b, B_a), mt->n_e, barg(b, B_a), T, H, H, H, 0, true);
+    enc_mm(e, &mt->fc_e, barg(b, B_a), barg(b, B_y), T);
+    enc_norm(e, hid, mt->n_h, barg(b, B_xn), T, HCW, HCW, HCW, 0, true);
+    enc_mm(e, &mt->fc_h, barg(b, B_xn), barg(b, B_X), T * HC);
+    uint32_t ap[3] = {(uint32_t)(T * HCW), (uint32_t)H, (uint32_t)HC};
+    sx_arg a[] = {barg(b, B_X), barg(b, B_y), gpu_bytes_arg(ap, 12)};
+    D1(e, m->p.add_streams, a, T * HCW);
+    enc_residual_t(e, &mt->layer.attn_hc, T);
+    enc_attn_kv_t(e, mt->layer.attn, s, T, pos0);
 }
 
 static void enc_moe_t(Enc *e, const Moe *E, size_t T) {
@@ -2194,25 +2223,29 @@ static Err chunk_encode(Model *m, Session *s, size_t T, sx_buffer *trace, bool a
 // MTP history for a prompt chunk at pos0: rows at positions q in [pos0, pos0 + T) pair the
 // trunk streams at q - 1 (row 0: the previous chunk's last, kept in mtp_hid row 0) with
 // toks[q - pos0]; the first row is skipped at position 0 or when that stream is unknown.
-static Err mtp_prefill(Model *m, const Mtp *mt, Session *s, const uint32_t *toks, size_t T, size_t pos0,
-                       sx_buffer *stg) {
-    (void)toks;
+// Encoded after the chunk's own dispatches in its command buffer e (no second commit and wait);
+// the session's MTP fields are set by the caller once e has run (mtp_prefill_done).
+static void enc_mtp_prefill(Enc *e, const Mtp *mt, Session *s, size_t T, size_t pos0, sx_buffer *stg) {
+    Model *m = e->m;
     size_t skip0 = (pos0 == 0 || !s->mtp_ok) ? 1 : 0;
+    // the chunk's half copies are of the trunk's buffers, which the head's rows rewrite
+    e->xh_set = false;
     if (T > skip0) {
         // the chunk's embeddings are still in its stage buffer
-        Enc e = enc_begin(m);
-        enc_copy(&e, barg(stg, skip0 * H), barg(m->bscratch, B_a), (T - skip0) * H);
-        enc_mtp_rows(&e, mt, s, barg(m->mtp_hid, skip0 * HCW), T - skip0, pos0 + skip0, false);
-        enc_copy(&e, barg(m->mtp_hid, T * HCW), barg(m->mtp_hid, 0), HCW);
-        TRY(enc_finish(&e));
-    } else {
-        Enc e = enc_begin(m);
-        enc_copy(&e, barg(m->mtp_hid, T * HCW), barg(m->mtp_hid, 0), HCW);
-        TRY(enc_finish(&e));
+        enc_copy(e, barg(stg, skip0 * H), barg(m->bscratch, B_a), (T - skip0) * H);
+        // SAETTA_MTP_FULL=1: the whole layer per row, as before (the same K, V and keys; A/B)
+        static int full = -1;
+        if (full < 0) full = getenv("SAETTA_MTP_FULL") != NULL && strcmp(getenv("SAETTA_MTP_FULL"), "0") != 0;
+        if (full)
+            enc_mtp_rows(e, mt, s, barg(m->mtp_hid, skip0 * HCW), T - skip0, pos0 + skip0, false);
+        else
+            enc_mtp_kv_rows(e, mt, s, barg(m->mtp_hid, skip0 * HCW), T - skip0, pos0 + skip0);
     }
+    enc_copy(e, barg(m->mtp_hid, T * HCW), barg(m->mtp_hid, 0), HCW);
+}
+static void mtp_prefill_done(Session *s) {
     s->mtp_ok = true;
     s->mtp_n = 1;
-    return OK;
 }
 
 // next: the following chunk's tokens (nn of them), whose n-gram ids a thread computes (into
@@ -2239,10 +2272,10 @@ static Err chunk_logits_next(Model *m, Session *s, const uint32_t *toks, size_t 
         *logits = gpu_floats(m->vlogits);
         return OK;
     }
+    if (m->mtp) enc_mtp_prefill(&e, m->mtp, s, T, s->pos, stg);
     TRY(enc_finish(&e));
-    size_t pos0 = s->pos;
     s->pos += T;
-    if (m->mtp) TRY(mtp_prefill(m, m->mtp, s, toks, T, pos0, stg));
+    if (m->mtp) mtp_prefill_done(s);
     *logits = gpu_floats(m->logits);
     return OK;
 }

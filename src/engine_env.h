@@ -29,6 +29,7 @@ static const char *const engine_env_other[] = {
     "SAETTA_QGEN_BENCH", "SAETTA_RAM_GB",      "SAETTA_SPIN",         "SAETTA_TIMING",       "SAETTA_VERIFY_DUMP",
     "SAETTA_VERIFY_FREE_RUN", "SAETTA_VERIFY_LAYERS",
     "SAETTA_PREREAD",
+    "SAETTA_MTP_FULL",
 };
 
 #endif

@@ -3,6 +3,14 @@
 All notable changes to saetta and Saetta Code (`saetta code`), newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions are saetta's.
 
+## [0.28.0] - 2026-11-28
+
+### Changed
+
+- Faster prompt reading on Qwen3.8-Flash-Next: the draft head's prompt pass computes only what decoding needs, attention-block selection uses a 4-pass radix select and scores its index on the M5's tensor units, the routed experts' gate, up and SwiGLU run as one kernel and the residual's down and inject projections as another, checkpoints copy the recurrent state on the GPU, each chunk's inputs are prepared on 8 threads, and the n-gram table is read into the file cache at start when the pack leaves 32 GB free. On an M5 Max with the full pack (single runs), the first token comes in 8.34 s on a 16K prompt (Strata 8.88), 38.2 s on 64K (Strata 39.8), 8.23 s on a first turn (Strata 9.07) and 9.57 s on a 400-token edit (Strata 10.25); a 4K prompt is a tie (1.97 against 1.90 s).
+- Speculative decoding: a lookup draft the gate holds back now runs a draft-head round instead of a plain step, lookup windows are priced against the draft head's round by measured tokens per millisecond (after Strata's draft policy), and a verify chunk no longer saves the recurrent state after its last row. An agent edit through pi on the full pack took 90.8 s instead of 111.9 (median of 2 runs, the first change alone).
+- Inkling 2 Mini reads prompts faster: experts in 128, 64, 32 and 16-row tiles on exact grids, embeddings on the GPU, the dense projections kept in f16 (1.29 GB more memory; `SAETTA_INK_F16=0` turns it off) and projections that share an input stacked into one multiply. A 4K prompt reads at 2,707 tokens/s instead of 2,362 (median of 5); Strata reads the same prompt at 2,602 with its correct 1,024-token chunks.
+
 ## [0.27.0] - 2026-11-28
 
 ### Added

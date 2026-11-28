@@ -149,8 +149,9 @@ kernel void gdn_step(device const float *conv [[buffer(0)]], device const float 
         o += simd_shuffle_xor(o, 1);
         o += simd_shuffle_xor(o, 2);
         if (tid % 4 == 0) out[t * vd + hv * p.dv + j] = o;
-        // speculative verification: the state after each token, slot t (p.slot floats apart)
-        if (p.save) { device float *Hs = hist + t * p.slot + (hv * p.dv + j) * p.dk + qb; for (uint r = 0; r < 32; r++) Hs[r] = st[r]; }
+        // speculative verification: the state after each token, slot t (p.slot floats apart); save 2:
+        // not after the last (the live state below)
+        if (p.save == 1 || (p.save == 2 && t + 1 < p.T)) { device float *Hs = hist + t * p.slot + (hv * p.dv + j) * p.dk + qb; for (uint r = 0; r < 32; r++) Hs[r] = st[r]; }
     }
     for (uint r = 0; r < 32; r++) S[r] = st[r];
 }

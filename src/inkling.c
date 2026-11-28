@@ -124,7 +124,7 @@ typedef struct {
     // prompt chunks on the tensor ops (inkling_mpp.metal; NULL where they do not run)
     sx_pipeline *im_plan, *im_gather, *im_gu_nv, *im_gu_mx, *im_dn_nv, *im_dn_mx, *im_comb;
     sx_pipeline *im_half, *im_dq, *im_mm;
-    sx_pipeline *im_attq, *im_attn, *im_mcat, *im_mcomb; // to_half, dq_f16_gen, mmh_dense (qmm_mpp.metal, qgen_mpp.metal)
+    sx_pipeline *im_attq, *im_attn, *im_mcat, *im_mcomb, *im_seg; // to_half, dq_f16_gen, mmh_dense (qmm_mpp.metal, qgen_mpp.metal)
 } Pipes;
 
 // Scratch regions, floats per token (each region holds PCH rows).
@@ -532,7 +532,7 @@ static bool load_mpp(Gpu *g, Pipes *pp) {
         size_t off;
         const char *name;
     } kn[] = {{offsetof(Pipes, im_plan), "ink_mpp_plan"},   {offsetof(Pipes, im_gather), "ink_mpp_gather"},
-              {offsetof(Pipes, im_comb), "ink_mpp_comb"},
+              {offsetof(Pipes, im_comb), "ink_mpp_comb"},   {offsetof(Pipes, im_seg), "ink_mpp_mm_seg"},
               {offsetof(Pipes, im_gu_nv), "ink_mpp_gu_nv"}, {offsetof(Pipes, im_gu_mx), "ink_mpp_gu_mx"},
               {offsetof(Pipes, im_dn_nv), "ink_mpp_dn_nv"}, {offsetof(Pipes, im_dn_mx), "ink_mpp_dn_mx"},
               {offsetof(Pipes, im_attq), "ink_mpp_attn_q"}, {offsetof(Pipes, im_attn), "ink_mpp_attn"},
@@ -853,6 +853,24 @@ static void enc_lin(Model *m, Enc *c, const Linear *l, size_t res, sx_arg x, sx_
     }
 }
 
+// A prompt chunk's projections k0 .. k1 - 1 of layer L (those it has) from x [T][H] as one GEMM
+// over their rows of the layer's f16 stack (ink_mpp_mm_seg), each to its scratch region.
+typedef struct { uint32_t K, M, nseg, pad; uint32_t seg[8][4]; } SegP;
+static void enc_proj(Model *m, Enc *c, const ILayer *L, sx_arg x, int k0, int k1, uint32_t T) {
+    static const int dst[P_O] = {R_Q, R_GT, R_RS, R_SK, R_K, R_KD, R_V, R_VD};
+    static const uint32_t rows[P_O] = {QD, QD, NH * DREL, SINK_ROWS, KVD, NKV * 4, KVD, NKV * 4},
+                          cols[P_O] = {QD, QD, NH * DREL, NH, KVD, NKV * 4, KVD, NKV * 4};
+    SegP sp = {H, T, 0, 0, {{0}}};
+    uint32_t r = 0;
+    for (int k = k0; k < k1; k++) {
+        if (L->wf[k] == NO_RES) continue;
+        sp.seg[sp.nseg][0] = r, sp.seg[sp.nseg][1] = cols[k], sp.seg[sp.nseg][2] = (uint32_t)region_off[dst[k]];
+        sp.nseg++, r += rows[k];
+    }
+    enc_xh(m, c, x, T * H);
+    DISP(c, m->p.im_seg, r / 32, (T + 63) / 64, 1, 32, B(m->xh), AT(m->wres, L->wf[k0]), B(m->scratch), BYTES(sp));
+}
+
 static void enc_norm(Model *m, Enc *c, sx_arg x, uint32_t xs, sx_arg w, bool hasw, sx_arg out, uint32_t T) {
     NormP p = {H, xs, H, hasw, EPS};
     DISP(c, m->p.norm, T, 1, 1, 256, x, w, out, BYTES(p));
@@ -941,16 +959,25 @@ static void enc_visit(Model *m, InkSession *d, Enc *c, size_t v, uint32_t T, uin
         enc_norm(m, c, xq, xs, L->n_in, true, nq, T);
         nk = nv = nq;
     }
-    // projections
-    enc_lin(m, c, &L->q, L->wf[P_Q], nq, reg(m, R_Q), T, QD);
-    enc_lin(m, c, &L->g, L->wf[P_G], nq, reg(m, R_GT), T, QD);
-    enc_lin(m, c, &L->sink, L->wf[P_SINK], nq, reg(m, R_SK), T, NH);
-    enc_lin(m, c, &L->r, L->wf[P_R], nq, reg(m, R_RS), T, NH * DREL);
-    enc_lin(m, c, &L->k, L->wf[P_K], nk, reg(m, R_K), T, KVD);
-    enc_lin(m, c, &L->v, L->wf[P_V], nv, reg(m, R_V), T, KVD);
-    if (full) {
-        enc_lin(m, c, &L->kd, L->wf[P_KD], nk, reg(m, R_KD), T, NKV * 4);
-        enc_lin(m, c, &L->vd, L->wf[P_VD], nv, reg(m, R_VD), T, NKV * 4);
+    // projections (prompt chunks with the f16 stacks: one GEMM per distinct input)
+    if (T > KMAX && m->half_prefill && m->wres) {
+        if (!full && !msg) enc_proj(m, c, L, nq, P_Q, P_O, T);
+        else {
+            enc_proj(m, c, L, nq, P_Q, P_K, T);
+            enc_proj(m, c, L, nk, P_K, P_V, T);
+            enc_proj(m, c, L, nv, P_V, P_O, T);
+        }
+    } else {
+        enc_lin(m, c, &L->q, L->wf[P_Q], nq, reg(m, R_Q), T, QD);
+        enc_lin(m, c, &L->g, L->wf[P_G], nq, reg(m, R_GT), T, QD);
+        enc_lin(m, c, &L->sink, L->wf[P_SINK], nq, reg(m, R_SK), T, NH);
+        enc_lin(m, c, &L->r, L->wf[P_R], nq, reg(m, R_RS), T, NH * DREL);
+        enc_lin(m, c, &L->k, L->wf[P_K], nk, reg(m, R_K), T, KVD);
+        enc_lin(m, c, &L->v, L->wf[P_V], nv, reg(m, R_V), T, KVD);
+        if (full) {
+            enc_lin(m, c, &L->kd, L->wf[P_KD], nk, reg(m, R_KD), T, NKV * 4);
+            enc_lin(m, c, &L->vd, L->wf[P_VD], nv, reg(m, R_VD), T, NKV * 4);
+        }
     }
     {
         QrP p = {NH, HD, DREL, pos0, full, CONFIG_QK_L2_CLIP_THRESHOLD, CONFIG_REL_L2_CLIP_THRESHOLD, CONFIG_LOG_SCALING_ALPHA,

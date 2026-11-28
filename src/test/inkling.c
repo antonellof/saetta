@@ -825,6 +825,44 @@ TEST(ink_embed) {
     EXPECT(bad == 0);
 }
 
+// The dense projections from one f16 stack (ink_mpp_mm_seg) against mmh_dense on each projection
+// alone, bit for bit: three projections of 96, 24 (with 8 zero pad rows) and 64 rows from 200 rows
+// of half input, written to three output regions.
+TEST(ink_mpp_mm_seg) {
+    Arena a = {0};
+    QgenCtx x;
+    EXPECT_OK(qgen_ctx_init(&a, &x));
+    sx_pipeline *pl;
+    if (qgen_ctx_pipe(&x, ink_mpp_src, "ink_mpp_mm_seg", &pl)) SKIP("accelerator kernels do not compile");
+    const uint32_t T = 200, K = H, rows[3] = {96, 32, 64}, cols[3] = {96, 24, 64}, R = 192;
+    sx_buffer *bx, *bw, *by, *bz;
+    EXPECT_OK(gpu_new_buffer(&x.g, (size_t)T * K * 2, &bx));
+    EXPECT_OK(gpu_new_buffer(&x.g, (size_t)R * K * 2, &bw));
+    _Float16 *xh = sx_buffer_contents(bx), *wh = sx_buffer_contents(bw);
+    for (size_t i = 0; i < (size_t)T * K; i++) xh[i] = (_Float16)ur(&x, -1, 1);
+    for (size_t r = 0; r < R; r++)
+        for (size_t k = 0; k < K; k++) wh[r * K + k] = (r >= 96 && r < 128 && r - 96 >= 24) ? (_Float16)0 : (_Float16)ur(&x, -0.1f, 0.1f);
+    const size_t off[3] = {0, (size_t)T * 96 + 7, (size_t)T * 96 + 7 + (size_t)T * 24 + 5}, ylen = off[2] + (size_t)T * 64;
+    EXPECT_OK(fbuf(&x, NULL, ylen, &by));
+    EXPECT_OK(fbuf(&x, NULL, ylen, &bz));
+    memset(sx_buffer_contents(by), 0, ylen * 4);
+    memset(sx_buffer_contents(bz), 0, ylen * 4);
+    struct { uint32_t K, M, nseg, pad; uint32_t seg[8][4]; } sp = {K, T, 3, 0, {{0, 96, (uint32_t)off[0], 0}, {96, 24, (uint32_t)off[1], 0},
+                                                                               {128, 64, (uint32_t)off[2], 0}}};
+    sx_arg as[] = {BA(bx), BA(bw), BA(by), BYTES(&sp)};
+    EXPECT_OK(run_src(&x, ink_mpp_src, "ink_mpp_mm_seg", as, COUNT(as), R / 32, (T + 63) / 64, 1, 32));
+    for (int s = 0, r0 = 0; s < 3; r0 += (int)rows[s], s++) {
+        uint32_t dims[3] = {K, cols[s], T};
+        sx_arg ad[] = {BA(bx), {bw, (size_t)r0 * K * 2, NULL, 0}, {bz, off[s] * 4, NULL, 0}, gpu_bytes_arg(dims, 12)};
+        EXPECT_OK(run_src(&x, qmm_mpp_src, "mmh_dense", ad, COUNT(ad), (cols[s] + 31) / 32, (T + 63) / 64, 1, 32));
+    }
+    size_t bad = 0;
+    const float *y = gpu_floats(by), *z = gpu_floats(bz);
+    for (size_t i = 0; i < ylen; i++) bad += memcmp(&y[i], &z[i], 4) != 0;
+    if (bad) dbg("ink_mpp_mm_seg: %zu of %zu outputs differ from mmh_dense\n", bad, ylen);
+    EXPECT(bad == 0);
+}
+
 TEST(ink_mpp_experts) {
     Arena a = {0};
     QgenCtx x;

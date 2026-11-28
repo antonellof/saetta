@@ -347,6 +347,34 @@ kernel void ink_mpp_comb(device const float *ye [[buffer(0)]], device const uint
     out[(ulong)t * p.H + c] = s;
 }
 
+// ---- dense projections from one stack --------------------------------------------------------
+// The projections of a layer that share their input as one GEMM over its f16 stack (src/inkling.c
+// ILayer.wf), each projection's outputs to its own rows. After Strata (MIT, Copyright (c) 2026
+// Niko1221 and the Strata contributors; c6f6427, engine/src/inkling2/metal/ink_metal_runner.h
+// w_qrsg_f16: q, r, sink and gate stacked into one f16 matrix): here with the outputs split.
+// Y segments = X[M][K] half . Wh[N][K]^T for a matrix stacked from several projections that share
+// X: segment s holds Wh rows [start, start + 32 * ceil(cols / 32)) (pad rows zero) and writes its
+// cols outputs per row to Y + off (f32 [M][cols]). Tile 64 (M) x 32 (N) on one simdgroup, as
+// mmh_dense; a 32-row block lies in one segment. grid (Wh rows / 32, ceil(M / 64)), 32 threads.
+struct MmSegP { uint K, M, nseg; uint4 seg[8]; /* start row, cols, float offset of Y, 0 */ };
+kernel void ink_mpp_mm_seg(device half *X [[buffer(0)]], device half *Wh [[buffer(1)]], device float *Y [[buffer(2)]],
+                    constant MmSegP &p [[buffer(3)]], uint2 tg [[threadgroup_position_in_grid]]) {
+    using T2 = dextents<int32_t, 2>;
+    const uint n0 = tg.x * 32;
+    uint s = 0;
+    while (s + 1 < p.nseg && n0 >= p.seg[s + 1].x) s++;
+    const uint4 sg = p.seg[s];
+    const int K = p.K, M = p.M;
+    tensor<device half, T2, tensor_inline> tX(X, T2(K, M));
+    tensor<device half, T2, tensor_inline> tW(Wh + (ulong)n0 * K, T2(K, 32));
+    tensor<device float, T2, tensor_inline> tY(Y + sg.z, T2(int(sg.y), M));
+    constexpr auto desc = matmul2d_descriptor(64, 32, static_cast<int>(dynamic_extent), false, true, false);
+    matmul2d<desc, execution_simdgroups<1>> op;
+    auto mX = tX.slice(0, tg.y * 64);
+    auto mY = tY.slice(n0 - sg.x, tg.y * 64);
+    op.run(mX, tW, mY);
+}
+
 // ---- prompt attention (f16 KV cache) ----------------------------------------------------------
 // The scores q.k / sqrt(HD) + the relative bias rs . proj[:, distance] (0 from distance EXT on),
 // causal, sliding layers masked to distances < win, the head's sink logit with a zero value, the

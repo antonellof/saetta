@@ -1,7 +1,9 @@
 // Flash-Next prompt-chunk kernels against the kernels they replace, on random data (no pack
 // needed): the radix QSA block selection (ix_select_rx_t) against the 32-pass search
 // (ix_select_t), list for list; the paired f16 GEMM (mmh_dense_pair, the residual's down and
-// inject in one dispatch) against two mmh_dense dispatches, bit for bit.
+// inject in one dispatch) against two mmh_dense dispatches, bit for bit; the routed experts'
+// fused gate, up and SwiGLU (qmmh_gu_g_4_32, qmmh_gu_g_gen) against the two grouped matmuls and
+// swiglu_h, bit for bit.
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -102,6 +104,74 @@ TEST(prefill_mmh_pair_matches_two_dense_gemms_bitwise) {
         dbg("mmh_dense_pair K %u N %u + %u M %u: %s\n", K, N0, N1, M, same ? "identical" : "DIFFERENT");
         EXPECT(same);
         sx_buffer *bs[] = {xb, wb, y0, y1, r0, r1};
+        for (size_t i = 0; i < COUNT(bs); i++) sx_buffer_release(bs[i]);
+    }
+}
+
+TEST(prefill_expert_gate_up_fused_matches_two_matmuls_and_swiglu_bitwise) {
+    static Arena ar;
+    QgenCtx x;
+    EXPECT_OK(qgen_ctx_init(&ar, &x));
+    sx_pipeline *probe;
+    if (qgen_ctx_pipe(&x, mpp_src, "qmmh_g_4_32", &probe)) SKIP("no tensor ops on this GPU");
+    sx_pipeline *swh;
+    EXPECT_OK(qgen_ctx_pipe(&x, dec_src, "swiglu_h", &swh));
+    enum { K = 512, N = 128, E = 3, M = 100 };
+    static const uint32_t cfgs[][2] = {{4, 32}, {4, 64}, {5, 64}, {6, 64}, {8, 64}};
+    for (size_t ci = 0; ci < COUNT(cfgs); ci++) {
+        const bool fast = cfgs[ci][0] == 4 && cfgs[ci][1] == 32;
+        const char *src = fast ? mpp_src : qgen_mpp_src;
+        sx_pipeline *one, *fused;
+        EXPECT_OK(qgen_ctx_pipe(&x, src, fast ? "qmmh_g_4_32" : "qmmh_g_gen", &one));
+        EXPECT_OK(qgen_ctx_pipe(&x, src, fast ? "qmmh_gu_g_4_32" : "qmmh_gu_g_gen", &fused));
+        uint32_t og[3], ou[3];
+        qgen_offs_for(ci, 0, og);
+        qgen_offs_for(ci, 1, ou);
+        QgenMat mg, mu;
+        EXPECT_OK(qgen_ctx_mat(&x, E, N, K, cfgs[ci], og, &mg));
+        EXPECT_OK(qgen_ctx_mat(&x, E, N, K, cfgs[ci], ou, &mu));
+        sx_buffer *xb, *yg, *yu, *hr, *hf, *tb, *nt;
+        EXPECT_OK(qgen_ctx_halfs(&x, M * K, &xb));
+        EXPECT_OK(gpu_new_buffer(&x.g, M * N * 4, &yg));
+        EXPECT_OK(gpu_new_buffer(&x.g, M * N * 4, &yu));
+        EXPECT_OK(gpu_new_buffer(&x.g, M * N * 2, &hr));
+        EXPECT_OK(gpu_new_buffer(&x.g, M * N * 2, &hf));
+        // scale the inputs so that SwiGLU sees both signs and large gates
+        _Float16 *xh = sx_buffer_contents(xb);
+        for (size_t i = 0; i < M * K; i++) xh[i] = (_Float16)((float)xh[i] * 8);
+        const uint32_t tiles[3][4] = {{2, 0, 40, 0}, {0, 40, 70, 0}, {1, 70, 100, 0}};
+        EXPECT_OK(gpu_new_buffer(&x.g, sizeof tiles, &tb));
+        memcpy(sx_buffer_contents(tb), tiles, sizeof tiles);
+        EXPECT_OK(gpu_new_buffer(&x.g, 4, &nt));
+        *(uint32_t *)sx_buffer_contents(nt) = 3;
+        sx_arg ag[3], au[3];
+        qgen_mat_args(&mg, ag);
+        qgen_mat_args(&mu, au);
+        uint32_t d[3] = {K, N, M}, q2[2] = {cfgs[ci][0], cfgs[ci][1]}, q4[4] = {q2[0], q2[1], q2[0], q2[1]};
+        uint32_t st[4] = {(uint32_t)qgen_mat_w_stride(&mg), (uint32_t)qgen_mat_s_stride(&mg), (uint32_t)qgen_mat_w_stride(&mu),
+                          (uint32_t)qgen_mat_s_stride(&mu)};
+        uint32_t sh6[6] = {mg.sh[0], mg.sh[1], mg.sh[2], mu.sh[0], mu.sh[1], mu.sh[2]};
+        sx_arg a1[] = {ag[0], ag[1], ag[2], gpu_buf_arg(xb), gpu_buf_arg(yg), gpu_bytes_arg(d, 12), gpu_bytes_arg(mg.sh, 12),
+                       gpu_buf_arg(tb), gpu_buf_arg(nt), gpu_bytes_arg(st, 8), gpu_bytes_arg(q2, 8)};
+        sx_arg a2[] = {au[0], au[1], au[2], gpu_buf_arg(xb), gpu_buf_arg(yu), gpu_bytes_arg(d, 12), gpu_bytes_arg(mu.sh, 12),
+                       gpu_buf_arg(tb), gpu_buf_arg(nt), gpu_bytes_arg(st + 2, 8), gpu_bytes_arg(q2, 8)};
+        EXPECT_OK(qgen_ctx_run(&x, one, a1, fast ? 10 : 11, N / 64, 3 + 1, 128));
+        EXPECT_OK(qgen_ctx_run(&x, one, a2, fast ? 10 : 11, N / 64, 3 + 1, 128));
+        uint32_t n = M * N;
+        sx_arg as[] = {gpu_buf_arg(yg), gpu_buf_arg(yu), gpu_buf_arg(hr), gpu_bytes_arg(&n, 4)};
+        EXPECT_OK(qgen_ctx_run(&x, swh, as, 4, (n + 255) / 256, 1, 256));
+        sx_arg af[] = {ag[0], ag[1], ag[2], au[0], au[1], au[2], gpu_buf_arg(xb), gpu_buf_arg(hf), gpu_bytes_arg(d, 12),
+                       gpu_bytes_arg(sh6, 24), gpu_buf_arg(tb), gpu_buf_arg(nt), gpu_bytes_arg(st, fast ? 8 : 16),
+                       gpu_bytes_arg(q4, 16)};
+        EXPECT_OK(qgen_ctx_run(&x, fused, af, fast ? 13 : 14, N / 64, 3 + 1, 128));
+        const uint16_t *r = sx_buffer_contents(hr), *f = sx_buffer_contents(hf);
+        size_t diff = 0;
+        for (size_t i = 0; i < M * N; i++) diff += r[i] != f[i];
+        dbg("gate+up+swiglu fused %u/%u: %zu of %d values differ\n", cfgs[ci][0], cfgs[ci][1], diff, M * N);
+        EXPECT(diff == 0);
+        qgen_mat_deinit(&mg);
+        qgen_mat_deinit(&mu);
+        sx_buffer *bs[] = {xb, yg, yu, hr, hf, tb, nt};
         for (size_t i = 0; i < COUNT(bs); i++) sx_buffer_release(bs[i]);
     }
 }

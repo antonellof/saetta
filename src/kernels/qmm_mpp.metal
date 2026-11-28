@@ -105,6 +105,90 @@ kernel void qmmh_g_4_32(device const uchar *w [[buffer(0)]], device const uchar 
                      X, Y, dims.x, dims.y, dims.z, t.y, t.z, tg.x * MTN, tid, Wt);
 }
 
+// ---- routed experts' gate and up with SwiGLU, one dispatch, half output -------------------
+// Each threadgroup runs the gate tile and the up tile of the same 64 columns as qmmh_g_4_32 runs
+// them (same dequantization, same K steps, same accumulators: the same sums), then writes
+// half(silu(g) * u) as swiglu_h does from the two float outputs (decode.metal). The separate
+// form wrote both [rows][N] float results and read them back for swiglu_h (about 0.5 GB per layer
+// at 4,096 tokens). After Strata metal/kernels/moe_mm.metal (MIT, Copyright (c) 2026 Niko1221
+// and the Strata contributors; 13eedf55): gate, up and SwiGLU in one kernel writing half; the
+// tiles stay saetta's (qmmh_tile; Strata's expert layout was slower on this pack).
+inline float silu_mp(float x) { return x / (1.0f + exp(-x)); }
+
+// Dequantizes W[n0 .. n0+63][k0 .. k0+63] (4-bit, group 32) to half in Wt, 128 threads: the
+// code of qmmh_tile's loop body.
+inline void dq_tile_4_32(device const uchar *w, device const uchar *scales, device const uchar *biases, uint K, uint N,
+                         uint n0, uint k0, uint tid, threadgroup half *Wt) {
+    const uint groups = K / 32;
+    const uint n = tid / 2, part = tid % 2, k = k0 + part * 32, row = n0 + n;
+    threadgroup half4 *dst = (threadgroup half4 *)(Wt + n * MKC + part * 32);
+    if (row < N) {
+        const half s = half(bf16_mp(scales, row * groups + k / 32)), b = half(bf16_mp(biases, row * groups + k / 32));
+        const ulong addr = (ulong)(w + row * (K / 2) + k / 2);
+        const uint sh = uint(addr & 3);
+        device const uint *q = (device const uint *)(addr - sh);
+        uint wd[4];
+        if (sh == 0) {
+            for (uint i2 = 0; i2 < 4; i2++) wd[i2] = q[i2];
+        } else {
+            uint prev = q[0];
+            for (uint i2 = 0; i2 < 4; i2++) { const uint nx = q[i2 + 1]; wd[i2] = (prev >> (8 * sh)) | (nx << (32 - 8 * sh)); prev = nx; }
+        }
+        for (uint i2 = 0; i2 < 4; i2++) {
+            const uint x = wd[i2];
+            dst[i2 * 2] = half4(half(x & 15u), half((x >> 4) & 15u), half((x >> 8) & 15u), half((x >> 12) & 15u)) * s + b;
+            dst[i2 * 2 + 1] = half4(half((x >> 16) & 15u), half((x >> 20) & 15u), half((x >> 24) & 15u), half(x >> 28)) * s + b;
+        }
+    } else {
+        for (uint i2 = 0; i2 < 8; i2++) dst[i2] = half4(0.0h);
+    }
+}
+
+// Grouped as qmmh_g_4_32 (grid (N / 64, tiles) x 128); w*: gate, u*: up (same shapes); Hh [M][N]
+// half. stride: bytes per expert of w and of s/b (both matrices).
+kernel void qmmh_gu_g_4_32(device const uchar *wg [[buffer(0)]], device const uchar *sg [[buffer(1)]],
+                           device const uchar *bg [[buffer(2)]], device const uchar *wu [[buffer(3)]],
+                           device const uchar *su [[buffer(4)]], device const uchar *bu [[buffer(5)]],
+                           device half *X [[buffer(6)]], device half *Hh [[buffer(7)]], constant uint3 &dims [[buffer(8)]],
+                           constant uint *shift [[buffer(9)]] /* 6 */, device const uint4 *tiles [[buffer(10)]],
+                           device const uint *ntiles [[buffer(11)]], constant uint2 &stride [[buffer(12)]],
+                           uint2 tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {
+    if (tg.y >= ntiles[0]) return;
+    threadgroup half Wg[MTN * MKC], Wu[MTN * MKC];
+    const uint4 t = tiles[tg.y];
+    const ulong ew = ulong(t.x) * stride.x, es = ulong(t.x) * stride.y;
+    device const uchar *gw = wg + shift[0] + ew, *gs = sg + shift[1] + es, *gb = bg + shift[2] + es;
+    device const uchar *uw = wu + shift[3] + ew, *us = su + shift[4] + es, *ub = bu + shift[5] + es;
+    const uint K = dims.x, N = dims.y, M = dims.z, m0 = t.y, m_end = t.z, n0 = tg.x * MTN;
+    using T2 = dextents<int32_t, 2>;
+    tensor<device half, T2, tensor_inline> tX(X, T2(K, M));
+    tensor<threadgroup half, T2, tensor_inline> tWg(Wg, T2(MKC, MTN)), tWu(Wu, T2(MKC, MTN));
+    constexpr auto desc = matmul2d_descriptor(64, MTN, MKC, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
+    matmul2d<desc, execution_simdgroups<MSG>> op;
+    auto x0 = tX.slice(0, m0);
+    auto ag = op.template get_destination_cooperative_tensor<decltype(x0), decltype(tWg), float>();
+    auto au = op.template get_destination_cooperative_tensor<decltype(x0), decltype(tWu), float>();
+#pragma unroll
+    for (uint16_t i = 0; i < ag.get_capacity(); ++i)
+        if (ag.is_valid_element(i)) ag[i] = 0, au[i] = 0;
+    for (uint k0 = 0; k0 < K; k0 += MKC) {
+        dq_tile_4_32(gw, gs, gb, K, N, n0, k0, tid, Wg);
+        dq_tile_4_32(uw, us, ub, K, N, n0, k0, tid, Wu);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        auto xs = tX.slice(k0, m0);
+        op.run(xs, tWg, ag);
+        op.run(xs, tWu, au);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+#pragma unroll
+    for (uint16_t i = 0; i < ag.get_capacity(); ++i)
+        if (ag.is_valid_element(i)) {
+            auto ix = ag.get_multidimensional_index(i);
+            const uint n = n0 + ix[0], m = m0 + ix[1];
+            if (m < m_end && n < N) Hh[(ulong)m * N + n] = half(silu_mp(ag[i]) * au[i]);
+        }
+}
+
 kernel void to_half(device const float *src [[buffer(0)]], device half *dst [[buffer(1)]], constant uint &n [[buffer(2)]],
                     uint i [[thread_position_in_grid]]) {
     if (i < n) dst[i] = half(src[i]);

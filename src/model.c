@@ -209,6 +209,7 @@ static Err gen_load(Gpu *g, Gen *r) {
     if (gpu_pipeline(g, qgen_mpp_src, "dq_f16_gen", &r->dq)) r->dq = NULL;
     if (gpu_pipeline(g, qgen_mpp_src, "qmmh_gen", &r->qmmh)) r->qmmh = NULL;
     if (gpu_pipeline(g, qgen_mpp_src, "qmmh_g_gen", &r->qmmh_g)) r->qmmh_g = NULL;
+    if (gpu_pipeline(g, qgen_mpp_src, "qmmh_gu_g_gen", &r->qmmh_gu_g)) r->qmmh_gu_g = NULL;
     return OK;
 }
 
@@ -261,6 +262,7 @@ Err model_load(Arena *arena, const Pack *pack, Gpu *g, Model **out) {
             }
             Mpp mp = {.dense = dn};
             TRY(gpu_pipeline(g, mpp_src, "qmmh_g_4_32", &mp.grouped));
+            if (gpu_pipeline(g, mpp_src, "qmmh_gu_g_4_32", &mp.grouped_gu)) mp.grouped_gu = NULL;
             TRY(gpu_pipeline(g, mpp_src, "to_half", &mp.to_half));
             mp.qsa = getenv("SAETTA_QSA_SIMD") != NULL ? NULL : qsa;
             if (getenv("SAETTA_DENSE_FUSED") == NULL) {
@@ -529,9 +531,10 @@ static void skip_init(void) {
     skip.ix = strstr(v, "ix") != NULL;
 }
 
-#define NGEN 14
+#define NGEN 15
 static const char *const gen_names[NGEN] = {"mv",   "expert", "multi", "gate_up",     "gate_up_sh", "down_sh", "up_mix",
-                                            "rows1", "rows",  "qmm",   "qmm_grouped", "dq",         "qmmh",    "qmmh_g"};
+                                            "rows1", "rows",  "qmm",   "qmm_grouped", "dq",         "qmmh",    "qmmh_g",
+                                            "qmmh_gu_g"};
 // Field index of p in Gen, or -1.
 static int gen_index(const Gen *g, const sx_pipeline *p) {
     if (g->mv == p) return 0;
@@ -551,6 +554,7 @@ static int gen_index(const Gen *g, const sx_pipeline *p) {
     if (g->dq == p) return 11;
     if (g->qmmh == p) return 12;
     if (g->qmmh_g == p) return 13;
+    if (g->qmmh_gu_g == p) return 14;
     return -1;
 }
 
@@ -605,7 +609,10 @@ void model_prof_reset(void) {
 static void prof_add(Model *m, sx_pipeline *p, double s) {
     if (m->mpp) {
         const Mpp *mp = m->mpp;
-        int k = (p == mp->dense || p == mp->mmh || p == mp->mmh_pair) ? 0 : p == mp->grouped ? 1 : (p == mp->to_half || p == mp->dq) ? 2 : -1;
+        int k = (p == mp->dense || p == mp->mmh || p == mp->mmh_pair) ? 0
+                : (p == mp->grouped || p == mp->grouped_gu)           ? 1
+                : (p == mp->to_half || p == mp->dq)                   ? 2
+                                                                      : -1;
         if (k >= 0) {
             prof.mpp_secs[k] += s;
             prof.mpp_count[k] += 1;
@@ -1196,6 +1203,54 @@ static void enc_out_writes_range(Enc *e, sx_arg y, size_t n) {
         e->xh_set = false;
 }
 
+// The accelerator grouped matmul with its half input already at xh (enc_mm_grouped's fast path).
+static void enc_mm_grouped_h(Enc *e, const Linear *l, sx_arg xh, sx_arg y, size_t T) {
+    Model *m = e->m;
+    sx_buffer *b = m->bscratch;
+    uint32_t dims[3] = {(uint32_t)l->in_features, (uint32_t)l->out_features, (uint32_t)(T * TOPK)};
+    uint32_t stride[2] = {xstride(m, l, 0), xstride(m, l, 1)};
+    uint32_t sh[3];
+    sx_arg args[11] = {XARGS(l, sh), xh, y, gpu_bytes_arg(dims, 12), gpu_bytes_arg(sh, 12), barg(b, B_gtiles), barg(b, B_gnt),
+                       gpu_bytes_arg(stride, 8)};
+    if (!is4_32(l)) {
+        uint32_t q[2] = {l->bits, l->group_size};
+        args[10] = BYTES(q);
+        enc_d(e, m->gen->qmmh_g, args, 11, dims[1] / 64, (T * TOPK + 63) / 64 + NE, 128);
+    } else
+        enc_d(e, m->mpp->grouped, args, 10, dims[1] / 64, (T * TOPK + 63) / 64 + NE, 128);
+    enc_out_writes_range(e, y, T * TOPK * dims[1]);
+}
+
+// The routed experts' gate and up of a prompt chunk with SwiGLU in one dispatch (qmmh_gu_g_*),
+// from the gathered half rows in B.xh into h, half [T * TOPK][FF]; false (nothing encoded) when
+// the kernel is missing or SAETTA_GU_SPLIT=1 (two matmuls and swiglu_h).
+static bool enc_gate_up_grouped(Enc *e, const Linear *g, const Linear *u, sx_arg h, size_t T) {
+    Model *m = e->m;
+    static int split = -1;
+    if (split < 0) split = getenv("SAETTA_GU_SPLIT") != NULL && strcmp(getenv("SAETTA_GU_SPLIT"), "0") != 0;
+    bool fast = is4_32(g) && is4_32(u);
+    sx_pipeline *p = fast ? m->mpp->grouped_gu : m->gen ? m->gen->qmmh_gu_g : NULL;
+    if (split || p == NULL || g->in_features != u->in_features || g->out_features != u->out_features || g->out_features % 64)
+        return false;
+    if (skip.experts) return true;
+    sx_buffer *b = m->bscratch;
+    uint32_t dims[3] = {(uint32_t)g->in_features, (uint32_t)g->out_features, (uint32_t)(T * TOPK)};
+    uint32_t sh[6];
+    uint32_t st4[4] = {xstride(m, g, 0), xstride(m, g, 1), xstride(m, u, 0), xstride(m, u, 1)};
+    uint32_t q[4] = {g->bits, g->group_size, u->bits, u->group_size};
+    sx_arg args[14] = {xarg(m, g, 0, &sh[0]), xarg(m, g, 1, &sh[1]), xarg(m, g, 2, &sh[2]), xarg(m, u, 0, &sh[3]),
+                       xarg(m, u, 1, &sh[4]),  xarg(m, u, 2, &sh[5]),  barg(b, B_xh),         h,
+                       gpu_bytes_arg(dims, 12), gpu_bytes_arg(sh, 24), barg(b, B_gtiles),      barg(b, B_gnt),
+                       fast ? gpu_bytes_arg(st4, 8) : gpu_bytes_arg(st4, 16), gpu_bytes_arg(q, 16)};
+    if (fast && st4[0] == st4[2] && st4[1] == st4[3])
+        enc_d(e, p, args, 13, dims[1] / 64, (T * TOPK + 63) / 64 + NE, 128);
+    else if (!fast)
+        enc_d(e, p, args, 14, dims[1] / 64, (T * TOPK + 63) / 64 + NE, 128);
+    else
+        return false;
+    return true;
+}
+
 // Grouped expert matmul over the tile table of moe_group (T tokens, TOPK slots each).
 static void enc_mm_grouped(Enc *e, const Linear *l, sx_arg x, sx_arg y, size_t T) {
     if (skip.experts) return;
@@ -1648,6 +1703,11 @@ static void enc_moe_t(Enc *e, const Moe *E, size_t T) {
         sx_arg c[] = {barg(b, B_a), barg(b, B_gtok), barg(b, B_xg), gpu_bytes_arg(rp, 8)};
         D1(e, m->p.gather_rows, c, T * TOPK * H);
     }
+    // fused: h as half in B.eg's space (the gathered rows stay in B.xh while it runs), then down
+    if (m->fast_prefill && enc_gate_up_grouped(e, &E->eg, &E->eu, barg(b, B_eg), T)) {
+        if (!skip.experts) enc_mm_grouped_h(e, &E->ed, barg(b, B_eg), barg(b, B_ed), T);
+        goto shared;
+    }
     enc_mm_grouped(e, &E->eg, barg(b, B_xg), barg(b, B_eg), T);
     enc_mm_grouped(e, &E->eu, barg(b, B_xg), barg(b, B_eu), T);
     uint32_t ne = (uint32_t)(T * TOPK * FF);
@@ -1663,6 +1723,7 @@ static void enc_moe_t(Enc *e, const Moe *E, size_t T) {
         D1(e, m->p.swiglu, c, T * TOPK * FF);
     }
     enc_mm_grouped(e, &E->ed, barg(b, B_eh), barg(b, B_ed), T);
+shared:
     enc_mm(e, &E->sg, barg(b, B_a), barg(b, B_shg), T);
     enc_mm(e, &E->su, barg(b, B_a), barg(b, B_shu), T);
     uint32_t ns = (uint32_t)(T * SFF);

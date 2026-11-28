@@ -123,7 +123,7 @@ typedef struct {
 // dq / mmh: dense prompt matmuls as unpack-to-f16 then an f16 GEMM (SAETTA_DENSE_FUSED=1 keeps
 // the fused tile-dequant kernel); NULL if they do not compile.
 typedef struct {
-    sx_pipeline *dense, *grouped, *to_half, *qsa, *dq, *mmh, *dq_bf16, *mmh_pair;
+    sx_pipeline *dense, *grouped, *to_half, *qsa, *dq, *mmh, *dq_bf16, *mmh_pair, *grouped_gu;
 } Mpp;
 
 // Run-time (bits, group) kernels (src/qgen.h) for tensors outside the 4/32 and 8/64 fast
@@ -135,7 +135,7 @@ typedef struct {
     sx_pipeline *rows1[MODEL_SMALL + 1];
     sx_pipeline *rows[MODEL_SMALL + 1];
     sx_pipeline *qmm, *qmm_grouped;
-    sx_pipeline *dq, *qmmh, *qmmh_g; // NULL when they do not compile
+    sx_pipeline *dq, *qmmh, *qmmh_g, *qmmh_gu_g; // NULL when they do not compile
 } Gen;
 
 

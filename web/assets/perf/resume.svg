@@ -4,13 +4,13 @@
 <rect x="30" y="70" width="108" height="18" rx="4" fill="#ff8a2b" fill-opacity="0.14"/>
 <text x="36" y="83" class="b">↓ lower is better</text>
 <text x="30" y="111" class="n">cold 64K prompt</text>
-<rect x="200" y="100" width="485.0" height="14" rx="2" fill="#8a8a95"/>
-<text x="691.0" y="111" class="v">37.31 s</text>
+<rect x="200" y="100" width="486.0" height="14" rx="2" fill="#8a8a95"/>
+<text x="692.0" y="111" class="v">29.91 s</text>
 <text x="30" y="139" class="n">cold 16K prompt</text>
-<rect x="200" y="128" width="107.1" height="14" rx="2" fill="#8a8a95"/>
-<text x="313.1" y="139" class="v">8.24 s</text>
+<rect x="200" y="128" width="107.2" height="14" rx="2" fill="#8a8a95"/>
+<text x="313.2" y="139" class="v">6.60 s</text>
 <text x="30" y="167" class="n">follow-up on 16K</text>
-<rect x="200" y="156" width="2.6" height="14" rx="2" fill="url(#g)"/>
-<text x="208.6" y="167" class="v">0.20 s</text>
+<rect x="200" y="156" width="2.4" height="14" rx="2" fill="url(#g)"/>
+<text x="208.4" y="167" class="v">0.15 s</text>
 <text x="30" y="202" class="f">A follow-up turn reads only what is new: the engine keeps the conversation and, with Saetta Code, saves it with the session for the next start.</text>
 </svg>

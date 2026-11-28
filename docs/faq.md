@@ -30,7 +30,7 @@ Yes. Saetta is open source under the MIT license. The models keep their own lice
 
 ## How fast is it?
 
-On an M5 Max with 128 GB, Qwen3.8-Flash-Next reads prompts at 1,600 to 1,950 tokens per second and answers at 66 to 85. Earlier chips run the same kernels on their GPU cores and are slower; they are not yet measured. See [Performance](performance.md).
+On an M5 Max with 128 GB, Qwen3.8-Flash-Next reads prompts at 2,200 to 2,400 tokens per second and answers at 66 to 85. Earlier chips run the same kernels on their GPU cores and are slower; they are not yet measured. See [Performance](performance.md).
 
 ## Which models does it run?
 

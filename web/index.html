@@ -126,7 +126,7 @@
    "name": "How fast is it?",
    "acceptedAnswer": {
     "@type": "Answer",
-    "text": "On an M5 Max with 128 GB, Qwen3.8-Flash-Next reads prompts at 1,600 to 1,950 tokens per second and answers at 66 to 85. M1 to M4 have half-precision kernels of their own on their GPU cores and are slower; they are not yet measured."
+    "text": "On an M5 Max with 128 GB, Qwen3.8-Flash-Next reads prompts at 2,200 to 2,400 tokens per second and answers at 66 to 85. M1 to M4 have half-precision kernels of their own on their GPU cores and are slower; they are not yet measured."
    }
   },
   {
@@ -560,8 +560,8 @@ saetta code --mode json -p "list the TODOs"</pre>
         </div>
         <p class="note" style="margin: -16px 0 28px">Since 0.27 Saetta Code reasons in full only on the turn you start and after a failed tool call: the same 29 of 30 tasks passed in 40% less time (<code>SAETTA_EFFORT=off</code> turns it off). On the 27B, mlx-lm used 96.6 GB of memory where Saetta used 27.5 GB. 27B: median of 2 to 3 runs; the others are single runs. Strata is still faster on a single edit. Details: <a href="/docs/integration-eval/">Integration evaluation</a>.</p>
         <h3 class="subhead">First token against Strata, Qwen3.8-Flash-Next</h3>
-        <p class="sub">The full pack against Strata on UD-Q4_K_XL, single runs (2026-11-28). A follow-up turn is a tie: 0.184 s against 0.186.</p>
-        <p style="margin: 0 0 28px"><img src="/assets/perf/ttft.svg" alt="Time to the first token, Qwen3.8-Flash-Next full pack against Strata: 4K 1.77 against 1.90 s, 16K 8.50 against 8.88, 64K 38.4 against 39.8, first agent turn 8.29 against 9.07, edit 9.66 against 10.25" style="width: 100%; height: auto; border-radius: 12px" loading="lazy"></p>
+        <p class="sub">The full pack, Saetta 0.30 (mean of 2 runs, 2026-11-29) against Strata v0.2.23 on UD-Q4_K_XL (2026-11-28): the first token comes about 20% sooner in every scenario, and a follow-up turn in 0.14 s against 0.19.</p>
+        <p style="margin: 0 0 28px"><img src="/assets/perf/ttft.svg" alt="Time to the first token, Qwen3.8-Flash-Next full pack, Saetta 0.30 against Strata v0.2.23: 4K 1.52 against 1.92 s, 16K 6.88 against 8.86, 64K 31.7 against 39.7, first agent turn 6.83 against 8.99, edit 7.94 against 10.20" style="width: 100%; height: auto; border-radius: 12px" loading="lazy"></p>
         <h3 class="subhead">Inkling 2 Mini: Saetta, llama.cpp and Strata</h3>
         <p class="sub">The same 4,096-token prompt and 128 answer tokens on an M5 Max, median of 3 interleaved runs (2026-11-27). Each engine uses its own 4-bit or lossless weights: Saetta the mlx-community 4-bit pack (17 GB), llama.cpp Unsloth's UD-Q4_K_XL (17.6 GB), Strata its lossless SQ-20 (19.3 GB).</p>
         <div class="charts" style="margin-bottom: 28px">
@@ -596,12 +596,12 @@ saetta code --mode json -p "list the TODOs"</pre>
             <h3>Prompt reading <span class="better">&uarr; higher is better</span></h3>
             <p class="cap">prompt tokens per second to the first token</p>
             <div class="legend"><span><i class="f-a"></i>Flash-Next Coder</span><span><i class="f-a2"></i>Flash-Next full</span><span><i class="f-o"></i>Qwen3.8-27B</span></div>
-            <div class="rows" style="--max: 2000">
-              <div class="row"><span class="name">Coder, 4K</span><span class="track"><span class="fill f-a" style="--v: 1656"></span>1,656</span></div>
-              <div class="row"><span class="name">Coder, 16K</span><span class="track"><span class="fill f-a" style="--v: 1927"></span>1,927</span></div>
-              <div class="row"><span class="name">Coder, 64K</span><span class="track"><span class="fill f-a" style="--v: 1874"></span>1,874</span></div>
-              <div class="row"><span class="name">full, 16K</span><span class="track"><span class="fill f-a2" style="--v: 1808"></span>1,808</span></div>
-              <div class="row"><span class="name">full, 64K</span><span class="track"><span class="fill f-a2" style="--v: 1738"></span>1,738</span></div>
+            <div class="rows" style="--max: 2500">
+              <div class="row"><span class="name">Coder, 4K</span><span class="track"><span class="fill f-a" style="--v: 2308"></span>2,308</span></div>
+              <div class="row"><span class="name">Coder, 16K</span><span class="track"><span class="fill f-a" style="--v: 2407"></span>2,407</span></div>
+              <div class="row"><span class="name">Coder, 64K</span><span class="track"><span class="fill f-a" style="--v: 2338"></span>2,338</span></div>
+              <div class="row"><span class="name">full, 16K</span><span class="track"><span class="fill f-a2" style="--v: 2308"></span>2,308</span></div>
+              <div class="row"><span class="name">full, 64K</span><span class="track"><span class="fill f-a2" style="--v: 2207"></span>2,207</span></div>
               <div class="row"><span class="name">27B, 4K</span><span class="track"><span class="fill f-o" style="--v: 940"></span>940</span></div>
               <div class="row"><span class="name">27B, 64K</span><span class="track"><span class="fill f-o" style="--v: 787"></span>787</span></div>
             </div>
@@ -623,10 +623,10 @@ saetta code --mode json -p "list the TODOs"</pre>
           </figure>
         </div>
         <div class="cells">
-          <div class="cell"><div class="k">Prompt reading</div><div class="v">1,600 to 1,950 tokens/s with Flash-Next</div></div>
+          <div class="cell"><div class="k">Prompt reading</div><div class="v">2,200 to 2,400 tokens/s with Flash-Next</div></div>
           <div class="cell"><div class="k">Answers</div><div class="v">66 to 85 tokens/s; 142 on a code edit with speculation</div></div>
-          <div class="cell"><div class="k">Follow-up turn</div><div class="v">0.2 s to the first token on a 16K conversation</div></div>
-          <div class="cell"><div class="k">64K prompt</div><div class="v">37.3 s to the first token on 69,925 tokens, Coder pack</div></div>
+          <div class="cell"><div class="k">Follow-up turn</div><div class="v">0.15 s to the first token on a 16K conversation</div></div>
+          <div class="cell"><div class="k">64K prompt</div><div class="v">29.9 s to the first token on 69,925 tokens, Coder pack</div></div>
           <div class="cell"><div class="k">Qwen3.8-27B</div><div class="v">prompts at 940 tokens/s (4K) to 787 (64K)</div></div>
           <div class="cell"><div class="k">27B TURBO</div><div class="v">19 ms per token with its draft head, 85% of drafts accepted</div></div>
           <div class="cell"><div class="k">8-bit quality</div><div class="v">mean KL 0.001 against BF16 on Qwen3.8-27B</div></div>
@@ -635,7 +635,7 @@ saetta code --mode json -p "list the TODOs"</pre>
         <a class="more" href="https://github.com/antonellof/saetta#performance">All results and method <span aria-hidden="true">&rarr;</span></a>
         <h3 class="subhead">Follow-up turns and the M1 to M4 kernels</h3>
         <p class="sub">A follow-up turn reads only what is new, and Saetta Code saves that state with the session. M1 to M4 have prompt kernels of their own, measured here on the M5 Max forced onto them.</p>
-        <p style="margin: 0 0 16px"><img src="/assets/perf/resume.svg" alt="Time to the first token with the Coder pack: 37.31 s on a cold 64K prompt, 8.24 s on a cold 16K prompt, 0.20 s on a follow-up turn" style="width: 100%; height: auto; border-radius: 12px" loading="lazy"></p>
+        <p style="margin: 0 0 16px"><img src="/assets/perf/resume.svg" alt="Time to the first token with the Coder pack: 29.91 s on a cold 64K prompt, 6.60 s on a cold 16K prompt, 0.15 s on a follow-up turn" style="width: 100%; height: auto; border-radius: 12px" loading="lazy"></p>
         <p style="margin: 0"><img src="/assets/perf/m14.svg" alt="Prompt reading at 4K on the M1 to M4 kernels: 27B 152 before 0.18, 256 now, 961 with the M5's accelerators; Coder 487, 742 and 1,538" style="width: 100%; height: auto; border-radius: 12px" loading="lazy"></p>
       </div>
     </section>
@@ -724,7 +724,7 @@ logits       max rel err 6.7e-7</pre>
           <details class="qa"><summary>Which Mac do I need to run a coding LLM locally?</summary><p>Any Apple Silicon Mac (M1 or later) with 32 GB of memory or more and macOS 26 or later. 32 GB runs Qwen3.8-27B in 4-bit, its Qwopus fine-tune, Inkling 2 Mini or Ornith-1.5-35B-A3B, 36 GB the 27B TURBO or Fable-5 coding fine-tunes, 48 GB the 8-bit 27B packs and the Coder390 fine-tune, 96 GB Qwen3.8-Flash-Next Coder or Ornith-1.5-122B and 128 GB the full Flash-Next. Saetta picks the one that fits.</p></details>
           <details class="qa"><summary>Does my code leave my machine?</summary><p>No. The model runs on your Mac, inside the agent or in a server that listens only on 127.0.0.1, so prompts and code stay local. The network is used to download the model weights from Hugging Face, for the agent's update check at start (<code>SAETTA_SKIP_VERSION_CHECK=1</code> turns it off), and for what you ask for: <code>/share</code>, a remote model or an MCP server you configure.</p></details>
           <details class="qa"><summary>Is Saetta free?</summary><p>Yes. Saetta is open source under the MIT license. The models keep their own licenses: Qwen3.8-27B and its TURBO, Coder390, Fable-5 and Qwopus fine-tunes and Inkling 2 Mini are Apache-2.0, Ornith-1.5 is MIT, Qwen3.8-Flash-Next uses the Qwen Community License.</p></details>
-          <details class="qa"><summary>How fast is it?</summary><p>On an M5 Max with 128 GB, Qwen3.8-Flash-Next reads prompts at 1,600 to 1,950 tokens per second and answers at 66 to 85. M1 to M4 have half-precision kernels of their own on their GPU cores and are slower; they are not yet measured.</p></details>
+          <details class="qa"><summary>How fast is it?</summary><p>On an M5 Max with 128 GB, Qwen3.8-Flash-Next reads prompts at 2,200 to 2,400 tokens per second and answers at 66 to 85. M1 to M4 have half-precision kernels of their own on their GPU cores and are slower; they are not yet measured.</p></details>
           <details class="qa"><summary>Which models does it run?</summary><p>Qwen3.8-Flash-Next (the pruned Coder variant and the full model), Qwen3.8-27B in 4-bit and 8-bit, Inkling 2 Mini from Thinking Machines (a 26B mixture of experts with 3.4B active), and Ornith-1.5 from ornith-ai (the 35B-A3B and the 122B, mixtures of experts on Qwen3.5), with LoRA adapters and the TURBO, Coder390, Fable-5 and Qwopus coding fine-tunes. Any Qwen3.8-27B GGUF can be converted with <code>saetta import</code>.</p></details>
         </div>
       </div>

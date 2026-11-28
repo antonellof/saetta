@@ -20,49 +20,25 @@ Running the model in the agent's own process pays on restarts, forks and retries
 
 ## Flash-Next on an M5 Max
 
-A six-request coding-agent workload through the HTTP API, seconds (first token / total):
+A six-request coding-agent workload through the HTTP API, Saetta 0.30, seconds (first token / total, mean of 2 runs):
 
 | request | prompt tokens | full | Coder |
 |---|---:|---:|---:|
-| cold 4K | 3,335 | 2.06 / 3.66 | 2.01 / 3.90 |
-| cold 16K | 15,873 | 8.78 / 10.61 | 8.24 / 10.86 |
-| cold 64K | 69,923 | 40.23 / 42.16 | 37.31 / 39.87 |
-| turn 1 | 15,867 | 8.68 / 9.39 | 8.07 / 8.81 |
-| turn 2 (reuses turn 1) | 15,951 | 0.20 / 0.87 | 0.20 / 0.79 |
-| edit (tool call, 400 tokens out) | 18,243 | 10.09 / 12.91 | 9.37 / 12.25 |
-| sum of totals | | 79.6 | 76.5 |
+| cold 4K | 3,333 | 1.52 / 3.15 | 1.45 / 3.36 |
+| cold 16K | 15,873 | 6.88 / 8.40 | 6.60 / 8.95 |
+| cold 64K | 69,923 | 31.68 / 33.65 | 29.91 / 32.21 |
+| turn 1 | 15,867 | 6.83 / 8.50 | 6.51 / 7.30 |
+| turn 2 (reuses turn 1) | 15,967 | 0.14 / 0.70 | 0.15 / 0.63 |
+| edit (tool call, 400 tokens out) | 18,245 | 7.94 / 10.68 | 7.55 / 10.29 |
+| sum of totals | | 65.1 | 62.7 |
 
-Prompts at 1,620 to 1,930 tokens/s; answers at 78 to 85 (full) and 66 to 75 (Coder) tokens/s, 142 and 139 tokens/s on the edit with speculation.
-
-## Qwen3.8-27B
-
-Prompts at 940 tokens/s (4K) to 787 (64K); answers at 31 ms/token on the 4-bit pack, 19 ms/token on `27b-turbo` with its MTP head (short prompts; 25 ms/token at 16K).
-
-## What makes follow-up turns fast
-
-A coding agent sends the whole conversation on every turn. Saetta keeps each conversation's state and reads only what is new, so turn 2 above, on a 16K conversation, answers in 0.2 s. Up to 4 conversations are kept (`SAETTA_CONVERSATIONS`), so several agent sessions keep their fast turns.
-
-## Speculative decoding
-
-Packs with an MTP head (Flash-Next, and the 27B fine-tunes marked "with MTP" on [Choosing a model](choosing-a-model.md)) draft tokens with it; the server also drafts from text already in the prompt. Every drafted token is checked by the model. Greedy requests (`temperature` 0) pick the model's top token as without speculation, but the check runs the drafted tokens as one batch, whose arithmetic rounds slightly differently, so at a near tie a long answer or a later request can take the other token; and sampled ones use speculative sampling, which keeps the same output distribution. `SAETTA_SPEC=0` and `SAETTA_MTP=0` turn it off.
-
-## Watching it
-
-`saetta monitor` (or `/monitor` in Saetta Code) shows speed, prompt-cache reuse and speculation live. See [monitor, status, stop](server.md).
-
-## Inkling 2 Mini against llama.cpp and Strata
-
-![Inkling 2 Mini on an M5 Max at a 4K prompt: Saetta, llama.cpp and Strata](../web/assets/perf/inkling.svg)
-
-Answering, the same 4,096-token prompt and 128 answer tokens, median of 3 interleaved runs (2026-11-27): Saetta 58.7 tokens/s (71.5 with its default prompt lookup), Strata 54.2 (36.7 with DSpark, on its synthetic benchmark prompt), llama.cpp 47.3.
-
-Prompt reading since 0.28, Saetta's 4K prompt, median of 5 (2026-11-28): Saetta 2,707 tokens/s, Strata 2,602 at its correct 1,024-token chunk (its 2,048-token chunk reads 2,858 but overwrites its sliding window before reading it), llama.cpp 685 (2026-11-27). Each engine uses its own weights: Saetta the mlx-community 4-bit pack (17 GB), llama.cpp Unsloth's UD-Q4_K_XL (17.6 GB), Strata its lossless SQ-20 (19.3 GB).
+Prompts at 2,200 to 2,400 tokens/s; answers at 78 to 90 (full) and 64 to 93 (Coder) tokens/s. Totals move with the length of each answer, which varies between runs.
 
 ## First token against Strata, Qwen3.8-Flash-Next
 
 ![Time to the first token, Qwen3.8-Flash-Next full pack against Strata](../web/assets/perf/ttft.svg)
 
-The full pack against Strata on UD-Q4_K_XL, single runs (2026-11-28): 1.77 s against 1.90 on a cold 4K prompt, 8.50 against 8.88 at 16K, 38.4 against 39.8 at 64K, 8.29 against 9.07 on a first agent turn and 9.66 against 10.25 on a 400-token edit; a follow-up turn is a tie (0.184 against 0.186 s). Single runs move by several percent at 4K.
+The full pack, Saetta 0.30 (mean of 2 runs, 2026-11-29) against Strata v0.2.23 on UD-Q4_K_XL (1 run, 2026-11-28): 1.52 s against 1.92 on a cold 4K prompt, 6.88 against 8.86 at 16K, 31.7 against 39.7 at 64K, 6.83 against 8.99 on a first agent turn, 7.94 against 10.20 on a 400-token edit and 0.14 against 0.19 on a follow-up turn. Total seconds per request depend on how long each engine answers: Strata is ahead on the follow-up turn (0.56 against 0.70 s, with shorter answers) and the 4K prompt is within the spread of single runs.
 
 ## M1 to M4
 

@@ -43,17 +43,17 @@ All on an M5 Max with 128 GB; every number is a measured run.
 
 Since 0.27 Saetta Code reasons in full only on the turn you start and after a failed tool call, which took 30 small coding tasks from 818.6 to 489.6 s at the same 29 of 30 passed (`SAETTA_EFFORT=off` turns it off). Running the model in the agent's process pays on restarts, forks and retries; Strata is still faster on a single edit (68.5 against 86.4 s). Engine speed:
 
-<p align="center"><img src="web/assets/perf/qwen.svg" width="900" alt="Qwen3.8 on an M5 Max: prompt reading Coder 1,656 to 1,927 tokens/s, full 1,738 to 1,808, 27B 940 to 787; answering full 142 and Coder 139 tokens/s on a code edit, full 85 and Coder 66 at 16K, 27B TURBO 52, 27B 4-bit 32"></p>
+<p align="center"><img src="web/assets/perf/qwen.svg" width="900" alt="Qwen3.8 on an M5 Max: prompt reading Coder 2,308 to 2,407 tokens/s, full 2,207 to 2,308, 27B 940 to 787; answering full 142 and Coder 139 tokens/s on a code edit, full 85 and Coder 66 at 16K, 27B TURBO 52, 27B 4-bit 32"></p>
 
-<p align="center"><img src="web/assets/perf/resume.svg" width="900" alt="Time to the first token with the Coder pack: 37.31 s on a cold 64K prompt, 8.24 s on a cold 16K prompt, 0.20 s on a follow-up turn"></p>
+<p align="center"><img src="web/assets/perf/resume.svg" width="900" alt="Time to the first token with the Coder pack: 29.91 s on a cold 64K prompt, 6.60 s on a cold 16K prompt, 0.15 s on a follow-up turn"></p>
 
-<p align="center"><img src="web/assets/perf/ttft.svg" width="900" alt="Time to the first token, Qwen3.8-Flash-Next full pack against Strata: 4K 1.77 against 1.90 s, 16K 8.50 against 8.88, 64K 38.4 against 39.8, first agent turn 8.29 against 9.07, edit 9.66 against 10.25"></p>
+<p align="center"><img src="web/assets/perf/ttft.svg" width="900" alt="Time to the first token, Qwen3.8-Flash-Next full pack, Saetta 0.30 against Strata v0.2.23: 4K 1.52 against 1.92 s, 16K 6.88 against 8.86, 64K 31.7 against 39.7, first agent turn 6.83 against 8.99, edit 7.94 against 10.20"></p>
 
 <p align="center"><img src="web/assets/perf/inkling.svg" width="900" alt="Inkling 2 Mini on an M5 Max, 4K prompt: answering at 71.5 tokens/s in Saetta with prompt lookup and 58.7 without, Strata 54.2, llama.cpp 47.3, Strata with DSpark 36.7; prompt reading Saetta 0.28 2,707, Strata 2,602, llama.cpp 685 tokens/s"></p>
 
 <p align="center"><img src="web/assets/perf/m14.svg" width="900" alt="Prompt reading at 4K on the M1 to M4 kernels, measured on the M5 Max: 27B 152 before 0.18, 256 now, 961 with the M5's accelerators; Coder 487, 742 and 1,538"></p>
 
-Since 0.28 Saetta reads Inkling prompts faster than Strata (2,707 against 2,602 tokens/s at 4K) and gets the first token sooner on Qwen3.8-Flash-Next prompts from 4K to 64K and on agent turns. M1 to M4 are not measured on real hardware yet (reports welcome). Details: [Performance](docs/performance.md). What running the agent and the model in one process buys, against an agent talking to a server over HTTP (Saetta, mlx-lm, llama.cpp, Strata): [Integration evaluation](docs/integration-eval.md).
+Saetta reads Inkling prompts faster than Strata (2,707 against 2,602 tokens/s at 4K), and since 0.30 it gets the first token about 20% sooner than Strata v0.2.23 on Qwen3.8-Flash-Next prompts from 4K to 64K and on agent turns. M1 to M4 are not measured on real hardware yet (reports welcome). Details: [Performance](docs/performance.md). What running the agent and the model in one process buys, against an agent talking to a server over HTTP (Saetta, mlx-lm, llama.cpp, Strata): [Integration evaluation](docs/integration-eval.md).
 
 ## Models
 

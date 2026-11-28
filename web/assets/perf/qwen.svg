@@ -4,26 +4,26 @@
 <rect x="30" y="70" width="114" height="18" rx="4" fill="#ff8a2b" fill-opacity="0.14"/>
 <text x="36" y="83" class="b">↑ higher is better</text>
 <text x="30" y="111" class="n">Coder, 4K</text>
-<rect x="180" y="100" width="190.4" height="14" rx="2" fill="url(#g)"/>
-<text x="376.4" y="111" class="v">1,656</text>
+<rect x="180" y="100" width="212.3" height="14" rx="2" fill="url(#g)"/>
+<text x="398.3" y="111" class="v">2,308</text>
 <text x="30" y="139" class="n">Coder, 16K</text>
-<rect x="180" y="128" width="221.6" height="14" rx="2" fill="url(#g)"/>
-<text x="407.6" y="139" class="v">1,927</text>
+<rect x="180" y="128" width="221.4" height="14" rx="2" fill="url(#g)"/>
+<text x="407.4" y="139" class="v">2,407</text>
 <text x="30" y="167" class="n">Coder, 64K</text>
-<rect x="180" y="156" width="215.5" height="14" rx="2" fill="url(#g)"/>
-<text x="401.5" y="167" class="v">1,874</text>
+<rect x="180" y="156" width="215.1" height="14" rx="2" fill="url(#g)"/>
+<text x="401.1" y="167" class="v">2,338</text>
 <text x="30" y="195" class="n">full, 16K</text>
-<rect x="180" y="184" width="207.9" height="14" rx="2" fill="url(#g)"/>
-<text x="393.9" y="195" class="v">1,808</text>
+<rect x="180" y="184" width="212.3" height="14" rx="2" fill="url(#g)"/>
+<text x="398.3" y="195" class="v">2,308</text>
 <text x="30" y="223" class="n">full, 64K</text>
-<rect x="180" y="212" width="199.9" height="14" rx="2" fill="url(#g)"/>
-<text x="385.9" y="223" class="v">1,738</text>
+<rect x="180" y="212" width="203.0" height="14" rx="2" fill="url(#g)"/>
+<text x="389.0" y="223" class="v">2,207</text>
 <text x="30" y="251" class="n">27B, 4K</text>
-<rect x="180" y="240" width="108.1" height="14" rx="2" fill="#8a8a95"/>
-<text x="294.1" y="251" class="v">940</text>
+<rect x="180" y="240" width="86.5" height="14" rx="2" fill="#8a8a95"/>
+<text x="272.5" y="251" class="v">940</text>
 <text x="30" y="279" class="n">27B, 64K</text>
-<rect x="180" y="268" width="90.5" height="14" rx="2" fill="#8a8a95"/>
-<text x="276.5" y="279" class="v">787</text>
+<rect x="180" y="268" width="72.4" height="14" rx="2" fill="#8a8a95"/>
+<text x="258.4" y="279" class="v">787</text>
 <text x="470" y="40" class="t">Answering</text>
 <text x="470" y="60" class="c">Qwen3.8, tokens per second</text>
 <rect x="470" y="70" width="114" height="18" rx="4" fill="#ff8a2b" fill-opacity="0.14"/>

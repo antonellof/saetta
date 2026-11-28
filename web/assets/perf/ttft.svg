@@ -4,48 +4,48 @@
 <rect x="30" y="70" width="108" height="18" rx="4" fill="#ff8a2b" fill-opacity="0.14"/>
 <text x="36" y="83" class="b">↓ lower is better</text>
 <text x="30" y="111" class="nw">Saetta, 4K</text>
-<rect x="150" y="100" width="15.9" height="14" rx="2" fill="url(#g)"/>
-<text x="171.9" y="111" class="vw">1.77 s</text>
-<text x="221.7" y="111" class="w">BEST</text>
+<rect x="150" y="100" width="13.7" height="14" rx="2" fill="url(#g)"/>
+<text x="169.7" y="111" class="vw">1.52 s</text>
+<text x="219.5" y="111" class="w">BEST</text>
 <text x="30" y="139" class="n">Strata, 4K</text>
-<rect x="150" y="128" width="17.1" height="14" rx="2" fill="#8a8a95"/>
-<text x="173.1" y="139" class="v">1.90 s</text>
+<rect x="150" y="128" width="17.3" height="14" rx="2" fill="#8a8a95"/>
+<text x="173.3" y="139" class="v">1.92 s</text>
 <text x="30" y="167" class="nw">Saetta, 16K</text>
-<rect x="150" y="156" width="76.5" height="14" rx="2" fill="url(#g)"/>
-<text x="232.5" y="167" class="vw">8.50 s</text>
-<text x="282.3" y="167" class="w">BEST</text>
+<rect x="150" y="156" width="61.9" height="14" rx="2" fill="url(#g)"/>
+<text x="217.9" y="167" class="vw">6.88 s</text>
+<text x="267.7" y="167" class="w">BEST</text>
 <text x="30" y="195" class="n">Strata, 16K</text>
-<rect x="150" y="184" width="79.9" height="14" rx="2" fill="#8a8a95"/>
-<text x="235.9" y="195" class="v">8.88 s</text>
+<rect x="150" y="184" width="79.7" height="14" rx="2" fill="#8a8a95"/>
+<text x="235.7" y="195" class="v">8.86 s</text>
 <text x="320" y="40" class="t">64K prompt</text>
 <text x="320" y="60" class="c">seconds to the first token</text>
 <rect x="320" y="70" width="108" height="18" rx="4" fill="#ff8a2b" fill-opacity="0.14"/>
 <text x="326" y="83" class="b">↓ lower is better</text>
 <text x="320" y="111" class="nw">Saetta</text>
-<rect x="410" y="100" width="100.6" height="14" rx="2" fill="url(#g)"/>
-<text x="516.6" y="111" class="vw">38.4 s</text>
-<text x="566.4" y="111" class="w">BEST</text>
+<rect x="410" y="100" width="83.0" height="14" rx="2" fill="url(#g)"/>
+<text x="499.0" y="111" class="vw">31.7 s</text>
+<text x="548.8" y="111" class="w">BEST</text>
 <text x="320" y="139" class="n">Strata</text>
-<rect x="410" y="128" width="104.2" height="14" rx="2" fill="#8a8a95"/>
-<text x="520.2" y="139" class="v">39.8 s</text>
+<rect x="410" y="128" width="104.1" height="14" rx="2" fill="#8a8a95"/>
+<text x="520.1" y="139" class="v">39.7 s</text>
 <text x="610" y="40" class="t">Agent turns</text>
 <text x="610" y="60" class="c">seconds to the first token</text>
 <rect x="610" y="70" width="108" height="18" rx="4" fill="#ff8a2b" fill-opacity="0.14"/>
 <text x="616" y="83" class="b">↓ lower is better</text>
 <text x="610" y="111" class="nw">Saetta, turn 1</text>
-<rect x="730" y="100" width="52.8" height="14" rx="2" fill="url(#g)"/>
-<text x="788.8" y="111" class="vw">8.29 s</text>
-<text x="838.6" y="111" class="w">BEST</text>
+<rect x="730" y="100" width="43.5" height="14" rx="2" fill="url(#g)"/>
+<text x="779.5" y="111" class="vw">6.83 s</text>
+<text x="829.3" y="111" class="w">BEST</text>
 <text x="610" y="139" class="n">Strata, turn 1</text>
-<rect x="730" y="128" width="57.7" height="14" rx="2" fill="#8a8a95"/>
-<text x="793.7" y="139" class="v">9.07 s</text>
+<rect x="730" y="128" width="57.2" height="14" rx="2" fill="#8a8a95"/>
+<text x="793.2" y="139" class="v">8.99 s</text>
 <text x="610" y="167" class="nw">Saetta, edit</text>
-<rect x="730" y="156" width="61.5" height="14" rx="2" fill="url(#g)"/>
-<text x="797.5" y="167" class="vw">9.66 s</text>
-<text x="847.3" y="167" class="w">BEST</text>
+<rect x="730" y="156" width="50.5" height="14" rx="2" fill="url(#g)"/>
+<text x="786.5" y="167" class="vw">7.94 s</text>
+<text x="836.3" y="167" class="w">BEST</text>
 <text x="610" y="195" class="n">Strata, edit</text>
-<rect x="730" y="184" width="65.2" height="14" rx="2" fill="#8a8a95"/>
-<text x="801.2" y="195" class="v">10.25 s</text>
-<text x="30" y="230" class="f">M5 Max 128 GB, Qwen3.8-Flash-Next full pack against Strata on UD-Q4_K_XL, single runs (2026-11-28). A follow-up turn is a tie:</text>
-<text x="30" y="248" class="f">0.184 s against 0.186. Single runs move by several percent at 4K.</text>
+<rect x="730" y="184" width="64.9" height="14" rx="2" fill="#8a8a95"/>
+<text x="800.9" y="195" class="v">10.20 s</text>
+<text x="30" y="230" class="f">M5 Max 128 GB, Qwen3.8-Flash-Next full pack: Saetta 0.30 (mean of 2 runs, 2026-11-29) against Strata v0.2.23 on UD-Q4_K_XL</text>
+<text x="30" y="248" class="f">(1 run, 2026-11-28). A follow-up turn: 0.14 s against 0.19.</text>
 </svg>

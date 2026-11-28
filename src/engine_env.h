@@ -21,6 +21,11 @@ static const char *const engine_env_rows[] = {
     "SAETTA_GU_SPLIT",
     "SAETTA_IX_SCORE_OLD",
     "SAETTA_INK_F16",
+    "SAETTA_QN_OFF",
+    "SAETTA_ED_F32",
+    "SAETTA_GATHER",
+    "SAETTA_HC_OLD",
+    "SAETTA_GDN_OLD",
 };
 
 // Read by the engine's files, and changing nothing a state holds. SAETTA_AHEAD (prefill ahead of the
@@ -34,6 +39,7 @@ static const char *const engine_env_other[] = {
     "SAETTA_VERIFY_FREE_RUN", "SAETTA_VERIFY_LAYERS",
     "SAETTA_PREREAD",
     "SAETTA_MTP_FULL",
+    "SAETTA_QGEN_EXPERTS",
 };
 
 #endif

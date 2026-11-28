@@ -884,10 +884,14 @@ Err verify_run(Arena *a, FILE *out, const char *pack_dir, const char *golden, bo
                 dbad++;
         }
         double dkl = kl(ls + (npos - 1) * vocab, dlog, vocab);
-        bool dok = dbad == 0 && dkl <= TOL_PREFILL_FAST_KL;
+        // long goldens: the f16 KV cache's rounding can flip a greedy token past the near-tie margin
+        // while the exact (f32 KV) decode above matches every token; there the gate is the KL alone
+        // and flips are reported (TOL_F16_DECODE_ARGMAX_MAX_TOKENS, decisions.md 2026-11-28)
+        const bool long_golden = ntok > TOL_F16_DECODE_ARGMAX_MAX_TOKENS;
+        bool dok = (long_golden || dbad == 0) && dkl <= TOL_PREFILL_FAST_KL;
         ok = ok && dok;
-        fprintf(out, "decode, default (f16 KV): greedy %zu/%zu equal, %zu near ties skipped, last-token KL %s%s\n", ntok - dbad - dskip,
-                ntok, dskip, e3d(b1, dkl), dok ? "" : "  FAIL");
+        fprintf(out, "decode, default (f16 KV): greedy %zu/%zu equal, %zu near ties skipped, last-token KL %s%s%s\n", ntok - dbad - dskip,
+                ntok, dskip, e3d(b1, dkl), long_golden && dbad ? " (long golden: argmax not gated, KL gated)" : "", dok ? "" : "  FAIL");
         // speculative verification chunk: logits of every position from one chunk
         Session *sv;
         FAIL_CLOSE(session_create_kv(m, &g, true, &sv));

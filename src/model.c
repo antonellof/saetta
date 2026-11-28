@@ -263,6 +263,8 @@ Err model_load(Arena *arena, const Pack *pack, Gpu *g, Model **out) {
             Mpp mp = {.dense = dn};
             TRY(gpu_pipeline(g, mpp_src, "qmmh_g_4_32", &mp.grouped));
             if (gpu_pipeline(g, mpp_src, "qmmh_gu_g_4_32", &mp.grouped_gu)) mp.grouped_gu = NULL;
+            if (gpu_pipeline(g, mpp_src, "split_half", &mp.split_half) || gpu_pipeline(g, mpp_src, "ix_score_mma", &mp.ix_mma))
+                mp.split_half = mp.ix_mma = NULL;
             TRY(gpu_pipeline(g, mpp_src, "to_half", &mp.to_half));
             mp.qsa = getenv("SAETTA_QSA_SIMD") != NULL ? NULL : qsa;
             if (getenv("SAETTA_DENSE_FUSED") == NULL) {
@@ -1569,14 +1571,34 @@ static void enc_attn_t_at(Enc *e, const Attn *A, Session *s, size_t T, size_t po
         enc_norm(e, barg(b, B_iqs), A->ix_qn, barg(b, B_iqs), T * IXH, IXD, IXD, IXD, 0, true);
         enc_rope_t(e, barg(b, B_iqs), IXH, IXD, T, barg(s->rope, pos0 * ROT));
         size_t stride = s->cap / BLOCK;
+        // prompt chunks on the accelerators: queries and pooled keys as half pairs (hi, lo) in
+        // B.qh and B.wh (free until the attention and the o projection), f32-level scores
+        // (qmm_mpp.metal ix_score_mma); SAETTA_IX_SCORE_OLD=1 or the exact path: ix_score_t
+        static int old = -1;
+        if (old < 0) old = getenv("SAETTA_IX_SCORE_OLD") != NULL && strcmp(getenv("SAETTA_IX_SCORE_OLD"), "0") != 0;
+        bool mma = !old && m->mpp != NULL && m->mpp->ix_mma != NULL && m->fast_prefill && T > SMALL && IXH == 4 && IXD == 128;
+        if (mma) {
+            uint32_t nq = (uint32_t)(T * IXH * IXD), nk = (uint32_t)(nbs * IXD);
+            sx_arg a[] = {barg(b, B_iqs), barg(b, B_qh), barg(b, B_qh + nq / 2), BYTES(nq)};
+            D1(e, m->mpp->split_half, a, nq);
+            sx_arg c[] = {barg(s->bk, A->slot * (s->cap / BLOCK) * IXD), barg(b, B_wh), barg(b, B_wh + nk / 2), BYTES(nk)};
+            D1(e, m->mpp->split_half, c, nk);
+        }
         for (size_t q0 = 0; q0 < T; q0 += AB) {
             size_t tb = MIN((size_t)AB, T - q0);
             size_t nb_end = (pos0 + q0 + tb) / BLOCK;
             if (nb_end <= TOPB) continue;
             uint32_t sp[3] = {(uint32_t)tb, (uint32_t)nb_end, (uint32_t)stride};
-            sx_arg a[] = {barg(b, B_iqs + q0 * IXH * IXD), barg(s->bk, A->slot * (s->cap / BLOCK) * IXD), barg(s->scores, 0),
-                          gpu_bytes_arg(sp, 12)};
-            D(e, m->p.ix_score_t, a, (nb_end + 31) / 32, (tb + 31) / 32, 128);
+            if (mma) {
+                uint32_t lo[2] = {(uint32_t)(T * IXH * IXD), (uint32_t)(nbs * IXD)};
+                sx_arg a[] = {barg(b, B_qh + q0 * IXH * IXD / 2), barg(b, B_wh), barg(s->scores, 0), gpu_bytes_arg(sp, 12),
+                              gpu_bytes_arg(lo, 8)};
+                D(e, m->mpp->ix_mma, a, (nb_end + 63) / 64, (tb + 15) / 16, 128);
+            } else {
+                sx_arg a[] = {barg(b, B_iqs + q0 * IXH * IXD), barg(s->bk, A->slot * (s->cap / BLOCK) * IXD),
+                              barg(s->scores, 0), gpu_bytes_arg(sp, 12)};
+                D(e, m->p.ix_score_t, a, (nb_end + 31) / 32, (tb + 31) / 32, 128);
+            }
             uint32_t pp[4] = {(uint32_t)(pos0 + q0), (uint32_t)TOPB, (uint32_t)BLOCK, (uint32_t)stride};
             uint32_t ms = MAXSEL + 13;
             sx_arg c[] = {barg(s->scores, 0), barg(b, B_sel + q0 * (MAXSEL + 13)), barg(b, B_cnt + q0), gpu_bytes_arg(pp, 16),

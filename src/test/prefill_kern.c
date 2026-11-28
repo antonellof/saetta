@@ -3,13 +3,15 @@
 // (ix_select_t), list for list; the paired f16 GEMM (mmh_dense_pair, the residual's down and
 // inject in one dispatch) against two mmh_dense dispatches, bit for bit; the routed experts'
 // fused gate, up and SwiGLU (qmmh_gu_g_4_32, qmmh_gu_g_gen) against the two grouped matmuls and
-// swiglu_h, bit for bit.
+// swiglu_h, bit for bit; the indexer scores on the accelerators from half pairs (ix_score_mma)
+// against an f64 reference and the f32 kernel (ix_score_t), and bit for bit across tilings.
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "../qgen.h"
 #include "../test.h"
+#include "../tolerances.h"
 
 static const char dec_src[] = {
 #embed "../kernels/decode.metal"
@@ -174,4 +176,67 @@ TEST(prefill_expert_gate_up_fused_matches_two_matmuls_and_swiglu_bitwise) {
         sx_buffer *bs[] = {xb, yg, yu, hr, hf, tb, nt};
         for (size_t i = 0; i < COUNT(bs); i++) sx_buffer_release(bs[i]);
     }
+}
+
+TEST(prefill_ix_score_mma_is_f32_level_and_tiling_independent) {
+    static Arena ar;
+    QgenCtx x;
+    EXPECT_OK(qgen_ctx_init(&ar, &x));
+    sx_pipeline *split, *mma, *ref32;
+    if (qgen_ctx_pipe(&x, mpp_src, "ix_score_mma", &mma)) SKIP("no tensor ops on this GPU");
+    EXPECT_OK(qgen_ctx_pipe(&x, mpp_src, "split_half", &split));
+    EXPECT_OK(qgen_ctx_pipe(&x, dec_src, "ix_score_t", &ref32));
+    enum { T = 100, NB = 3001, D = 128, S = NB + 5 };
+    sx_buffer *qb, *kb, *qs, *ks, *s0, *s1, *s2;
+    EXPECT_OK(gpu_new_buffer(&x.g, T * 4 * D * 4, &qb));
+    EXPECT_OK(gpu_new_buffer(&x.g, NB * D * 4, &kb));
+    EXPECT_OK(gpu_new_buffer(&x.g, T * 4 * D * 2 * 2, &qs));
+    EXPECT_OK(gpu_new_buffer(&x.g, NB * D * 2 * 2, &ks));
+    EXPECT_OK(gpu_new_buffer(&x.g, T * S * 4, &s0));
+    EXPECT_OK(gpu_new_buffer(&x.g, T * S * 4, &s1));
+    EXPECT_OK(gpu_new_buffer(&x.g, T * S * 4, &s2));
+    float *q = gpu_floats(qb), *k = gpu_floats(kb);
+    // normed, roped vectors: entries of size about 1, a few large ones
+    for (size_t i = 0; i < T * 4 * D; i++) q[i] = (qgen_prng_float(&x.rng) * 2 - 1) * (i % 37 == 0 ? 6.0f : 1.5f);
+    for (size_t i = 0; i < NB * D; i++) k[i] = (qgen_prng_float(&x.rng) * 2 - 1) * (i % 41 == 0 ? 5.0f : 1.2f);
+    uint32_t nq = T * 4 * D, nk = NB * D;
+    sx_arg aq[] = {gpu_buf_arg(qb), gpu_buf_arg(qs), {qs, (size_t)nq * 2, NULL, 0}, gpu_bytes_arg(&nq, 4)};
+    sx_arg ak[] = {gpu_buf_arg(kb), gpu_buf_arg(ks), {ks, (size_t)nk * 2, NULL, 0}, gpu_bytes_arg(&nk, 4)};
+    EXPECT_OK(qgen_ctx_run(&x, split, aq, 4, (nq + 255) / 256, 1, 256));
+    EXPECT_OK(qgen_ctx_run(&x, split, ak, 4, (nk + 255) / 256, 1, 256));
+    uint32_t p[3] = {T, NB, S}, lo[2] = {nq, nk};
+    sx_arg am[] = {gpu_buf_arg(qs), gpu_buf_arg(ks), gpu_buf_arg(s0), gpu_bytes_arg(p, 12), gpu_bytes_arg(lo, 8)};
+    EXPECT_OK(qgen_ctx_run(&x, mma, am, 5, (NB + 63) / 64, (T + 15) / 16, 128));
+    sx_arg a32[] = {gpu_buf_arg(qb), gpu_buf_arg(kb), gpu_buf_arg(s1), gpu_bytes_arg(p, 12)};
+    EXPECT_OK(qgen_ctx_run(&x, ref32, a32, 4, (NB + 31) / 32, (T + 31) / 32, 128));
+    // the same queries from token 16 on, as a later slice of a chunk would read them
+    uint32_t p2[3] = {T - 16, NB, S};
+    sx_arg a2[] = {{qs, (size_t)16 * 4 * D * 2, NULL, 0}, gpu_buf_arg(ks), gpu_buf_arg(s2), gpu_bytes_arg(p2, 12), gpu_bytes_arg(lo, 8)};
+    EXPECT_OK(qgen_ctx_run(&x, mma, a2, 5, (NB + 63) / 64, (T - 16 + 15) / 16, 128));
+    const float *m = gpu_floats(s0), *f = gpu_floats(s1), *m2 = gpu_floats(s2);
+    double worst_m = 0, worst_f = 0;
+    size_t tiling_diff = 0;
+    for (size_t t = 0; t < T; t++)
+        for (size_t b = 0; b < NB; b++) {
+            double sc = 0, mag = 0;
+            for (size_t h = 0; h < 4; h++) {
+                double d = 0, a = 0;
+                for (size_t e = 0; e < D; e++) {
+                    d += (double)q[(t * 4 + h) * D + e] * (double)k[b * D + e];
+                    a += fabs((double)q[(t * 4 + h) * D + e] * (double)k[b * D + e]);
+                }
+                sc += d > 0 ? d : 0;
+                mag += a;
+            }
+            sc /= sqrt(128.0), mag /= sqrt(128.0);
+            worst_m = fmax(worst_m, fabs((double)m[t * S + b] - sc) / mag);
+            worst_f = fmax(worst_f, fabs((double)f[t * S + b] - sc) / mag);
+            if (t >= 16 && memcmp(&m[t * S + b], &m2[(t - 16) * S + b], 4) != 0) tiling_diff++;
+        }
+    dbg("ix_score_mma: worst error %.2e of sum |q_e k_e| (f32 kernel %.2e); %zu scores differ across tilings\n", worst_m, worst_f,
+        tiling_diff);
+    EXPECT(worst_m < TOL_IX_SCORE_REL);
+    EXPECT(tiling_diff == 0);
+    sx_buffer *bs[] = {qb, kb, qs, ks, s0, s1, s2};
+    for (size_t i = 0; i < COUNT(bs); i++) sx_buffer_release(bs[i]);
 }

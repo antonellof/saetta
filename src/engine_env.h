@@ -19,6 +19,7 @@ static const char *const engine_env_rows[] = {
     "SAETTA_GRAMMAR",
     "SAETTA_PAIR_OFF",
     "SAETTA_GU_SPLIT",
+    "SAETTA_IX_SCORE_OLD",
 };
 
 // Read by the engine's files, and changing nothing a state holds. SAETTA_AHEAD (prefill ahead of the

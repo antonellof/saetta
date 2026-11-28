@@ -124,6 +124,7 @@ typedef struct {
 // the fused tile-dequant kernel); NULL if they do not compile.
 typedef struct {
     sx_pipeline *dense, *grouped, *to_half, *qsa, *dq, *mmh, *dq_bf16, *mmh_pair, *grouped_gu;
+    sx_pipeline *split_half, *ix_mma; // indexer scores of prompt chunks (NULL: ix_score_t)
 } Mpp;
 
 // Run-time (bits, group) kernels (src/qgen.h) for tensors outside the 4/32 and 8/64 fast

@@ -212,6 +212,103 @@ kernel void gdn_step(device const float *conv [[buffer(0)]], device const float 
     for (uint r = 0; r < 32; r++) S[r] = st[r];
 }
 
+// gdn_step for prompt chunks: the same recurrence, sums and outputs, with the
+// per-token inputs staged in threadgroup memory GB tokens at a time: q, k, the threadgroup's
+// 16 values, beta and the decay (expm1 and softplus computed once per token by one thread, not by
+// all 64). The next block's inputs are read into registers while the current block runs and
+// stored between two barriers, so the device reads overlap the recurrence and a chunk takes 2
+// barriers per GB tokens instead of 2 per token. The same arithmetic as gdn_step: bit for bit
+// under SAETTA_METAL_MATH=safe; Metal's default fast math may contract its products into fmas
+// differently (outputs within 2e-7). Requires dk == 128 (this kernel's loader split); grid and
+// threads as gdn_step (4 lanes per column as there: 8 lanes of 16 rows ran 10% slower; 16
+// tokens a block 25% slower). The staging and the read-ahead follow oMLX's prompt
+// kernel (github.com/jundot/omlx, Apache-2.0, Copyright 2025 oMLX contributors, cf6abf1:
+// omlx/custom_kernels/attention/gated_delta.py, which stages 12 tokens); the lane layout, the
+// f32 inputs and the fma(st, expm1(g), st) decay stay saetta's.
+constant constexpr uint GB = 8;
+kernel void gdn_step_t(device const float *conv [[buffer(0)]], device const float *ga [[buffer(1)]], device const float *gb [[buffer(2)]],
+                       device const float *a_log [[buffer(3)]], device const float *dt_bias [[buffer(4)]], device float *state [[buffer(5)]],
+                       device float *out [[buffer(6)]], constant GdnP &p [[buffer(7)]], device float *hist [[buffer(8)]],
+                       device const float *src [[buffer(9)]] /* start state, as gdn_conv */,
+                       uint2 tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {
+    constexpr uint CB = 16, DK = 128;
+    threadgroup float4 qk[GB][2 * DK / 4]; // per token: q then k
+    threadgroup float vv[GB][CB];
+    threadgroup float bt[GB], dc[GB];       // beta, expm1(g)
+    const uint hv = tg.y, jl = tid / 4, j = tg.x * CB + jl, qb = (tid % 4) * 32;
+    const uint kh = hv / (p.nv / p.nk);
+    const float alog = exp(a_log[hv]), dtb = dt_bias[hv];
+    device float *S = state + (hv * p.dv + j) * p.dk + qb;
+    const uint vd = p.nv * p.dv;
+    float st[32];
+    device const float *S0 = src + (hv * p.dv + j) * p.dk + qb;
+    for (uint r = 0; r < 32; r++) st[r] = S0[r];
+    // the loader: thread tid reads float4 tid of each token's q then k (64 float4s), values of
+    // column vj for tokens vt and vt + 4, and (threads below GB) one token's gates
+    static_assert(GB == 8 && CB * GB == 2 * 64, "the value loader: 2 values per thread");
+    float4 pq[GB];
+    float pv[2], pa = 0, pb = 0;
+    const uint vt = tid / CB, vj = tid % CB; // value loader: token vt and vt + 4, column vj
+    auto fetch = [&](uint t0) {
+        for (uint u = 0; u < GB; u++) {
+            const uint t = min(t0 + u, p.T - 1);
+            device const float4 *ct = (device const float4 *)(conv + (ulong)t * p.conv_dim);
+            pq[u] = tid < DK / 4 ? ct[(kh * DK) / 4 + tid] : ct[(p.key_dim + kh * DK) / 4 + tid - DK / 4];
+        }
+        for (uint u = 0; u < 2; u++) {
+            const uint t = min(t0 + vt + 4 * u, p.T - 1);
+            pv[u] = conv[(ulong)t * p.conv_dim + 2 * p.key_dim + hv * p.dv + tg.x * CB + vj];
+        }
+        if (tid < GB) {
+            const uint t = min(t0 + tid, p.T - 1);
+            pa = ga[t * p.nv + hv];
+            pb = gb[t * p.nv + hv];
+        }
+    };
+    auto store = [&]() {
+        for (uint u = 0; u < GB; u++) qk[u][tid] = pq[u];
+        for (uint u = 0; u < 2; u++) vv[vt + 4 * u][vj] = pv[u];
+        if (tid < GB) {
+            bt[tid] = sigm(pb);
+            dc[tid] = gdn_expm1(-alog * gdn_softplus(pa + dtb));
+        }
+    };
+    fetch(0);
+    store();
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint t0 = 0; t0 < p.T; t0 += GB) {
+        const bool more = t0 + GB < p.T;
+        if (more) fetch(t0 + GB);
+        const uint nb = min(GB, p.T - t0);
+        // one copy of the token step (no unrolled copies the compiler could contract
+        // differently): a token's result does not depend on its place in a block, so chunk
+        // boundaries change nothing (src/test/ahead.c)
+#pragma clang loop unroll(disable)
+        for (uint u = 0; u < nb; u++) {
+            const uint t = t0 + u;
+            threadgroup const float *qq = (threadgroup const float *)qk[u], *kk = qq + DK;
+            const float beta = bt[u], em = dc[u];
+            float kv = 0;
+            for (uint r = 0; r < 32; r++) { st[r] = fma(st[r], em, st[r]); kv += st[r] * kk[qb + r]; }
+            kv += simd_shuffle_xor(kv, 1);
+            kv += simd_shuffle_xor(kv, 2);
+            const float delta = (vv[u][jl] - kv) * beta;
+            float o = 0;
+            for (uint r = 0; r < 32; r++) { st[r] += kk[qb + r] * delta; o += st[r] * qq[qb + r]; }
+            o += simd_shuffle_xor(o, 1);
+            o += simd_shuffle_xor(o, 2);
+            if (tid % 4 == 0) out[t * vd + hv * p.dv + j] = o;
+            if (p.save == 1 || (p.save == 2 && t + 1 < p.T)) { device float *Hs = hist + t * p.slot + (hv * p.dv + j) * p.dk + qb; for (uint r = 0; r < 32; r++) Hs[r] = st[r]; }
+        }
+        if (more) {
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            store();
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+    }
+    for (uint r = 0; r < 32; r++) S[r] = st[r];
+}
+
 // Gated RMSNorm of the GDN output, in place: group g = (token, value head) of dv values,
 // o * rsqrt(mean(o^2) + eps) * w * sigmoid(z). Threads: dv.
 kernel void gdn_gnorm(device float *o [[buffer(0)]], device const float *z [[buffer(1)]], device const float *w [[buffer(2)]],

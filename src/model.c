@@ -1685,7 +1685,12 @@ static void enc_gdn_t(Enc *e, const Gdn *G, Session *s, size_t T) {
                       BYTES(gp),
                       barg(s->sp_gdn, G->slot * NV * DK * DV),
                       src_gdn(s, G->slot)};
-        D(e, m->p.gdn_step, d, DV / 16, NV, 64);
+        // prompt chunks: inputs staged 8 tokens at a time (gdn_step_t, the same results);
+        // SAETTA_GDN_OLD=1 keeps gdn_step
+        static int old = -1;
+        if (old < 0) old = getenv("SAETTA_GDN_OLD") != NULL && strcmp(getenv("SAETTA_GDN_OLD"), "0") != 0;
+        static_assert(DK == 128 && DV % 16 == 0);
+        D(e, T > SMALL && !old ? m->p.gdn_step_t : m->p.gdn_step, d, DV / 16, NV, 64);
     }
     sx_arg f[] = {barg(b, B_o), barg(b, B_z), barg(m->params.buf, G->norm.off), BYTES(gp)};
     D(e, m->p.gdn_gnorm, f, T * NV, 1, DV);

@@ -403,3 +403,69 @@ TEST(prefill_expert_fragment_kernels_match_the_qmmh_kernels_bitwise) {
         for (size_t i = 0; i < COUNT(bs); i++) sx_buffer_release(bs[i]);
     }
 }
+
+// The staged GDN prompt kernel against gdn_step (bitwise under SAETTA_METAL_MATH=safe), and
+// bitwise independent of chunk boundaries (the state carried between chunks of 9+ tokens).
+TEST(prefill_gdn_step_t_matches_gdn_step) {
+    static Arena ar;
+    QgenCtx x;
+    EXPECT_OK(qgen_ctx_init(&ar, &x));
+    sx_pipeline *p0, *p1;
+    EXPECT_OK(qgen_ctx_pipe(&x, dec_src, "gdn_step", &p0));
+    EXPECT_OK(qgen_ctx_pipe(&x, dec_src, "gdn_step_t", &p1));
+    enum { NK = 16, NV = 48, DK = 128, DV = 128, KD = NK * DK, CONV = 2 * KD + NV * DV };
+    static const uint32_t Ts[] = {37, 8, 1, 300};
+    for (size_t ti = 0; ti < COUNT(Ts); ti++) {
+        const uint32_t T = Ts[ti];
+        sx_buffer *cv, *ga, *gb, *al, *dt, *s0, *sa, *sb, *oa, *ob, *h;
+        EXPECT_OK(qgen_ctx_floats(&x, (size_t)T * CONV, -0.3f, 0.3f, &cv));
+        EXPECT_OK(qgen_ctx_floats(&x, (size_t)T * NV, -4, 4, &ga));
+        EXPECT_OK(qgen_ctx_floats(&x, (size_t)T * NV, -3, 3, &gb));
+        EXPECT_OK(qgen_ctx_floats(&x, NV, -3, 1, &al));
+        EXPECT_OK(qgen_ctx_floats(&x, NV, -1, 1, &dt));
+        EXPECT_OK(qgen_ctx_floats(&x, (size_t)NV * DK * DV, -0.5f, 0.5f, &s0));
+        EXPECT_OK(gpu_new_buffer(&x.g, (size_t)NV * DK * DV * 4, &sa));
+        EXPECT_OK(gpu_new_buffer(&x.g, (size_t)NV * DK * DV * 4, &sb));
+        EXPECT_OK(gpu_new_buffer(&x.g, (size_t)T * NV * DV * 4, &oa));
+        EXPECT_OK(gpu_new_buffer(&x.g, (size_t)T * NV * DV * 4, &ob));
+        EXPECT_OK(gpu_new_buffer(&x.g, 16, &h));
+        struct { uint32_t nk, nv, dk, dv, key_dim, conv_dim, T; float eps; uint32_t save, slot; } gp = {NK, NV, DK, DV, KD, CONV, T, 1e-6f, 0, 0};
+        sx_arg a0[] = {gpu_buf_arg(cv), gpu_buf_arg(ga), gpu_buf_arg(gb), gpu_buf_arg(al), gpu_buf_arg(dt), gpu_buf_arg(sa),
+                       gpu_buf_arg(oa), gpu_bytes_arg(&gp, sizeof gp), gpu_buf_arg(h), gpu_buf_arg(s0)};
+        EXPECT_OK(qgen_ctx_run(&x, p0, a0, COUNT(a0), DV / 16, NV, 64));
+        sx_arg a1[] = {gpu_buf_arg(cv), gpu_buf_arg(ga), gpu_buf_arg(gb), gpu_buf_arg(al), gpu_buf_arg(dt), gpu_buf_arg(sb),
+                       gpu_buf_arg(ob), gpu_bytes_arg(&gp, sizeof gp), gpu_buf_arg(h), gpu_buf_arg(s0)};
+        EXPECT_OK(qgen_ctx_run(&x, p1, a1, COUNT(a1), DV / 16, NV, 64));
+        const bool so = memcmp(sx_buffer_contents(oa), sx_buffer_contents(ob), (size_t)T * NV * DV * 4) == 0;
+        const bool ss = memcmp(sx_buffer_contents(sa), sx_buffer_contents(sb), (size_t)NV * DK * DV * 4) == 0;
+        const float eo = ops_max_rel_err(gpu_floats(ob), gpu_floats(oa), (size_t)T * NV * DV);
+        // the same tokens in two chunks of 9+ tokens, the state carried: bitwise the same as one
+        size_t split_diff = 0;
+        if (T > 2 * 9) {
+            const uint32_t T1 = T / 2 + 3, T2 = T - T1;
+            sx_buffer *sc, *oc;
+            EXPECT_OK(gpu_new_buffer(&x.g, (size_t)NV * DK * DV * 4, &sc));
+            EXPECT_OK(gpu_new_buffer(&x.g, (size_t)T * NV * DV * 4, &oc));
+            gp.T = T1;
+            sx_arg c1[] = {gpu_buf_arg(cv), gpu_buf_arg(ga), gpu_buf_arg(gb), gpu_buf_arg(al), gpu_buf_arg(dt), gpu_buf_arg(sc),
+                           gpu_buf_arg(oc), gpu_bytes_arg(&gp, sizeof gp), gpu_buf_arg(h), gpu_buf_arg(s0)};
+            EXPECT_OK(qgen_ctx_run(&x, p1, c1, COUNT(c1), DV / 16, NV, 64));
+            gp.T = T2;
+            sx_arg c2[] = {{cv, (size_t)T1 * CONV * 4, NULL, 0}, {ga, (size_t)T1 * NV * 4, NULL, 0}, {gb, (size_t)T1 * NV * 4, NULL, 0},
+                           gpu_buf_arg(al), gpu_buf_arg(dt), gpu_buf_arg(sc), {oc, (size_t)T1 * NV * DV * 4, NULL, 0},
+                           gpu_bytes_arg(&gp, sizeof gp), gpu_buf_arg(h), gpu_buf_arg(sc)};
+            EXPECT_OK(qgen_ctx_run(&x, p1, c2, COUNT(c2), DV / 16, NV, 64));
+            gp.T = T;
+            for (size_t i = 0; i < (size_t)T * NV * DV; i++) split_diff += memcmp(gpu_floats(oc) + i, gpu_floats(ob) + i, 4) != 0;
+            for (size_t i = 0; i < (size_t)NV * DK * DV; i++) split_diff += memcmp(gpu_floats(sc) + i, gpu_floats(sb) + i, 4) != 0;
+            sx_buffer_release(sc), sx_buffer_release(oc);
+        }
+        dbg("gdn_step_t T %u: outputs %s gdn_step's (max rel %.2e), state %s; two chunks: %zu values differ from one\n", T,
+            so ? "equal" : "differ from", (double)eo, ss ? "equal" : "differs", split_diff);
+        // fast math may contract differently from gdn_step: rounding-level (TOL_QMATVEC_REL)
+        EXPECT(eo < TOL_QMATVEC_REL);
+        EXPECT(split_diff == 0);
+        sx_buffer *bs[] = {cv, ga, gb, al, dt, s0, sa, sb, oa, ob, h};
+        for (size_t i = 0; i < COUNT(bs); i++) sx_buffer_release(bs[i]);
+    }
+}

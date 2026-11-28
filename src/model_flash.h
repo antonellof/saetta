@@ -110,6 +110,7 @@ typedef struct {
     X(moe_group, "moe_group") X(gather_rows, "gather_rows") X(gather_rows_h, "gather_rows_h")      \
     X(swiglu_h, "swiglu_h") X(moe_combine_g, "moe_combine_g") X(mmg4, "qmm_grouped_4_32")         \
     X(moe_combine_gh, "moe_combine_gh") X(hc_add_norm_h, "hc_add_norm_h")                          \
+    X(gdn_step_t, "gdn_step_t")                                                                    \
     X(attn_split, "attn_split") X(attn_split_g, "attn_split_g") X(attn_split_gh, "attn_split_gh")  \
     X(copy_rows_h, "copy_rows_h") X(attn_merge, "attn_merge") X(mm4, "qmm_4_32") X(mm8, "qmm_8_64")
 

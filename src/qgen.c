@@ -53,6 +53,9 @@ QmmpVariant qgen_plain_variant(void) {
 static const char qmatvec_src[] = {
 #embed "kernels/qmatvec.metal"
     , 0};
+static const char gdn_dec_src[] = {
+#embed "kernels/decode.metal"
+    , 0};
 static const char qmm_mpp_src[] = {
 #embed "kernels/qmm_mpp.metal"
     , 0};
@@ -726,6 +729,47 @@ static Err experts_bench(QgenCtx *x, FILE *out) {
     return OK;
 }
 
+// ---- the Flash-Next GDN recurrence of a 4,096-token prompt chunk (SAETTA_QGEN_BENCH=gdn) -----
+
+typedef struct {
+    sx_pipeline *p;
+    sx_arg a[10];
+    size_t cols; // threadgroups per head
+} GdnRun;
+
+static void gdn_run(const void *ctx, sx_cmd *cmd) {
+    const GdnRun *r = ctx;
+    sx_cmd_dispatch(cmd, r->p, r->a, 10, r->cols, 48, 64);
+}
+
+static Err gdn_bench(QgenCtx *x, FILE *out) {
+    enum { NK = 16, NV = 48, DK = 128, DV = 128, KD = NK * DK, CONV = 2 * KD + NV * DV, T = 4096 };
+    sx_buffer *cv, *ga, *gb, *al, *dt, *s0, *st, *o, *h;
+    TRY(qgen_ctx_floats(x, (size_t)T * CONV, -0.3f, 0.3f, &cv));
+    TRY(qgen_ctx_floats(x, (size_t)T * NV, -4, 4, &ga));
+    TRY(qgen_ctx_floats(x, (size_t)T * NV, -3, 3, &gb));
+    TRY(qgen_ctx_floats(x, NV, -3, 1, &al));
+    TRY(qgen_ctx_floats(x, NV, -1, 1, &dt));
+    TRY(qgen_ctx_floats(x, (size_t)NV * DK * DV, -0.5f, 0.5f, &s0));
+    TRY(gpu_new_buffer(&x->g, (size_t)NV * DK * DV * 4, &st));
+    TRY(gpu_new_buffer(&x->g, (size_t)T * NV * DV * 4, &o));
+    TRY(gpu_new_buffer(&x->g, 16, &h));
+    static struct { uint32_t nk, nv, dk, dv, key_dim, conv_dim, T; float eps; uint32_t save, slot; } gp = {NK, NV, DK, DV, KD, CONV, T, 1e-6f, 0, 0};
+    static const char *const nm[2] = {"gdn_step", "gdn_step_t"};
+    for (int i = 0; i < 2; i++) {
+        GdnRun r = {NULL, {gpu_buf_arg(cv), gpu_buf_arg(ga), gpu_buf_arg(gb), gpu_buf_arg(al), gpu_buf_arg(dt), gpu_buf_arg(st),
+                           gpu_buf_arg(o), gpu_bytes_arg(&gp, sizeof gp), gpu_buf_arg(h), gpu_buf_arg(s0)},
+                    8};
+        TRY(qgen_ctx_pipe(x, gdn_dec_src, nm[i], &r.p));
+        double s;
+        TRY(timed(&x->g, &r, gdn_run, &s));
+        fprintf(out, "gdn %-12s T %d: %8s us per layer\n", nm[i], T, FX(s * 1e6, 1));
+    }
+    sx_buffer *bs[] = {cv, ga, gb, al, dt, s0, st, o, h};
+    for (size_t i = 0; i < COUNT(bs); i++) sx_buffer_release(bs[i]);
+    return OK;
+}
+
 Err qgen_bench(Arena *a, FILE *out) {
     QgenCtx x;
     TRY(qgen_ctx_init(a, &x));
@@ -733,6 +777,7 @@ Err qgen_bench(Arena *a, FILE *out) {
     const char *only = getenv("SAETTA_QGEN_BENCH");
     if (only && strcmp(only, "plain") == 0) return plain_bench(&x, out);
     if (only && strcmp(only, "experts") == 0) return experts_bench(&x, out);
+    if (only && strcmp(only, "gdn") == 0) return gdn_bench(&x, out);
     static const uint32_t cfgs[3][2] = {{4, 32}, {4, 64}, {5, 64}};
     static const size_t shapes[2][2] = {{6144, 2560}, {2560, 10240}}; // out x in
     sx_buffer *xb, *yb;

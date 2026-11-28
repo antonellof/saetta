@@ -7,11 +7,12 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ### Fixed
 
+- Long prompts on the models with Gated DeltaNet layers (Qwen3.8-Flash-Next, Qwen3.8-27B, Ornith-1.5): the layers' state decay is applied without the rounding of exp(g) to 32 bits, which, for the heads that keep their state over hundreds of thousands of tokens, pushed the state the same way at every token. On a 5,214-token prompt the largest layer error against the reference fell from 1.6e-4 to 7.5e-6 (Ornith-1.5-35B-A3B).
 - Numbers in tool-call arguments of earlier turns are written into the prompt the way the chat template writes them (`1e3` as `1000.0`, as a server that parses the arguments does), not as the client spelled them.
 
 ### Added
 
-- Ornith-1.5-35B-A3B (ornith-ai, MIT; a 35B mixture of experts on Qwen3.5, about 3B active), first version: `saetta download ornith-35b` (20 GB, from 32 GB of memory), served with its chat template (the Qwen3.5 one) and Qwen's XML tool calls. Ornith-1.5-122B: `saetta download ornith-122b` (70 GB, from 96 GB of memory), with its own template's spelling of tool arguments. Both checked layer by layer against a numpy reference built from the same weights. Not yet: the MTP head, prompt attention on the M5's neural accelerators, and a 5,214-token check that two layers still miss by a small margin.
+- Ornith-1.5-35B-A3B (ornith-ai, MIT; a 35B mixture of experts on Qwen3.5, about 3B active), first version: `saetta download ornith-35b` (20 GB, from 32 GB of memory), served with its chat template (the Qwen3.5 one) and Qwen's XML tool calls. Ornith-1.5-122B: `saetta download ornith-122b` (70 GB, from 96 GB of memory), with its own template's spelling of tool arguments. Both checked layer by layer against a numpy reference built from the same weights, on a 24-token and a 5,214-token prompt each. Saetta Code's per-turn effort (`thinking_token_budget`) works on both. Not yet: the MTP head (these packs do not carry it), prompt attention on the M5's neural accelerators, and the message-boundary checkpoints, tool-call grammar, file feed and read-ahead of the Qwen3.8 models.
 
 ## [0.27.0] - 2026-11-28
 

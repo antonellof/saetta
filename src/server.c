@@ -1346,7 +1346,7 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
     // thinking_token_budget above 0 on a reply that opens in the reasoning (Qwen chat format; 0 closed
     // it in the prompt)
     Budget bud = {0};
-    if (rn->has_budget && rn->think_budget > 0 && thinking && model_info(e->m)->chat == CHAT_QWEN) {
+    if (rn->has_budget && rn->think_budget > 0 && thinking && chat_is_qwen(model_info(e->m)->chat)) {
         VecU32 cl = {0};
         if (!tokenizer_encode(e->tok, S("\n</think>\n\n"), &cl) && cl.len > 0) {
             bud = (Budget){.on = true, .left = rn->think_budget, .nclose = cl.len, .tok = e->tok};
@@ -2101,7 +2101,7 @@ static Err handle(Engine *e, Arena *a, Conn *c, Req *h, Str body, Fmt fmt, Work 
     TRY(server_request_numbers(r, &rn));
     // thinking_token_budget 0 (Saetta Code's SAETTA_EFFORT=auto after a tool result): the reasoning
     // is closed in the prompt, as the template renders a reply that has none (Qwen chat format)
-    if (rn.has_budget && rn.think_budget == 0 && forced.len == 0 && model_info(e->m)->chat == CHAT_QWEN &&
+    if (rn.has_budget && rn.think_budget == 0 && forced.len == 0 && chat_is_qwen(model_info(e->m)->chat) &&
         str_ends(prompt, S("<think>\n")))
         prompt = str(arena_printf(a, "%.*s\n</think>\n\n", (int)prompt.len, prompt.ptr));
     // the only tokenizer error (TokenNotInVocab: byte-level BPE covers every byte) is the

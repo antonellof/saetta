@@ -335,6 +335,7 @@ Err model_load(Arena *arena, const Pack *pack, Gpu *g, Model **out) {
 #if CONFIG_MOE
     TRY(gpu_require_threads(pipes.moe_group, 1024));
     TRY(gpu_require_threads(pipes.moe_topk, NE)); // one thread per expert
+    TRY(gpu_require_threads(pipes.moe_topk_fixed, NE));
 #endif
 #if DENSE_ATTN_FAST
     if (!env_on("SAETTA_ATTN_SG_OLD") && attn_sg_load_27(g, &m->sg27)) {
@@ -412,6 +413,10 @@ Err model_load(Arena *arena, const Pack *pack, Gpu *g, Model **out) {
             E->eg.out_features != FF || E->eg.in_features != H || E->eu.out_features != FF || E->ed.out_features != H ||
             E->ed.in_features != FF || E->sg.out_features != SFF || E->sd.in_features != SFF)
             return "PackShapeMismatch";
+        // the expert kernels take one (bits, group) for gate, up and down (enc_gate_up, grouped_half)
+        if (E->eu.bits != E->eg.bits || E->ed.bits != E->eg.bits || E->eu.group_size != E->eg.group_size ||
+            E->ed.group_size != E->eg.group_size)
+            return "PackQuantMismatch";
 #else
         TRY(lin(arena, pack, p, "mlp.gate_proj", &L->mlp.gate));
         TRY(lin(arena, pack, p, "mlp.up_proj", &L->mlp.up));

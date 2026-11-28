@@ -862,22 +862,32 @@ Err verify_run(Arena *a, FILE *out, const char *pack_dir, const char *golden, bo
         fprintf(out,
                 "prefill, default (%s, f16 KV): worst layer rel err %s, last-token KL(ref||engine) %s, argmax %s%s\n",
                 fpath, e3(b1, fworst), e3d(b2, fkl), fbest == plast ? "equal" : "DIFFERENT", fok ? "" : "  FAIL");
-        // default decode: step by step on an f16-KV session, every greedy token and the last KL
+        // default decode: step by step on an f16-KV session, every greedy token (outside the
+        // reference's near ties, as the exact decode above) and the last KL
         model_set_fast_prefill(m, fast_available);
         Session *sd;
         FAIL_CLOSE(session_create_kv(m, &g, true, &sd));
-        size_t dbad = 0;
+        size_t dbad = 0, dskip = 0;
         float *dlog = NULL;
         for (size_t t = 0; t < ntok; t++) {
             FAIL_CLOSE(model_step(m, sd, tokens[t], &dlog));
             size_t bi = argmax_scan(dlog, vocab);
-            if (bi != (size_t)top2_argmax(top2, t)) dbad++;
+            if (bi == (size_t)top2_argmax(top2, t)) continue;
+            const JValue *ref = top2->arr.items[t];
+            const double margin = jf(json_get(ref, "top1")) - jf(json_get(ref, "top2"));
+            fmt_fixed(b1, sizeof b1, margin, 4);
+            fprintf(out, "decode, default (f16 KV): argmax differs at position %zu: engine %zu, reference %zu (margin %s)%s\n", t, bi,
+                    (size_t)top2_argmax(top2, t), b1, margin < TOL_ARGMAX_MARGIN ? ", near tie" : "");
+            if (margin < TOL_ARGMAX_MARGIN)
+                dskip++;
+            else
+                dbad++;
         }
         double dkl = kl(ls + (npos - 1) * vocab, dlog, vocab);
         bool dok = dbad == 0 && dkl <= TOL_PREFILL_FAST_KL;
         ok = ok && dok;
-        fprintf(out, "decode, default (f16 KV): greedy %zu/%zu equal, last-token KL %s%s\n", ntok - dbad, ntok,
-                e3d(b1, dkl), dok ? "" : "  FAIL");
+        fprintf(out, "decode, default (f16 KV): greedy %zu/%zu equal, %zu near ties skipped, last-token KL %s%s\n", ntok - dbad - dskip,
+                ntok, dskip, e3d(b1, dkl), dok ? "" : "  FAIL");
         // speculative verification chunk: logits of every position from one chunk
         Session *sv;
         FAIL_CLOSE(session_create_kv(m, &g, true, &sv));

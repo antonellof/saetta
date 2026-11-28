@@ -40,6 +40,8 @@ typedef struct {
     StrMap quant;
     bool has_quant_default;
     Quant quant_default;
+    // pack_preread_start's state: 0 not started, 1 reading, 2 done (atomic access only)
+    int preread;
 } Pack;
 // A zero Pack ((Pack){0}) is an empty pack with no files (gpu_init on it gives a bare device).
 
@@ -64,6 +66,16 @@ static inline const uint8_t *pack_data(const Pack *p, const TensorInfo *t) {
 // the config declares for that module. Errors: "MissingTensor", "BadQuantShape",
 // "NoSpaceLeft" (name over 1 KB).
 Err pack_linear(const Pack *p, Str module, Linear *out);
+
+// Reads the bytes of every tensor whose name contains substr once, on background threads
+// (4 readers, 8 MiB preads, about the SSD's sequential speed), so that their file pages are in
+// macOS's cache before the CPU reads them a row at a time (Flash-Next's n-gram table: 32 GB, 16
+// random rows per token, otherwise read from the SSD by page faults as prompts touch them). The
+// pages stay clean and reclaimable. Returns at once; false when nothing matched or the threads
+// could not start.
+bool pack_preread_start(Pack *p, const char *substr);
+// True once that read has finished (every matching page went through the cache once).
+static inline bool pack_preread_done(const Pack *p) { return __atomic_load_n(&p->preread, __ATOMIC_ACQUIRE) == 2; }
 
 // Compiled-in quantization: the first config_quant_overrides suffix module ends with, else
 // the default bits and group size.

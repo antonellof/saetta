@@ -37,7 +37,7 @@
     "description": "Saetta is a local coding agent in C that runs Qwen3.8 and Inkling 2 Mini coding models in its own process on Apple Silicon Macs. Its open-source inference engine, in C and hand-written Metal, also serves Claude Code, pi and opencode.",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "macOS 26 or later, Apple Silicon (M1 or later), 32 GB of memory or more",
-    "softwareVersion": "0.27.0",
+    "softwareVersion": "0.28.0",
     "license": "https://opensource.org/licenses/MIT",
     "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
     "downloadUrl": "https://github.com/antonellof/saetta/releases/latest",
@@ -150,14 +150,14 @@
     <div class="wrap">
       <a class="brand" href="#top">
         <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><path d="M18.5 3 7 18h7.5L12 29l13-16h-7.8z" fill="currentColor"/></svg>
-        Saetta <span class="ver">v0.27.0</span>
+        Saetta <span class="ver">v0.28.0</span>
       </a>
       <nav class="links">
         <a href="#models">Models</a>
         <a href="#features">Agent</a>
         <a href="/docs/">Docs</a>
         <a class="hide-sm" href="#agents">Other agents</a>
-        <a class="hide-sm" href="#benchmarks">Benchmarks</a>
+        <a href="#performance">Performance</a>
         <a class="hide-sm" href="#faq">FAQ</a>
         <a href="https://github.com/antonellof/saetta" aria-label="GitHub">
           <svg width="18" height="18" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
@@ -173,7 +173,7 @@
     <section class="hero">
       <canvas id="hero-bg" class="hero-bg" aria-hidden="true"></canvas>
       <div class="wrap">
-        <a class="pill" href="/docs/changelog/">New in Saetta 0.27.0: Saetta Code thinks only where it helps, 40% faster per task <span aria-hidden="true">&rarr;</span></a>
+        <a class="pill" href="/docs/changelog/">New in Saetta 0.28.0: faster prompt reading and speculation, ahead of Strata on long prompts <span aria-hidden="true">&rarr;</span></a>
         <h1>Saetta: a local coding agent with built-in inference.</h1>
         <p class="lede">A fully native local coding agent in C, combining an inference engine and agent harness in a single runtime, with no Python, Node or server. A port of pi, built for Apple Silicon (M1 or later with 32 GB of memory or more), running Qwen3.8 and Inkling 2 Mini.</p>
         <div class="code hero-cmd install">
@@ -222,6 +222,24 @@ saetta serve coder       <span class="c"># http://127.0.0.1:8080/v1</span></pre>
         <span class="chip">32 GB or more</span>
       </div>
     </div>
+
+    <section class="block" id="tour">
+      <div class="wrap">
+        <span class="eyebrow">Tour</span>
+        <h2>See what Saetta does</h2>
+        <div class="carousel" aria-roledescription="carousel" aria-label="Saetta tour">
+          <figure class="slide on" aria-roledescription="slide" aria-label="1 of 6"><img src="/assets/tour/cover.jpg" alt="Saetta, the coding agent with the model inside: 1.6 times faster than pi, no servers, 3.5 times less memory than mlx-lm" width="1270" height="760"></figure>
+          <figure class="slide" aria-roledescription="slide" aria-label="2 of 6"><img src="/assets/tour/slide-1.jpg" alt="Saetta: the agent and the model in one C binary; 1.6 times faster than pi on the same model, 1.8 times faster with the model inside the agent, 3.5 times less memory than mlx-lm" width="1270" height="760" loading="lazy"></figure>
+          <figure class="slide" aria-roledescription="slide" aria-label="3 of 6"><img src="/assets/tour/slide-2.jpg" alt="Same model, less waiting: 30 coding tasks in 489.6 s against 775.2 s for pi; a 15-turn session in 89.8 s with the model inside against 166.0 s over HTTP" width="1270" height="760" loading="lazy"></figure>
+          <figure class="slide" aria-roledescription="slide" aria-label="4 of 6"><img src="/assets/tour/slide-3.jpg" alt="The same agent session against other engines: Saetta 279.0 s against mlx-lm 289.9 s on Qwen3.8-27B, 617.2 s against llama.cpp 789.8 s on Inkling 2 Mini, 118.1 s against Strata 130.3 s on Flash-Next" width="1270" height="760" loading="lazy"></figure>
+          <figure class="slide" aria-roledescription="slide" aria-label="5 of 6"><img src="/assets/tour/slide-4.jpg" alt="/monitor: speed, GPU load and memory live, prompt cache reuse, speculative decoding, sessions resumed in a fraction of a second" width="1270" height="760" loading="lazy"></figure>
+          <figure class="slide" aria-roledescription="slide" aria-label="6 of 6"><img src="/assets/tour/slide-5.jpg" alt="Any Apple Silicon Mac with 32 GB or more: install in one line, Qwen3.8 and Inkling 2 Mini, open source under MIT" width="1270" height="760" loading="lazy"></figure>
+          <button class="cnav prev" aria-label="Previous slide">&#8249;</button>
+          <button class="cnav next" aria-label="Next slide">&#8250;</button>
+          <div class="dots"><button class="dot on" aria-label="Slide 1"></button><button class="dot" aria-label="Slide 2"></button><button class="dot" aria-label="Slide 3"></button><button class="dot" aria-label="Slide 4"></button><button class="dot" aria-label="Slide 5"></button><button class="dot" aria-label="Slide 6"></button></div>
+        </div>
+      </div>
+    </section>
 
     <section class="block" id="models">
       <div class="wrap">
@@ -382,7 +400,7 @@ saetta serve coder       <span class="c"># http://127.0.0.1:8080/v1</span></pre>
       <section class="feature" id="pi">
         <div class="wrap">
           <h2>The same setup as pi</h2>
-          <p class="sub">Saetta Code, the agent in the <code>saetta</code> binary, is a port of the <a href="https://pi.dev">pi</a> coding agent 1.5.2 (MIT): one 2.3 MB binary with no Node.js and no Python. It reads and writes pi's <code>settings.json</code>, <code>models.json</code>, <code>trust.json</code> and <code>mcp.json</code> (in <code>~/.pi/agent</code> with <code>saetta code</code>; <code>saetta start code</code> keeps its own copy in <code>~/.saetta/pi</code>). Its requests and session files match pi's byte for byte on 63 recorded scenarios, its screens are compared with pi's on 75, and its rpc mode with pi's on 12.</p>
+          <p class="sub">Saetta Code, the agent in the <code>saetta</code> binary, is a port of the <a href="https://pi.dev">pi</a> coding agent 1.5.2 (MIT): one 3 MB binary with no Node.js and no Python. It reads and writes pi's <code>settings.json</code>, <code>models.json</code>, <code>trust.json</code> and <code>mcp.json</code> (in <code>~/.pi/agent</code> with <code>saetta code</code>; <code>saetta start code</code> keeps its own copy in <code>~/.saetta/pi</code>). Its requests and session files match pi's byte for byte on 63 recorded scenarios, its screens are compared with pi's on 75, and its rpc mode with pi's on 12.</p>
           <div class="qs">
             <div class="code">
               <div class="code-head"><span>run it</span><button class="copy" type="button" data-copy="c3" aria-label="Copy" title="Copy"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>
@@ -423,7 +441,7 @@ saetta code --mode json -p "list the TODOs"</pre>
           <div class="nope">
             <div><h3>Inkling sessions saved</h3><p>The engine's state saved with each Inkling 2 Mini session too, as it already is for Qwen, so a resumed session does not read its prompt again.</p></div>
             <div><h3>Your draft read ahead</h3><p>Tool output is already read while the tool runs; next, your draft read by the model while you type.</p></div>
-            <div><h3>Inkling at full speed</h3><p>Inkling 2 Mini already reads prompts on the M5's tensor ops; next, the last 19% to Strata there and a cheaper DSpark verify pass.</p></div>
+            <div><h3>Inkling at full speed</h3><p>Inkling 2 Mini already reads prompts faster than Strata; next, its sessions saved like Qwen's and a cheaper DSpark verify pass.</p></div>
             <div><h3>A sandbox for commands</h3><p>The agent's commands and file tools confined to the project by macOS's Seatbelt.</p></div>
           </div>
         </div>
@@ -482,20 +500,77 @@ saetta code --mode json -p "list the TODOs"</pre>
       </div>
     </section>
 
-    <section class="block" id="benchmarks">
+    <section class="block" id="performance">
+      <span id="benchmarks"></span>
       <div class="wrap">
-        <span class="eyebrow">Benchmarks</span>
-        <h2>Engine speed on an M5 Max</h2>
-        <p class="sub">On an M5 Max with 128 GB, through the HTTP API that Claude Code, pi and opencode use: cold prompts of 4K to 64K tokens, follow-up turns and a tool-call edit. M1 to M4 are not measured yet.</p>
+        <span class="eyebrow">Performance</span>
+        <h2>Measured on an M5 Max, against the engines people use</h2>
+        <p class="sub">Every number is a measured run on an M5 Max with 128 GB; the best result in each chart is marked. M1 to M4 are not measured on real hardware yet.</p>
+        <h3 class="subhead">Saetta Code as an agent</h3>
+        <p class="sub">What the project is measured on: seconds for a whole agent task or session, Coder pack, single runs (2026-11-27 and 28). pi 1.5.2 talks to <code>saetta serve</code> on the same pack; the session has 15 turns with restarts, a fork and a retry.</p>
+        <div class="charts" style="margin-bottom: 16px">
+          <figure class="chart">
+            <h3>30 coding tasks <span class="better">&darr; lower is better</span></h3>
+            <p class="cap">total seconds, greedy</p>
+            <div class="legend"><span><i class="f-a"></i>Saetta Code</span><span><i class="f-g"></i>other setups</span></div>
+            <div class="rows" style="--max: 900">
+              <div class="row win"><span class="name">Saetta Code 0.27</span><span class="track"><span class="fill f-a" style="--v: 489.6"></span>489.6 s <b class="best">best</b></span></div>
+              <div class="row"><span class="name">pi 1.5.2</span><span class="track"><span class="fill f-g" style="--v: 775.2"></span>775.2 s</span></div>
+              <div class="row"><span class="name">Saetta Code 0.26</span><span class="track"><span class="fill f-g" style="--v: 818.6"></span>818.6 s</span></div>
+            </div>
+          </figure>
+          <figure class="chart">
+            <h3>Agent session <span class="better">&darr; lower is better</span></h3>
+            <p class="cap">seconds</p>
+            <div class="legend"><span><i class="f-a"></i>Saetta Code</span><span><i class="f-g"></i>other setups</span></div>
+            <div class="rows" style="--max: 270">
+              <div class="row win"><span class="name">in one process</span><span class="track"><span class="fill f-a" style="--v: 89.8"></span>89.8 s <b class="best">best</b></span></div>
+              <div class="row"><span class="name">HTTP, server up</span><span class="track"><span class="fill f-g" style="--v: 166.0"></span>166.0 s</span></div>
+              <div class="row"><span class="name">HTTP, restarted</span><span class="track"><span class="fill f-g" style="--v: 255.3"></span>255.3 s</span></div>
+            </div>
+          </figure>
+        </div>
+        <div class="charts" style="margin-bottom: 28px">
+          <figure class="chart">
+            <h3>The same session, other engines <span class="better">&darr; lower is better</span></h3>
+            <p class="cap">seconds; pi talks to the other engine's server</p>
+            <div class="legend"><span><i class="f-a"></i>Saetta</span><span><i class="f-g"></i>other engines</span></div>
+            <div class="rows" style="--max: 800">
+              <div class="group">Qwen3.8-27B, same weights</div>
+              <div class="row win"><span class="name">Saetta Code</span><span class="track"><span class="fill f-a" style="--v: 279.0"></span>279.0 s <b class="best">best</b></span></div>
+              <div class="row"><span class="name">pi on mlx-lm</span><span class="track"><span class="fill f-g" style="--v: 289.9"></span>289.9 s</span></div>
+              <div class="group">Inkling 2 Mini</div>
+              <div class="row win"><span class="name">Saetta Code</span><span class="track"><span class="fill f-a" style="--v: 617.2"></span>617.2 s <b class="best">best</b></span></div>
+              <div class="row"><span class="name">pi on llama.cpp</span><span class="track"><span class="fill f-g" style="--v: 789.8"></span>789.8 s</span></div>
+            </div>
+          </figure>
+          <figure class="chart">
+            <h3>Flash-Next full against Strata <span class="better">&darr; lower is better</span></h3>
+            <p class="cap">seconds, each engine with its own weights</p>
+            <div class="legend"><span><i class="f-a"></i>Saetta</span><span><i class="f-g"></i>other engines</span></div>
+            <div class="rows" style="--max: 140">
+              <div class="group">Session</div>
+              <div class="row win"><span class="name">Saetta Code</span><span class="track"><span class="fill f-a" style="--v: 118.1"></span>118.1 s <b class="best">best</b></span></div>
+              <div class="row"><span class="name">pi on Strata</span><span class="track"><span class="fill f-g" style="--v: 130.3"></span>130.3 s</span></div>
+              <div class="group">One edit</div>
+              <div class="row"><span class="name">Saetta Code</span><span class="track"><span class="fill f-a" style="--v: 86.4"></span>86.4 s</span></div>
+              <div class="row win"><span class="name">pi on Strata</span><span class="track"><span class="fill f-g" style="--v: 68.5"></span>68.5 s <b class="best">best</b></span></div>
+            </div>
+          </figure>
+        </div>
+        <p class="note" style="margin: -16px 0 28px">Since 0.27 Saetta Code reasons in full only on the turn you start and after a failed tool call: the same 29 of 30 tasks passed in 40% less time (<code>SAETTA_EFFORT=off</code> turns it off). On the 27B, mlx-lm used 96.6 GB of memory where Saetta used 27.5 GB. 27B: median of 2 to 3 runs; the others are single runs. Strata is still faster on a single edit. Details: <a href="/docs/integration-eval/">Integration evaluation</a>.</p>
+        <h3 class="subhead">First token against Strata, Qwen3.8-Flash-Next</h3>
+        <p class="sub">The full pack against Strata on UD-Q4_K_XL, single runs (2026-11-28). A follow-up turn is a tie: 0.184 s against 0.186.</p>
+        <p style="margin: 0 0 28px"><img src="/assets/perf/ttft.svg" alt="Time to the first token, Qwen3.8-Flash-Next full pack against Strata: 4K 1.77 against 1.90 s, 16K 8.50 against 8.88, 64K 38.4 against 39.8, first agent turn 8.29 against 9.07, edit 9.66 against 10.25" style="width: 100%; height: auto; border-radius: 12px" loading="lazy"></p>
         <h3 class="subhead">Inkling 2 Mini: Saetta, llama.cpp and Strata</h3>
         <p class="sub">The same 4,096-token prompt and 128 answer tokens on an M5 Max, median of 3 interleaved runs (2026-11-27). Each engine uses its own 4-bit or lossless weights: Saetta the mlx-community 4-bit pack (17 GB), llama.cpp Unsloth's UD-Q4_K_XL (17.6 GB), Strata its lossless SQ-20 (19.3 GB).</p>
         <div class="charts" style="margin-bottom: 28px">
           <figure class="chart">
-            <h3>Answering</h3>
-            <p class="cap">tokens per second, higher is better</p>
+            <h3>Answering <span class="better">&uarr; higher is better</span></h3>
+            <p class="cap">tokens per second</p>
             <div class="legend"><span><i class="f-a"></i>Saetta</span><span><i class="f-g"></i>other engines</span></div>
             <div class="rows" style="--max: 90">
-              <div class="row"><span class="name">Saetta, lookup</span><span class="track"><span class="fill f-a" style="--v: 71.5"></span>71.5</span></div>
+              <div class="row win"><span class="name">Saetta, lookup</span><span class="track"><span class="fill f-a" style="--v: 71.5"></span>71.5 <b class="best">best</b></span></div>
               <div class="row"><span class="name">Saetta</span><span class="track"><span class="fill f-a" style="--v: 58.7"></span>58.7</span></div>
               <div class="row"><span class="name">Strata</span><span class="track"><span class="fill f-g" style="--v: 54.2"></span>54.2</span></div>
               <div class="row"><span class="name">llama.cpp</span><span class="track"><span class="fill f-g" style="--v: 47.3"></span>47.3</span></div>
@@ -503,21 +578,23 @@ saetta code --mode json -p "list the TODOs"</pre>
             </div>
           </figure>
           <figure class="chart">
-            <h3>Prompt reading</h3>
-            <p class="cap">prompt tokens per second, higher is better</p>
+            <h3>Prompt reading <span class="better">&uarr; higher is better</span></h3>
+            <p class="cap">prompt tokens per second</p>
             <div class="legend"><span><i class="f-a"></i>Saetta</span><span><i class="f-g"></i>other engines</span></div>
             <div class="rows" style="--max: 3000">
-              <div class="row"><span class="name">Strata</span><span class="track"><span class="fill f-g" style="--v: 2963"></span>2,963</span></div>
-              <div class="row"><span class="name">Saetta</span><span class="track"><span class="fill f-a" style="--v: 2396"></span>2,396</span></div>
-              <div class="row"><span class="name">llama.cpp</span><span class="track"><span class="fill f-g" style="--v: 685"></span>685</span></div>
+              <div class="row win"><span class="name">Saetta 0.28</span><span class="track"><span class="fill f-a" style="--v: 2707"></span>2,707 <b class="best">best</b></span></div>
+              <div class="row"><span class="name">Strata</span><span class="track"><span class="fill f-g" style="--v: 2602"></span>2,602</span></div>
+                            <div class="row"><span class="name">llama.cpp</span><span class="track"><span class="fill f-g" style="--v: 685"></span>685</span></div>
             </div>
           </figure>
         </div>
-        <p class="note" style="margin: -16px 0 28px">Since 0.22 Saetta reads Inkling prompts on the M5's tensor ops, 5 times faster than 0.21. Prompt lookup's gain depends on the prompt, and Strata's DSpark row ran on its synthetic benchmark prompt.</p>
+        <p class="note" style="margin: -16px 0 28px">Since 0.28 Saetta reads Inkling prompts faster than Strata at its correct 1,024-token chunk (median of 5, 2026-11-28; its 2,048-token chunk overwrites its sliding window). Prompt lookup's gain depends on the prompt, and Strata's DSpark row ran on its synthetic benchmark prompt.</p>
+        <h3 class="subhead">Engine speed: Qwen3.8</h3>
+        <p class="sub">Through the HTTP API that Claude Code, pi and opencode use: cold prompts of 4K to 64K tokens, follow-up turns and a tool-call edit.</p>
         <div class="charts">
           <figure class="chart">
-            <h3>Prompt reading</h3>
-            <p class="cap">prompt tokens per second to the first token, higher is better</p>
+            <h3>Prompt reading <span class="better">&uarr; higher is better</span></h3>
+            <p class="cap">prompt tokens per second to the first token</p>
             <div class="legend"><span><i class="f-a"></i>Flash-Next Coder</span><span><i class="f-a2"></i>Flash-Next full</span><span><i class="f-o"></i>Qwen3.8-27B</span></div>
             <div class="rows" style="--max: 2000">
               <div class="row"><span class="name">Coder, 4K</span><span class="track"><span class="fill f-a" style="--v: 1656"></span>1,656</span></div>
@@ -531,8 +608,8 @@ saetta code --mode json -p "list the TODOs"</pre>
             <div class="axis">tokens/s, from 0</div>
           </figure>
           <figure class="chart">
-            <h3>Answer speed</h3>
-            <p class="cap">tokens per second while answering, higher is better</p>
+            <h3>Answer speed <span class="better">&uarr; higher is better</span></h3>
+            <p class="cap">tokens per second while answering</p>
             <div class="legend"><span><i class="f-a"></i>Flash-Next Coder</span><span><i class="f-a2"></i>Flash-Next full</span><span><i class="f-o"></i>Qwen3.8-27B</span></div>
             <div class="rows" style="--max: 145">
               <div class="row"><span class="name">Coder, code edit</span><span class="track"><span class="fill f-a" style="--v: 139"></span>139</span></div>
@@ -673,7 +750,7 @@ logits       max rel err 6.7e-7</pre>
     </div>
   </footer>
 
-  <script src="/app.js" defer></script>
+  <script src="/app.js?v=tour" defer></script>
   <script src="/hero.js" defer></script>
 </body>
 </html>

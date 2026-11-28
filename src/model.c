@@ -209,6 +209,7 @@ static Err gen_load(Gpu *g, Gen *r) {
     if (gpu_pipeline(g, qgen_mpp_src, "dq_f16_gen", &r->dq)) r->dq = NULL;
     if (gpu_pipeline(g, qgen_mpp_src, "qmmh_gen", &r->qmmh)) r->qmmh = NULL;
     if (gpu_pipeline(g, qgen_mpp_src, "qmmh_g_gen", &r->qmmh_g)) r->qmmh_g = NULL;
+    if (gpu_pipeline(g, qgen_mpp_src, "qmmh_gu_g_gen", &r->qmmh_gu_g)) r->qmmh_gu_g = NULL;
     return OK;
 }
 
@@ -261,12 +262,16 @@ Err model_load(Arena *arena, const Pack *pack, Gpu *g, Model **out) {
             }
             Mpp mp = {.dense = dn};
             TRY(gpu_pipeline(g, mpp_src, "qmmh_g_4_32", &mp.grouped));
+            if (gpu_pipeline(g, mpp_src, "qmmh_gu_g_4_32", &mp.grouped_gu)) mp.grouped_gu = NULL;
+            if (gpu_pipeline(g, mpp_src, "split_half", &mp.split_half) || gpu_pipeline(g, mpp_src, "ix_score_mma", &mp.ix_mma))
+                mp.split_half = mp.ix_mma = NULL;
             TRY(gpu_pipeline(g, mpp_src, "to_half", &mp.to_half));
             mp.qsa = getenv("SAETTA_QSA_SIMD") != NULL ? NULL : qsa;
             if (getenv("SAETTA_DENSE_FUSED") == NULL) {
                 if (gpu_pipeline(g, mpp_src, "dq_f16_4_32", &mp.dq)) mp.dq = NULL;
                 if (gpu_pipeline(g, mpp_src, "dq_bf16_f16", &mp.dq_bf16)) mp.dq_bf16 = NULL;
                 if (gpu_pipeline(g, mpp_src, "mmh_dense", &mp.mmh)) mp.mmh = NULL;
+                if (gpu_pipeline(g, mpp_src, "mmh_dense_pair", &mp.mmh_pair)) mp.mmh_pair = NULL;
                 if (mp.dq == NULL || mp.mmh == NULL) {
                     dbg("model: f16 GEMM path unavailable, dense prompt matmuls stay fused\n");
                     mp.dq = NULL;
@@ -316,7 +321,8 @@ Err model_load(Arena *arena, const Pack *pack, Gpu *g, Model **out) {
         }
     }
     // the kernels dispatched above 384 threads (the M1/M2 floor at high register use)
-    sx_pipeline *const big[] = {pipes.ix_select, pipes.ix_select_rx, pipes.ix_select_t, pipes.moe_group, pipes.hc_add_norm};
+    sx_pipeline *const big[] = {pipes.ix_select, pipes.ix_select_rx, pipes.ix_select_t, pipes.ix_select_rx_t, pipes.moe_group,
+                                pipes.hc_add_norm};
     for (size_t i = 0; i < COUNT(big); i++) TRY(gpu_require_threads(big[i], 1024));
     TRY(gpu_require_threads(pipes.moe_topk, CONFIG_NUM_EXPERTS)); // one thread per expert (trunk and MTP head)
     if (getenv("SAETTA_ATTN_SG_OLD") == NULL && attn_sg_load_fn(g, &m->attn_sg)) {
@@ -527,9 +533,10 @@ static void skip_init(void) {
     skip.ix = strstr(v, "ix") != NULL;
 }
 
-#define NGEN 14
+#define NGEN 15
 static const char *const gen_names[NGEN] = {"mv",   "expert", "multi", "gate_up",     "gate_up_sh", "down_sh", "up_mix",
-                                            "rows1", "rows",  "qmm",   "qmm_grouped", "dq",         "qmmh",    "qmmh_g"};
+                                            "rows1", "rows",  "qmm",   "qmm_grouped", "dq",         "qmmh",    "qmmh_g",
+                                            "qmmh_gu_g"};
 // Field index of p in Gen, or -1.
 static int gen_index(const Gen *g, const sx_pipeline *p) {
     if (g->mv == p) return 0;
@@ -549,6 +556,7 @@ static int gen_index(const Gen *g, const sx_pipeline *p) {
     if (g->dq == p) return 11;
     if (g->qmmh == p) return 12;
     if (g->qmmh_g == p) return 13;
+    if (g->qmmh_gu_g == p) return 14;
     return -1;
 }
 
@@ -603,7 +611,10 @@ void model_prof_reset(void) {
 static void prof_add(Model *m, sx_pipeline *p, double s) {
     if (m->mpp) {
         const Mpp *mp = m->mpp;
-        int k = (p == mp->dense || p == mp->mmh) ? 0 : p == mp->grouped ? 1 : (p == mp->to_half || p == mp->dq) ? 2 : -1;
+        int k = (p == mp->dense || p == mp->mmh || p == mp->mmh_pair) ? 0
+                : (p == mp->grouped || p == mp->grouped_gu)           ? 1
+                : (p == mp->to_half || p == mp->dq)                   ? 2
+                                                                      : -1;
         if (k >= 0) {
             prof.mpp_secs[k] += s;
             prof.mpp_count[k] += 1;
@@ -1194,6 +1205,54 @@ static void enc_out_writes_range(Enc *e, sx_arg y, size_t n) {
         e->xh_set = false;
 }
 
+// The accelerator grouped matmul with its half input already at xh (enc_mm_grouped's fast path).
+static void enc_mm_grouped_h(Enc *e, const Linear *l, sx_arg xh, sx_arg y, size_t T) {
+    Model *m = e->m;
+    sx_buffer *b = m->bscratch;
+    uint32_t dims[3] = {(uint32_t)l->in_features, (uint32_t)l->out_features, (uint32_t)(T * TOPK)};
+    uint32_t stride[2] = {xstride(m, l, 0), xstride(m, l, 1)};
+    uint32_t sh[3];
+    sx_arg args[11] = {XARGS(l, sh), xh, y, gpu_bytes_arg(dims, 12), gpu_bytes_arg(sh, 12), barg(b, B_gtiles), barg(b, B_gnt),
+                       gpu_bytes_arg(stride, 8)};
+    if (!is4_32(l)) {
+        uint32_t q[2] = {l->bits, l->group_size};
+        args[10] = BYTES(q);
+        enc_d(e, m->gen->qmmh_g, args, 11, dims[1] / 64, (T * TOPK + 63) / 64 + NE, 128);
+    } else
+        enc_d(e, m->mpp->grouped, args, 10, dims[1] / 64, (T * TOPK + 63) / 64 + NE, 128);
+    enc_out_writes_range(e, y, T * TOPK * dims[1]);
+}
+
+// The routed experts' gate and up of a prompt chunk with SwiGLU in one dispatch (qmmh_gu_g_*),
+// from the gathered half rows in B.xh into h, half [T * TOPK][FF]; false (nothing encoded) when
+// the kernel is missing or SAETTA_GU_SPLIT=1 (two matmuls and swiglu_h).
+static bool enc_gate_up_grouped(Enc *e, const Linear *g, const Linear *u, sx_arg h, size_t T) {
+    Model *m = e->m;
+    static int split = -1;
+    if (split < 0) split = getenv("SAETTA_GU_SPLIT") != NULL && strcmp(getenv("SAETTA_GU_SPLIT"), "0") != 0;
+    bool fast = is4_32(g) && is4_32(u);
+    sx_pipeline *p = fast ? m->mpp->grouped_gu : m->gen ? m->gen->qmmh_gu_g : NULL;
+    if (split || p == NULL || g->in_features != u->in_features || g->out_features != u->out_features || g->out_features % 64)
+        return false;
+    if (skip.experts) return true;
+    sx_buffer *b = m->bscratch;
+    uint32_t dims[3] = {(uint32_t)g->in_features, (uint32_t)g->out_features, (uint32_t)(T * TOPK)};
+    uint32_t sh[6];
+    uint32_t st4[4] = {xstride(m, g, 0), xstride(m, g, 1), xstride(m, u, 0), xstride(m, u, 1)};
+    uint32_t q[4] = {g->bits, g->group_size, u->bits, u->group_size};
+    sx_arg args[14] = {xarg(m, g, 0, &sh[0]), xarg(m, g, 1, &sh[1]), xarg(m, g, 2, &sh[2]), xarg(m, u, 0, &sh[3]),
+                       xarg(m, u, 1, &sh[4]),  xarg(m, u, 2, &sh[5]),  barg(b, B_xh),         h,
+                       gpu_bytes_arg(dims, 12), gpu_bytes_arg(sh, 24), barg(b, B_gtiles),      barg(b, B_gnt),
+                       fast ? gpu_bytes_arg(st4, 8) : gpu_bytes_arg(st4, 16), gpu_bytes_arg(q, 16)};
+    if (fast && st4[0] == st4[2] && st4[1] == st4[3])
+        enc_d(e, p, args, 13, dims[1] / 64, (T * TOPK + 63) / 64 + NE, 128);
+    else if (!fast)
+        enc_d(e, p, args, 14, dims[1] / 64, (T * TOPK + 63) / 64 + NE, 128);
+    else
+        return false;
+    return true;
+}
+
 // Grouped expert matmul over the tile table of moe_group (T tokens, TOPK slots each).
 static void enc_mm_grouped(Enc *e, const Linear *l, sx_arg x, sx_arg y, size_t T) {
     if (skip.experts) return;
@@ -1236,6 +1295,51 @@ static void enc_mm_grouped(Enc *e, const Linear *l, sx_arg x, sx_arg y, size_t T
         return;
     }
     enc_d(e, m->p.mmg4, args, 10, (dims[1] + 31) / 32, (T * TOPK + 31) / 32 + NE, 128);
+}
+
+// Whether a prompt chunk's matmul with l unpacks W to f16 in B.wh for the f16 GEMM (enc_mm).
+static bool unpacks_f16(const Model *m, const Linear *l, size_t T) {
+    if (T <= SMALL || !m->fast_prefill || l->bits == 16 || (l->bits == 8 && l->out_features <= 512)) return false;
+    const Mpp *mp = m->mpp;
+    return mp->mmh && (size_t)l->in_features * l->out_features <= 12288 * 2560 && (is4_32(l) || (m->gen && m->gen->dq));
+}
+
+// W of l unpacked to f16 into B.wh from row row0 on (rows of in_features halves).
+static void enc_unpack_f16(Enc *e, const Linear *l, size_t row0) {
+    Model *m = e->m;
+    uint32_t sh[3], dq[2] = {(uint32_t)l->in_features, (uint32_t)l->out_features};
+    sx_arg w = TARG(l->weight, &sh[0]), sc = TARG(l->scales, &sh[1]), bi = TARG(l->biases, &sh[2]);
+    sx_arg dst = barg(m->bscratch, B_wh + row0 * l->in_features / 2);
+    if (!is4_32(l)) {
+        uint32_t q[2] = {l->bits, l->group_size};
+        sx_arg a[] = {w, sc, bi, dst, gpu_bytes_arg(dq, 8), gpu_bytes_arg(sh, 12), BYTES(q)};
+        D1(e, m->gen->dq, a, (size_t)dq[1] * dq[0] / 8);
+    } else {
+        sx_arg a[] = {w, sc, bi, dst, gpu_bytes_arg(dq, 8), gpu_bytes_arg(sh, 12)};
+        D1(e, m->mpp->dq, a, (size_t)dq[1] * dq[0] / 8);
+    }
+}
+
+// Y0 = X a^T and Y1 = X b^T for a prompt chunk, both unpacked into B.wh and run in one dispatch
+// (mmh_dense_pair: each tile as enc_mm's GEMM computes it); false (nothing encoded) when either
+// takes another path. SAETTA_PAIR_OFF=1 keeps two matmuls.
+static bool enc_mm_pair(Enc *e, const Linear *a, const Linear *b, sx_arg x, sx_arg y0, sx_arg y1, size_t T) {
+    Model *m = e->m;
+    static int off = -1;
+    if (off < 0) off = getenv("SAETTA_PAIR_OFF") != NULL && strcmp(getenv("SAETTA_PAIR_OFF"), "0") != 0;
+    if (off || skip.dense || m->mpp == NULL || m->mpp->mmh_pair == NULL || a->in_features != b->in_features ||
+        !unpacks_f16(m, a, T) || !unpacks_f16(m, b, T) ||
+        (size_t)a->in_features * (a->out_features + b->out_features) > 12288 * 2560)
+        return false;
+    enc_to_half(e, x, T * (size_t)a->in_features);
+    enc_unpack_f16(e, a, 0);
+    enc_unpack_f16(e, b, a->out_features);
+    uint32_t dims[4] = {(uint32_t)a->in_features, (uint32_t)a->out_features, (uint32_t)b->out_features, (uint32_t)T};
+    sx_arg c[] = {barg(m->bscratch, B_xh), barg(m->bscratch, B_wh), y0, y1, gpu_bytes_arg(dims, 16)};
+    D(e, m->mpp->mmh_pair, c, (dims[1] + 31) / 32 + (dims[2] + 31) / 32, (T + 63) / 64, 32);
+    enc_out_writes_range(e, y0, T * dims[1]);
+    enc_out_writes_range(e, y1, T * dims[2]);
+    return true;
 }
 
 // Y[T][out] = X[T][in] W^T
@@ -1350,9 +1454,12 @@ static void enc_mm(Enc *e, const Linear *l, sx_arg x, sx_arg y, size_t T) {
 static void enc_residual_t(Enc *e, const Residual *R, size_t T) {
     sx_buffer *b = e->m->bscratch;
     enc_normw(e, barg(b, B_X), R->norm, barg(b, B_xn), T * HC, H, H, H, H, true, HC);
-    enc_mm(e, &R->down, barg(b, B_xn), barg(b, B_low), T);
-    // inject reads xn too: right after down, while its half copy is still cached
-    if (R->has_inject) enc_mm(e, &R->inject, barg(b, B_xn), barg(b, B_r), T);
+    // down and inject read xn: one dispatch when both take the f16 GEMM, else inject right after
+    // down, while its half copy is still cached
+    if (!R->has_inject || !enc_mm_pair(e, &R->down, &R->inject, barg(b, B_xn), barg(b, B_low), barg(b, B_r), T)) {
+        enc_mm(e, &R->down, barg(b, B_xn), barg(b, B_low), T);
+        if (R->has_inject) enc_mm(e, &R->inject, barg(b, B_xn), barg(b, B_r), T);
+    }
     uint32_t n = (uint32_t)(T * LOW);
     float scale = 1.0f / (float)HC;
     sx_arg a[] = {barg(b, B_low), BYTES(n), BYTES(scale)};
@@ -1403,8 +1510,10 @@ static void enc_gdn_t(Enc *e, const Gdn *G, Session *s, size_t T) {
     uint32_t qk[4] = {(uint32_t)NK, (uint32_t)DK, (uint32_t)KD, (uint32_t)CONV};
     sx_arg c[] = {barg(b, B_conv), gpu_bytes_arg(qk, 16)};
     D(e, m->p.gdn_qknorm, c, 2 * NK * T, 1, DK);
+    // save 2: the states after every token but the last (the live state is that one; session_roll_to
+    // to the chunk's end keeps it)
     GdnP gp = {(uint32_t)NK, (uint32_t)NV, (uint32_t)DK, (uint32_t)DV, (uint32_t)KD, (uint32_t)CONV, (uint32_t)T, EPS,
-               s->spec, (uint32_t)(n_gdn * NV * DK * DV)};
+               s->spec ? 2u : 0u, (uint32_t)(n_gdn * NV * DK * DV)};
     if (!skip.gdn) {
         sx_arg d[] = {barg(b, B_conv),
                       barg(b, B_ga),
@@ -1426,18 +1535,17 @@ static void enc_gdn_t(Enc *e, const Gdn *G, Session *s, size_t T) {
 static void enc_residual(Enc *e, const Residual *R, size_t out);
 static void enc_moe_t(Enc *e, const Moe *E, size_t T);
 
-static void enc_attn_t_at(Enc *e, const Attn *A, Session *s, size_t T, size_t pos0) {
-    Model *m = e->m;
-    sx_buffer *b = m->bscratch;
+// What attention layer A keeps of T tokens at pos0 (B.a holds their input): K and V in the KV
+// cache, the raw indexer keys and the pooled keys of the blocks they complete; B.ix keeps the
+// indexer queries.
+static void enc_attn_kv_t(Enc *e, const Attn *A, Session *s, size_t T, size_t pos0) {
+    sx_buffer *b = e->m->bscratch;
     size_t kv_row = NKV * HD;
     size_t kbase = A->slot * 2 * s->cap * kv_row;
     size_t vbase = kbase + s->cap * kv_row;
-    enc_mm(e, &A->q, barg(b, B_a), barg(b, B_qg), T);
     enc_mm(e, &A->k, barg(b, B_a), barg(b, B_kx), T);
     enc_mm(e, &A->v, barg(b, B_a), barg(b, B_vx), T);
     enc_mm(e, &A->ix, barg(b, B_a), barg(b, B_ix), T);
-    enc_norm(e, barg(b, B_qg), A->q_norm, barg(b, B_qn), T * NQ, HD, 2 * HD, HD, 0, true);
-    enc_rope_t(e, barg(b, B_qn), NQ, HD, T, barg(s->rope, pos0 * ROT));
     enc_norm(e, barg(b, B_kx), A->k_norm, barg(b, B_kx), T * NKV, HD, HD, HD, 0, true);
     enc_rope_t(e, barg(b, B_kx), NKV, HD, T, barg(s->rope, pos0 * ROT));
     enc_kv_store(e, s, barg(b, B_kx), kbase + pos0 * kv_row, kv_row, T);
@@ -1445,6 +1553,18 @@ static void enc_attn_t_at(Enc *e, const Attn *A, Session *s, size_t T, size_t po
     enc_copy_rows(e, barg(b, B_ix + IXH * IXD), barg(s->ixk, A->slot * s->cap * IXD + pos0 * IXD), IXD, T,
                   (IXH + 1) * IXD, IXD);
     enc_ix_blocks(e, A, s, pos0 / BLOCK, (pos0 + T) / BLOCK - pos0 / BLOCK);
+}
+
+static void enc_attn_t_at(Enc *e, const Attn *A, Session *s, size_t T, size_t pos0) {
+    Model *m = e->m;
+    sx_buffer *b = m->bscratch;
+    size_t kv_row = NKV * HD;
+    size_t kbase = A->slot * 2 * s->cap * kv_row;
+    size_t vbase = kbase + s->cap * kv_row;
+    enc_mm(e, &A->q, barg(b, B_a), barg(b, B_qg), T);
+    enc_attn_kv_t(e, A, s, T, pos0);
+    enc_norm(e, barg(b, B_qg), A->q_norm, barg(b, B_qn), T * NQ, HD, 2 * HD, HD, 0, true);
+    enc_rope_t(e, barg(b, B_qn), NQ, HD, T, barg(s->rope, pos0 * ROT));
     // QSA selection for the chunk's tokens past the budget: batched scores, then one
     // selection threadgroup per token (session scores buffer holds [T][stride])
     size_t nbs = (pos0 + T) / BLOCK;
@@ -1453,19 +1573,42 @@ static void enc_attn_t_at(Enc *e, const Attn *A, Session *s, size_t T, size_t po
         enc_norm(e, barg(b, B_iqs), A->ix_qn, barg(b, B_iqs), T * IXH, IXD, IXD, IXD, 0, true);
         enc_rope_t(e, barg(b, B_iqs), IXH, IXD, T, barg(s->rope, pos0 * ROT));
         size_t stride = s->cap / BLOCK;
+        // prompt chunks on the accelerators: queries and pooled keys as half pairs (hi, lo) in
+        // B.qh and B.wh (free until the attention and the o projection), f32-level scores
+        // (qmm_mpp.metal ix_score_mma); SAETTA_IX_SCORE_OLD=1 or the exact path: ix_score_t
+        static int old = -1;
+        if (old < 0) old = getenv("SAETTA_IX_SCORE_OLD") != NULL && strcmp(getenv("SAETTA_IX_SCORE_OLD"), "0") != 0;
+        bool mma = !old && m->mpp != NULL && m->mpp->ix_mma != NULL && m->fast_prefill && T > SMALL && IXH == 4 && IXD == 128;
+        if (mma) {
+            uint32_t nq = (uint32_t)(T * IXH * IXD), nk = (uint32_t)(nbs * IXD);
+            sx_arg a[] = {barg(b, B_iqs), barg(b, B_qh), barg(b, B_qh + nq / 2), BYTES(nq)};
+            D1(e, m->mpp->split_half, a, nq);
+            sx_arg c[] = {barg(s->bk, A->slot * (s->cap / BLOCK) * IXD), barg(b, B_wh), barg(b, B_wh + nk / 2), BYTES(nk)};
+            D1(e, m->mpp->split_half, c, nk);
+        }
         for (size_t q0 = 0; q0 < T; q0 += AB) {
             size_t tb = MIN((size_t)AB, T - q0);
             size_t nb_end = (pos0 + q0 + tb) / BLOCK;
             if (nb_end <= TOPB) continue;
             uint32_t sp[3] = {(uint32_t)tb, (uint32_t)nb_end, (uint32_t)stride};
-            sx_arg a[] = {barg(b, B_iqs + q0 * IXH * IXD), barg(s->bk, A->slot * (s->cap / BLOCK) * IXD), barg(s->scores, 0),
-                          gpu_bytes_arg(sp, 12)};
-            D(e, m->p.ix_score_t, a, (nb_end + 31) / 32, (tb + 31) / 32, 128);
+            if (mma) {
+                uint32_t lo[2] = {(uint32_t)(T * IXH * IXD), (uint32_t)(nbs * IXD)};
+                sx_arg a[] = {barg(b, B_qh + q0 * IXH * IXD / 2), barg(b, B_wh), barg(s->scores, 0), gpu_bytes_arg(sp, 12),
+                              gpu_bytes_arg(lo, 8)};
+                D(e, m->mpp->ix_mma, a, (nb_end + 63) / 64, (tb + 15) / 16, 128);
+            } else {
+                sx_arg a[] = {barg(b, B_iqs + q0 * IXH * IXD), barg(s->bk, A->slot * (s->cap / BLOCK) * IXD),
+                              barg(s->scores, 0), gpu_bytes_arg(sp, 12)};
+                D(e, m->p.ix_score_t, a, (nb_end + 31) / 32, (tb + 31) / 32, 128);
+            }
             uint32_t pp[4] = {(uint32_t)(pos0 + q0), (uint32_t)TOPB, (uint32_t)BLOCK, (uint32_t)stride};
             uint32_t ms = MAXSEL + 13;
             sx_arg c[] = {barg(s->scores, 0), barg(b, B_sel + q0 * (MAXSEL + 13)), barg(b, B_cnt + q0), gpu_bytes_arg(pp, 16),
                           BYTES(ms)};
-            D(e, m->p.ix_select_t, c, tb, 1, 1024);
+            // the radix select (4 passes over scores held in registers; same lists) unless
+            // SAETTA_IX_OLD; the 32-pass search re-read each row 32 times
+            bool rx = getenv("SAETTA_IX_OLD") == NULL && nb_end <= 1024 * 64;
+            D(e, rx ? m->p.ix_select_rx_t : m->p.ix_select_t, c, tb, 1, 1024);
         }
     }
     sx_pipeline *tr = m->mpp ? m->mpp->qsa : NULL;
@@ -1520,6 +1663,24 @@ static void enc_mtp_rows(Enc *e, const Mtp *mt, Session *s, sx_arg hid, size_t T
     }
 }
 
+// MTP rows of a prompt chunk: only what the head's drafts read later, its K, V and indexer keys at
+// these positions (the same kernels on the same inputs as enc_mtp_rows); the attention output,
+// the MoE and the streams after them are never read for prompt rows (the idea from Strata
+// metal/window.cpp, MIT, Copyright (c) 2026 Niko1221 and the Strata contributors, 13eedf55).
+static void enc_mtp_kv_rows(Enc *e, const Mtp *mt, Session *s, sx_arg hid, size_t T, size_t pos0) {
+    Model *m = e->m;
+    sx_buffer *b = m->bscratch;
+    enc_norm(e, barg(b, B_a), mt->n_e, barg(b, B_a), T, H, H, H, 0, true);
+    enc_mm(e, &mt->fc_e, barg(b, B_a), barg(b, B_y), T);
+    enc_norm(e, hid, mt->n_h, barg(b, B_xn), T, HCW, HCW, HCW, 0, true);
+    enc_mm(e, &mt->fc_h, barg(b, B_xn), barg(b, B_X), T * HC);
+    uint32_t ap[3] = {(uint32_t)(T * HCW), (uint32_t)H, (uint32_t)HC};
+    sx_arg a[] = {barg(b, B_X), barg(b, B_y), gpu_bytes_arg(ap, 12)};
+    D1(e, m->p.add_streams, a, T * HCW);
+    enc_residual_t(e, &mt->layer.attn_hc, T);
+    enc_attn_kv_t(e, mt->layer.attn, s, T, pos0);
+}
+
 static void enc_moe_t(Enc *e, const Moe *E, size_t T) {
     Model *m = e->m;
     sx_buffer *b = m->bscratch;
@@ -1566,6 +1727,11 @@ static void enc_moe_t(Enc *e, const Moe *E, size_t T) {
         sx_arg c[] = {barg(b, B_a), barg(b, B_gtok), barg(b, B_xg), gpu_bytes_arg(rp, 8)};
         D1(e, m->p.gather_rows, c, T * TOPK * H);
     }
+    // fused: h as half in B.eg's space (the gathered rows stay in B.xh while it runs), then down
+    if (m->fast_prefill && enc_gate_up_grouped(e, &E->eg, &E->eu, barg(b, B_eg), T)) {
+        if (!skip.experts) enc_mm_grouped_h(e, &E->ed, barg(b, B_eg), barg(b, B_ed), T);
+        goto shared;
+    }
     enc_mm_grouped(e, &E->eg, barg(b, B_xg), barg(b, B_eg), T);
     enc_mm_grouped(e, &E->eu, barg(b, B_xg), barg(b, B_eu), T);
     uint32_t ne = (uint32_t)(T * TOPK * FF);
@@ -1581,6 +1747,7 @@ static void enc_moe_t(Enc *e, const Moe *E, size_t T) {
         D1(e, m->p.swiglu, c, T * TOPK * FF);
     }
     enc_mm_grouped(e, &E->ed, barg(b, B_eh), barg(b, B_ed), T);
+shared:
     enc_mm(e, &E->sg, barg(b, B_a), barg(b, B_shg), T);
     enc_mm(e, &E->su, barg(b, B_a), barg(b, B_shu), T);
     uint32_t ns = (uint32_t)(T * SFF);
@@ -1930,8 +2097,11 @@ static PleRow ple_row_linear(const Ple *P, uint64_t row) {
 }
 
 // Starts reading the weight, scale and bias bytes of an n-gram row (the table is demand
-// paged, not warmed).
+// paged, not warmed); nothing once the server's pre-read has put the table through the file
+// cache (pack_preread_start): the pages are then in memory and the three syscalls per row
+// (48 per token) would cost more than the reads.
 static void ple_row_prefetch(const Pack *pack, const Ple *P, uint64_t row) {
+    if (pack_preread_done(pack)) return;
     PleRow r = ple_row_linear(P, row);
     size_t wb = NG_DIM * r.lin.bits / 8;
     size_t sb = NG_DIM / r.lin.group_size * 2; // bf16 per group
@@ -2034,11 +2204,61 @@ Err model_step(Model *m, Session *s, uint32_t token, float **logits) {
     return err;
 }
 
+// Tokens [t0, t1) of a chunk's host inputs whose n-gram ids are known: prefetch, embeddings,
+// n-gram rows.
+typedef struct {
+    const Model *m;
+    const Ple *P;
+    const uint32_t *toks;
+    uint64_t (*rows)[NG_HEADS];
+    float *sf;
+    size_t t0, t1;
+} PrepPart;
+
+static void *prep_part(void *arg) {
+    const PrepPart *a = arg;
+    const Pack *pack = a->m->pack;
+    if (a->P)
+        for (size_t t = a->t0; t < a->t1; t++)
+            for (size_t k = 0; k < NG_HEADS; k++) ple_row_prefetch(pack, a->P, a->rows[t][k]);
+    for (size_t t = a->t0; t < a->t1; t++) dequant_row(pack, &a->m->embed, a->toks[t], a->sf + t * H);
+    if (a->P)
+        for (size_t t = a->t0; t < a->t1; t++) ple_rows_read(pack, a->P, a->rows[t], a->sf + CH * H + t * CONFIG_PLE_EMBED_DIM);
+    return NULL;
+}
+
+// Chunks of at least PREP_PAR_MIN tokens prepare their host inputs on PREP_THREADS threads (the
+// first chunk of a prompt waits for it: about 0.2 s per 4,096 tokens on one thread); the same
+// values either way.
+#define PREP_PAR_MIN 256
+#define PREP_THREADS 8
+
 // Host inputs of a chunk into stage buffer stg: n-gram ids (and their prefetch, so the page
 // faults overlap), the embeddings, then the n-gram rows.
 static void prep_chunk(const Model *m, const Ple *P, Session *s, const uint32_t *toks, size_t n,
                        uint64_t (*rows)[NG_HEADS], sx_buffer *stg) {
     float *sf_ = gpu_floats(stg);
+    if (n >= PREP_PAR_MIN) {
+        // ids in order (each reads the history the one before leaves), the rest in parallel
+        if (P)
+            for (size_t t = 0; t < n; t++) ple_row_ids(P, s, toks[t], rows[t]);
+        PrepPart parts[PREP_THREADS];
+        pthread_t th[PREP_THREADS];
+        bool on[PREP_THREADS] = {0};
+        size_t per = (n + PREP_THREADS - 1) / PREP_THREADS;
+        for (size_t i = 0; i < PREP_THREADS; i++) {
+            parts[i] = (PrepPart){m, P, toks, rows, sf_, MIN(n, i * per), MIN(n, (i + 1) * per)};
+            if (i > 0) on[i] = pthread_create(&th[i], NULL, prep_part, &parts[i]) == 0;
+        }
+        prep_part(&parts[0]);
+        for (size_t i = 1; i < PREP_THREADS; i++) {
+            if (on[i])
+                pthread_join(th[i], NULL);
+            else
+                prep_part(&parts[i]);
+        }
+        return;
+    }
     if (P)
         for (size_t t = 0; t < n; t++) {
             ple_row_ids(P, s, toks[t], rows[t]);
@@ -2141,25 +2361,29 @@ static Err chunk_encode(Model *m, Session *s, size_t T, sx_buffer *trace, bool a
 // MTP history for a prompt chunk at pos0: rows at positions q in [pos0, pos0 + T) pair the
 // trunk streams at q - 1 (row 0: the previous chunk's last, kept in mtp_hid row 0) with
 // toks[q - pos0]; the first row is skipped at position 0 or when that stream is unknown.
-static Err mtp_prefill(Model *m, const Mtp *mt, Session *s, const uint32_t *toks, size_t T, size_t pos0,
-                       sx_buffer *stg) {
-    (void)toks;
+// Encoded after the chunk's own dispatches in its command buffer e (no second commit and wait);
+// the session's MTP fields are set by the caller once e has run (mtp_prefill_done).
+static void enc_mtp_prefill(Enc *e, const Mtp *mt, Session *s, size_t T, size_t pos0, sx_buffer *stg) {
+    Model *m = e->m;
     size_t skip0 = (pos0 == 0 || !s->mtp_ok) ? 1 : 0;
+    // the chunk's half copies are of the trunk's buffers, which the head's rows rewrite
+    e->xh_set = false;
     if (T > skip0) {
         // the chunk's embeddings are still in its stage buffer
-        Enc e = enc_begin(m);
-        enc_copy(&e, barg(stg, skip0 * H), barg(m->bscratch, B_a), (T - skip0) * H);
-        enc_mtp_rows(&e, mt, s, barg(m->mtp_hid, skip0 * HCW), T - skip0, pos0 + skip0, false);
-        enc_copy(&e, barg(m->mtp_hid, T * HCW), barg(m->mtp_hid, 0), HCW);
-        TRY(enc_finish(&e));
-    } else {
-        Enc e = enc_begin(m);
-        enc_copy(&e, barg(m->mtp_hid, T * HCW), barg(m->mtp_hid, 0), HCW);
-        TRY(enc_finish(&e));
+        enc_copy(e, barg(stg, skip0 * H), barg(m->bscratch, B_a), (T - skip0) * H);
+        // SAETTA_MTP_FULL=1: the whole layer per row, as before (the same K, V and keys; A/B)
+        static int full = -1;
+        if (full < 0) full = getenv("SAETTA_MTP_FULL") != NULL && strcmp(getenv("SAETTA_MTP_FULL"), "0") != 0;
+        if (full)
+            enc_mtp_rows(e, mt, s, barg(m->mtp_hid, skip0 * HCW), T - skip0, pos0 + skip0, false);
+        else
+            enc_mtp_kv_rows(e, mt, s, barg(m->mtp_hid, skip0 * HCW), T - skip0, pos0 + skip0);
     }
+    enc_copy(e, barg(m->mtp_hid, T * HCW), barg(m->mtp_hid, 0), HCW);
+}
+static void mtp_prefill_done(Session *s) {
     s->mtp_ok = true;
     s->mtp_n = 1;
-    return OK;
 }
 
 // next: the following chunk's tokens (nn of them), whose n-gram ids a thread computes (into
@@ -2186,10 +2410,10 @@ static Err chunk_logits_next(Model *m, Session *s, const uint32_t *toks, size_t 
         *logits = gpu_floats(m->vlogits);
         return OK;
     }
+    if (m->mtp) enc_mtp_prefill(&e, m->mtp, s, T, s->pos, stg);
     TRY(enc_finish(&e));
-    size_t pos0 = s->pos;
     s->pos += T;
-    if (m->mtp) TRY(mtp_prefill(m, m->mtp, s, toks, T, pos0, stg));
+    if (m->mtp) mtp_prefill_done(s);
     *logits = gpu_floats(m->logits);
     return OK;
 }
@@ -2424,6 +2648,7 @@ Err session_create_cap(Gpu *g, bool kv_half, size_t cap, size_t max_cap, Session
     s->max_cap = max_cap;
     s->prev[0] = s->prev[1] = EOS_PLE;
     s->roll = SESSION_NO_ROLL;
+    s->dev = g->dev;
     TRY(gpu_new_buffer(g, GDN_STATE_N * 4, &s->gdn_state));
     TRY(gpu_new_buffer(g, GDN_CONV_N * 4, &s->gdn_conv));
     s->kv_half = kv_half;
@@ -2484,8 +2709,31 @@ Err session_grow(Session *s, Gpu *g, size_t cap) {
 }
 
 // The live copy of a recurrent state (n floats): cur, or its slot after a rollback.
-static const float *live(const Session *s, sx_buffer *cur, sx_buffer *slots, size_t n) {
-    return s->roll != SESSION_NO_ROLL ? gpu_floats(slots) + s->roll * n : gpu_floats(cur);
+// The recurrent state (GDN state, conv history, n-gram history) from src (buffers and byte
+// offsets) into dst: a GPU blit (113 MB: about 0.5 ms against 2.2 ms for a CPU memcpy, which also
+// left the GPU idle), memcpy if the blit fails.
+typedef struct {
+    sx_buffer *b[3];
+    size_t off[3];
+} StateBufs;
+
+static StateBufs live_bufs(const Session *s) {
+    if (s->roll != SESSION_NO_ROLL)
+        return (StateBufs){{s->sp_gdn, s->sp_conv, s->sp_ple},
+                           {s->roll * GDN_STATE_N * 4, s->roll * GDN_CONV_N * 4, s->roll * PLE_HIST_N * 4}};
+    return (StateBufs){{s->gdn_state, s->gdn_conv, s->ple_hist}, {0, 0, 0}};
+}
+static StateBufs own_bufs(sx_buffer *gdn, sx_buffer *conv, sx_buffer *ple) { return (StateBufs){{gdn, conv, ple}, {0, 0, 0}}; }
+
+static void state_copy(const Session *s, StateBufs dst, StateBufs src) {
+    const size_t len[3] = {GDN_STATE_N * 4, GDN_CONV_N * 4, PLE_HIST_N * 4};
+    sx_copy ops[3];
+    for (int i = 0; i < 3; i++) ops[i] = (sx_copy){src.b[i], src.off[i], dst.b[i], dst.off[i], len[i]};
+    char err[256];
+    if (s->dev && sx_copy_sync(s->dev, ops, 3, err, sizeof err) == 0) return;
+    for (int i = 0; i < 3; i++)
+        memcpy((uint8_t *)sx_buffer_contents(dst.b[i]) + dst.off[i], (const uint8_t *)sx_buffer_contents(src.b[i]) + src.off[i],
+               len[i]);
 }
 
 static void vec_set(VecU32 *v, const uint32_t *p, size_t n) {
@@ -2502,9 +2750,7 @@ Err session_save_checkpoint(Session *s, const uint32_t *toks, size_t n) {
 Err session_save_checkpoint_at(Session *s, size_t slot, const uint32_t *toks, size_t n) {
     if (n != s->pos) die("session_save_checkpoint_at: %zu tokens at position %zu\n", n, s->pos);
     Ckpt *k = &s->ck[slot];
-    memcpy(gpu_floats(k->gdn), live(s, s->gdn_state, s->sp_gdn, GDN_STATE_N), GDN_STATE_N * 4);
-    memcpy(gpu_floats(k->conv), live(s, s->gdn_conv, s->sp_conv, GDN_CONV_N), GDN_CONV_N * 4);
-    memcpy(gpu_floats(k->ple), live(s, s->ple_hist, s->sp_ple, PLE_HIST_N), PLE_HIST_N * 4);
+    state_copy(s, own_bufs(k->gdn, k->conv, k->ple), live_bufs(s));
     k->prev[0] = s->prev[0];
     k->prev[1] = s->prev[1];
     k->since_eos = s->since_eos;
@@ -2584,7 +2830,12 @@ void session_swap_conv(Session *s, Conv *cv) {
 
 bool session_roll_to(Session *s, size_t p, const uint32_t *toks) {
     if (s->chunk_t == 0 || p <= s->chunk_pos0 || p > s->chunk_pos0 + s->chunk_t || p > s->pos) return false;
-    s->roll = p - s->chunk_pos0 - 1;
+    // the chunk's last token: its GDN state is not in a slot (gdn_step save 2), only live, while
+    // the live state is the chunk's end
+    if (p == s->chunk_pos0 + s->chunk_t) {
+        if (p != s->pos || s->roll != SESSION_NO_ROLL) return false;
+    } else
+        s->roll = p - s->chunk_pos0 - 1;
     s->pos = p;
     s->prev[0] = p >= 2 ? toks[p - 2] : EOS_PLE;
     s->prev[1] = toks[p - 1];
@@ -2609,9 +2860,7 @@ Err session_save_point(Session *s, Gpu *g, const uint32_t *toks, size_t n, bool 
         *pt = np;
     }
     pt->valid = false;
-    memcpy(gpu_floats(pt->gdn), live(s, s->gdn_state, s->sp_gdn, GDN_STATE_N), GDN_STATE_N * 4);
-    memcpy(gpu_floats(pt->conv), live(s, s->gdn_conv, s->sp_conv, GDN_CONV_N), GDN_CONV_N * 4);
-    memcpy(gpu_floats(pt->ple), live(s, s->ple_hist, s->sp_ple, PLE_HIST_N), PLE_HIST_N * 4);
+    state_copy(s, own_bufs(pt->gdn, pt->conv, pt->ple), live_bufs(s));
     // the n-gram history at n from the ids, not from s->prev: in a prefill the thread preparing
     // the next chunk (prep_chunk) already moves s->prev and s->since_eos through that chunk's tokens
     pt->prev[0] = n >= 2 ? toks[n - 2] : EOS_PLE;
@@ -2629,9 +2878,7 @@ Err session_save_point(Session *s, Gpu *g, const uint32_t *toks, size_t n, bool 
 // The recurrent state and history of point pt into the live state, at position n.
 static void start_at(Session *s, const Point *pt, size_t n) {
     s->roll = SESSION_NO_ROLL;
-    memcpy(gpu_floats(s->gdn_state), gpu_floats(pt->gdn), GDN_STATE_N * 4);
-    memcpy(gpu_floats(s->gdn_conv), gpu_floats(pt->conv), GDN_CONV_N * 4);
-    memcpy(gpu_floats(s->ple_hist), gpu_floats(pt->ple), PLE_HIST_N * 4);
+    state_copy(s, own_bufs(s->gdn_state, s->gdn_conv, s->ple_hist), own_bufs(pt->gdn, pt->conv, pt->ple));
     s->prev[0] = pt->prev[0];
     s->prev[1] = pt->prev[1];
     s->since_eos = pt->since_eos;
@@ -2689,9 +2936,7 @@ Err session_start_from(Session *s, Gpu *g, const Conv *src, size_t n, size_t all
             *d = np;
             allocs++;
         }
-        memcpy(gpu_floats(d->gdn), gpu_floats(sp->gdn), GDN_STATE_N * 4);
-        memcpy(gpu_floats(d->conv), gpu_floats(sp->conv), GDN_CONV_N * 4);
-        memcpy(gpu_floats(d->ple), gpu_floats(sp->ple), PLE_HIST_N * 4);
+        state_copy(s, own_bufs(d->gdn, d->conv, d->ple), own_bufs(sp->gdn, sp->conv, sp->ple));
         d->prev[0] = sp->prev[0];
         d->prev[1] = sp->prev[1];
         d->since_eos = sp->since_eos;
@@ -2706,9 +2951,7 @@ Err session_start_from(Session *s, Gpu *g, const Conv *src, size_t n, size_t all
 void session_restore(Session *s) {
     s->roll = SESSION_NO_ROLL;
     Ckpt *k = &s->ck[s->ck_pick];
-    memcpy(gpu_floats(s->gdn_state), gpu_floats(k->gdn), GDN_STATE_N * 4);
-    memcpy(gpu_floats(s->gdn_conv), gpu_floats(k->conv), GDN_CONV_N * 4);
-    memcpy(gpu_floats(s->ple_hist), gpu_floats(k->ple), PLE_HIST_N * 4);
+    state_copy(s, own_bufs(s->gdn_state, s->gdn_conv, s->ple_hist), own_bufs(k->gdn, k->conv, k->ple));
     s->prev[0] = k->prev[0];
     s->prev[1] = k->prev[1];
     s->since_eos = k->since_eos;

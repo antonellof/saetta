@@ -4,6 +4,7 @@
 #include <stdlib.h>
 
 #include "../inkling_ref.h"
+#include "../ops.h"
 #include "../qgen.h"
 #include "../test.h"
 #include "../tolerances.h"
@@ -42,6 +43,20 @@ static Err run_src(QgenCtx *x, const char *src, const char *name, const sx_arg *
     TRY(qgen_ctx_pipe(x, src, name, &p));
     sx_cmd *c = sx_cmd_begin(x->g.dev);
     sx_cmd_dispatch3(c, p, args, nargs, gx, gy, gz, th);
+    char err[512];
+    if (sx_cmd_finish(c, err, sizeof err)) {
+        dbg("%s: %s\n", name, err);
+        return "DispatchFailed";
+    }
+    return OK;
+}
+// the same with the threadgroup count read by the GPU from grid at byte off
+static Err run_src_ind(QgenCtx *x, const char *src, const char *name, const sx_arg *args, size_t nargs, sx_buffer *grid, size_t off,
+                       size_t th) {
+    sx_pipeline *p;
+    TRY(qgen_ctx_pipe(x, src, name, &p));
+    sx_cmd *c = sx_cmd_begin(x->g.dev);
+    sx_cmd_dispatch_indirect(c, p, args, nargs, grid, off, th);
     char err[512];
     if (sx_cmd_finish(c, err, sizeof err)) {
         dbg("%s: %s\n", name, err);
@@ -645,8 +660,8 @@ static Err mpp_expert_case(Arena *a, QgenCtx *x, bool mx, size_t sh, size_t T, s
         TRY(gpu_new_buffer(&x->g, len[k] + 64, &b[k]));
         memcpy((uint8_t *)sx_buffer_contents(b[k]) + sh, src[k], len[k]);
     }
-    const size_t n = T * K, rows_cap = n + 31 * E, tiles_cap = rows_cap / 128 + E;
-    sx_buffer *bgf, *bdf, *bx, *bi, *bw, *bsrt, *bt, *bm, *bxs, *bhs, *by;
+    const size_t n = T * K, rows_cap = n + 15 * E, tiles_cap = n / 128 + 3 * E;
+    sx_buffer *bgf, *bdf, *bx, *bi, *bw, *bsrt, *bt, *bm, *bpos, *bxs, *bhs, *bye, *by;
     TRY(fbuf(x, gf, E, &bgf));
     TRY(fbuf(x, df, E, &bdf));
     TRY(fbuf(x, xs, T * H, &bx));
@@ -655,29 +670,40 @@ static Err mpp_expert_case(Arena *a, QgenCtx *x, bool mx, size_t sh, size_t T, s
     TRY(fbuf(x, wts, n, &bw));
     TRY(gpu_new_buffer(&x->g, rows_cap * 4, &bsrt));
     TRY(gpu_new_buffer(&x->g, tiles_cap * 16, &bt));
-    TRY(gpu_new_buffer(&x->g, 16, &bm));
+    TRY(gpu_new_buffer(&x->g, 64, &bm));
+    TRY(gpu_new_buffer(&x->g, n * 4, &bpos));
     TRY(gpu_new_buffer(&x->g, rows_cap * H * 2, &bxs));
     TRY(gpu_new_buffer(&x->g, rows_cap * I * 2, &bhs));
-    TRY(fbuf(x, NULL, n * H, &by));
-    struct { uint32_t e, n; } pp = {(uint32_t)E, (uint32_t)n};
+    TRY(fbuf(x, NULL, rows_cap * H, &bye));
+    TRY(fbuf(x, NULL, T * H, &by));
+    struct { uint32_t e, n, gx_gu, gx_dn; } pp = {(uint32_t)E, (uint32_t)n, (uint32_t)(2 * I / 64), H / 64};
     uint32_t gp2[2] = {H, (uint32_t)K};
     struct { uint32_t h, i, k, sh_w, sh_s; uint64_t wsE, ssE; float gcap, ucap; } gp = {H, I, (uint32_t)K, (uint32_t)sh, (uint32_t)sh, gwE, gsE, 4.0f, 25.0f},
                                                                                        dp = {H, I, (uint32_t)K, (uint32_t)sh, (uint32_t)sh, dwE, dsE, 4.0f, 25.0f};
+    uint32_t cp[3] = {H, (uint32_t)K, mx};
     {
-        sx_arg ap[] = {BA(bi), BA(bsrt), BA(bt), BA(bm), BYTES(&pp)};
+        sx_arg ap[] = {BA(bi), BA(bsrt), BA(bt), BA(bm), BA(bpos), BYTES(&pp)};
         TRY(run_src(x, ink_mpp_src, "ink_mpp_plan", ap, COUNT(ap), 1, 1, 1, 1024));
-        sx_arg ag0[] = {BA(bx), BA(bsrt), BA(bm), BA(bxs), gpu_bytes_arg(gp2, 8)};
-        TRY(run_src(x, ink_mpp_src, "ink_mpp_gather", ag0, COUNT(ag0), rows_cap, 1, 1, 256));
-        sx_arg ag[] = {BA(b[0]), BA(b[1]), BA(bgf), BA(bxs), BA(bt), BA(bm), BA(bhs), BYTES(&gp)};
-        TRY(run_src(x, ink_mpp_src, mx ? "ink_mpp_gu_mx" : "ink_mpp_gu_nv", ag, COUNT(ag), 2 * I / 64, tiles_cap, 1, 128));
-        sx_arg ad[] = {BA(b[2]), BA(b[3]), BA(bdf), BA(bhs), BA(bt), BA(bm), BA(bsrt), BA(bw), BA(by), BYTES(&dp)};
-        TRY(run_src(x, ink_mpp_src, mx ? "ink_mpp_dn_mx" : "ink_mpp_dn_nv", ad, COUNT(ad), H / 64, tiles_cap, 1, 128));
+        // the engine's indirect grids (meta [4..6], [8..10], [12..14])
+        sx_arg ag0[] = {BA(bx), BA(bsrt), BA(bxs), gpu_bytes_arg(gp2, 8)};
+        TRY(run_src_ind(x, ink_mpp_src, "ink_mpp_gather", ag0, COUNT(ag0), bm, 48, 256));
+        sx_arg ag[] = {BA(b[0]), BA(b[1]), BA(bgf), BA(bxs), BA(bt), BA(bhs), BYTES(&gp)};
+        TRY(run_src_ind(x, ink_mpp_src, mx ? "ink_mpp_gu_mx" : "ink_mpp_gu_nv", ag, COUNT(ag), bm, 16, 128));
+        sx_arg ad[] = {BA(b[2]), BA(b[3]), BA(bhs), BA(bt), BA(bye), BYTES(&dp)};
+        TRY(run_src_ind(x, ink_mpp_src, mx ? "ink_mpp_dn_mx" : "ink_mpp_dn_nv", ad, COUNT(ad), bm, 32, 128));
+        sx_arg ac[] = {BA(bye), BA(bpos), BA(bi), BA(bdf), BA(bw), BA(by), gpu_bytes_arg(cp, 12)};
+        TRY(run_src(x, ink_mpp_src, "ink_mpp_comb", ac, COUNT(ac), H / 256, T, 1, 256));
     }
-    // the plan
+    // the plan: every pair once, in (expert, pair) order; tiles of 128, 64, 32 and 16 rows, largest
+    // first, each within one expert's rows, covering every row once; at most 15 pad rows per expert,
+    // after its pairs; the grids
     const int32_t *srt = sx_buffer_contents(bsrt);
-    const uint32_t *meta = sx_buffer_contents(bm), (*tl)[4] = sx_buffer_contents(bt);
+    const uint32_t *meta = sx_buffer_contents(bm), (*tl)[4] = sx_buffer_contents(bt), *pos = sx_buffer_contents(bpos);
     const size_t rows = meta[1], ntl = meta[0];
-    if (rows > rows_cap || ntl > tiles_cap || rows % 32) return "BadPlan";
+    if (rows > rows_cap || ntl > tiles_cap) return "BadPlan";
+    if (meta[4] != 2 * I / 64 || meta[5] != ntl || meta[6] != 1 || meta[8] != H / 64 || meta[9] != ntl || meta[10] != 1 ||
+        meta[12] != rows || meta[13] != 1 || meta[14] != 1)
+        return "BadPlan";
     size_t *row_of = ARENA_ARRAY(a, size_t, n);
     for (size_t i = 0; i < n; i++) row_of[i] = SIZE_MAX;
     int64_t prev = -1;
@@ -691,18 +717,31 @@ static Err mpp_expert_case(Arena *a, QgenCtx *x, bool mx, size_t sh, size_t T, s
         prev = (int64_t)i, pe = idx[i];
     }
     for (size_t i = 0; i < n; i++)
-        if (row_of[i] == SIZE_MAX) return "BadPlan";
-    size_t covered = 0;
+        if (row_of[i] == SIZE_MAX || pos[i] != row_of[i]) return "BadPlan";
+    static const uint32_t ksz[4] = {128, 64, 32, 16};
+    uint8_t *seen = ARENA_ARRAY(a, uint8_t, rows);
+    size_t *cnt = ARENA_ARRAY(a, size_t, E), *erows = ARENA_ARRAY(a, size_t, E), *vend = ARENA_ARRAY(a, size_t, E);
+    for (size_t i = 0; i < n; i++) cnt[idx[i]]++, vend[idx[i]] = MAX(vend[idx[i]], row_of[i] + 1);
     for (size_t j = 0; j < ntl; j++) {
-        if (tl[j][3] - tl[j][1] > 128 || (tl[j][3] - tl[j][1]) % 32 || tl[j][2] > tl[j][3]) return "BadPlan";
-        for (size_t r = tl[j][1]; r < tl[j][3]; r++)
-            if (srt[r] >= 0 && idx[srt[r]] != tl[j][0]) return "BadPlan";
-        covered += tl[j][3] - tl[j][1];
+        const uint32_t e = tl[j][0], r0 = tl[j][1], k = tl[j][3];
+        if (e >= E || k > 3 || (j && k < tl[j - 1][3]) || r0 + ksz[k] > rows) return "BadPlan";
+        if (tl[j][2] != MIN(vend[e], (size_t)r0 + ksz[k])) return "BadPlan";
+        for (size_t r = r0; r < r0 + ksz[k]; r++) {
+            if (seen[r] || (srt[r] >= 0 && idx[srt[r]] != e) || (srt[r] < 0 && r < vend[e])) return "BadPlan";
+            seen[r] = 1;
+        }
+        erows[e] += ksz[k];
     }
-    if (covered != rows) return "BadPlan";
+    for (size_t r = 0; r < rows; r++)
+        if (!seen[r]) return "BadPlan";
+    for (size_t e = 0; e < E; e++)
+        if (erows[e] < cnt[e] || erows[e] - cnt[e] > 15) return "BadPlan";
     // activations and down
     float *row = ARENA_ARRAY(a, float, H), *hr = ARENA_ARRAY(a, float, I), *hg = ARENA_ARRAY(a, float, I), *yr = ARENA_ARRAY(a, float, H);
+    float *ya = ARENA_ARRAY(a, float, H), *yg = ARENA_ARRAY(a, float, H);
+    double *yt = ARENA_ARRAY(a, double, T * H);
     const _Float16 *hs = sx_buffer_contents(bhs);
+    const float *ye = gpu_floats(bye);
     *eh = *ey = 0;
     for (size_t i = 0; i < n; i++) {
         const size_t t = i / K, e = idx[i], r = row_of[i];
@@ -729,11 +768,99 @@ static Err mpp_expert_case(Arena *a, QgenCtx *x, bool mx, size_t sh, size_t T, s
             else ink_ref_row_nv(dw + e * dwE, ds + e * dsE, df[e], I, c, row);
             double acc = 0;
             for (size_t j = 0; j < I; j++) acc += (double)row[j] * hg[j];
-            yr[c] = (float)(acc * wts[i]);
+            yr[c] = (float)acc;
+            yt[t * H + c] += acc * wts[i];
+            yg[c] = ye[r * H + c] * (mx ? 1.0f : df[e]);
         }
-        *ey = fmaxf(*ey, rel(gpu_floats(by) + i * H, yr, H));
+        *ey = fmaxf(*ey, rel(yg, yr, H)); // the pair's down row
+    }
+    for (size_t t = 0; t < T; t++) { // the combined output
+        for (size_t c = 0; c < H; c++) ya[c] = (float)yt[t * H + c];
+        *ey = fmaxf(*ey, rel(gpu_floats(by) + t * H, ya, H));
     }
     return OK;
+}
+
+// The embedding rows on the GPU (ink_embed) against the host's dequantization, bit for bit: 300
+// tokens of a random 1000-row affine 4-bit table (groups of 64, bf16 scales and biases), the
+// tensors at byte offsets 0 to 15 as in the pack.
+TEST(ink_embed) {
+    Arena a = {0};
+    QgenCtx x;
+    EXPECT_OK(qgen_ctx_init(&a, &x));
+    const size_t V = 1000, T = 300, gsz = 64, groups = H / gsz;
+    const uint32_t sh[3] = {3, 6, 13};
+    sx_buffer *bw, *bs, *bb, *bt, *bo;
+    EXPECT_OK(gpu_new_buffer(&x.g, V * H / 2 + 16, &bw));
+    EXPECT_OK(gpu_new_buffer(&x.g, V * groups * 2 + 16, &bs));
+    EXPECT_OK(gpu_new_buffer(&x.g, V * groups * 2 + 16, &bb));
+    EXPECT_OK(gpu_new_buffer(&x.g, T * 4, &bt));
+    EXPECT_OK(fbuf(&x, NULL, T * H, &bo));
+    uint8_t *w = (uint8_t *)sx_buffer_contents(bw) + sh[0], *sc = (uint8_t *)sx_buffer_contents(bs) + sh[1],
+            *bi = (uint8_t *)sx_buffer_contents(bb) + sh[2];
+    qgen_prng_bytes(&x.rng, w, V * H / 2);
+    for (size_t i = 0; i < V * groups; i++) {
+        float f = ur(&x, -0.05f, 0.05f), g = ur(&x, -1.0f, 1.0f);
+        uint32_t u, v;
+        memcpy(&u, &f, 4), memcpy(&v, &g, 4);
+        sc[2 * i] = (uint8_t)(u >> 16), sc[2 * i + 1] = (uint8_t)(u >> 24), bi[2 * i] = (uint8_t)(v >> 16), bi[2 * i + 1] = (uint8_t)(v >> 24);
+    }
+    uint32_t *tk = sx_buffer_contents(bt);
+    for (size_t t = 0; t < T; t++) tk[t] = (uint32_t)(qgen_prng_next(&x.rng) % V);
+    uint32_t p[2] = {H, (uint32_t)gsz};
+    sx_arg ae[] = {BA(bw), BA(bs), BA(bb), BA(bt), BA(bo), gpu_bytes_arg(p, 8), gpu_bytes_arg(sh, 12)};
+    EXPECT_OK(run(&x, "ink_embed", ae, COUNT(ae), T, 1, 1, 256));
+    const float *o = gpu_floats(bo);
+    size_t bad = 0;
+    for (size_t t = 0; t < T; t++)
+        for (size_t i = 0; i < H; i++) {
+            const size_t r = tk[t], g = r * groups + i / gsz;
+            const uint32_t q = (w[r * (H / 2) + i / 2] >> (4 * (i & 1))) & 15;
+            const float s1 = ops_bf16_to_f32((uint16_t)(sc[g * 2] | (sc[g * 2 + 1] << 8)));
+            const float b1 = ops_bf16_to_f32((uint16_t)(bi[g * 2] | (bi[g * 2 + 1] << 8)));
+            const float ref = (float)q * s1 + b1;
+            bad += memcmp(&ref, &o[t * H + i], 4) != 0;
+        }
+    if (bad) dbg("ink_embed: %zu of %zu values differ from the host's\n", bad, T * H);
+    EXPECT(bad == 0);
+}
+
+// The dense projections from one f16 stack (ink_mpp_mm_seg) against mmh_dense on each projection
+// alone, bit for bit: three projections of 96, 24 (with 8 zero pad rows) and 64 rows from 200 rows
+// of half input, written to three output regions.
+TEST(ink_mpp_mm_seg) {
+    Arena a = {0};
+    QgenCtx x;
+    EXPECT_OK(qgen_ctx_init(&a, &x));
+    sx_pipeline *pl;
+    if (qgen_ctx_pipe(&x, ink_mpp_src, "ink_mpp_mm_seg", &pl)) SKIP("accelerator kernels do not compile");
+    const uint32_t T = 200, K = H, rows[3] = {96, 32, 64}, cols[3] = {96, 24, 64}, R = 192;
+    sx_buffer *bx, *bw, *by, *bz;
+    EXPECT_OK(gpu_new_buffer(&x.g, (size_t)T * K * 2, &bx));
+    EXPECT_OK(gpu_new_buffer(&x.g, (size_t)R * K * 2, &bw));
+    _Float16 *xh = sx_buffer_contents(bx), *wh = sx_buffer_contents(bw);
+    for (size_t i = 0; i < (size_t)T * K; i++) xh[i] = (_Float16)ur(&x, -1, 1);
+    for (size_t r = 0; r < R; r++)
+        for (size_t k = 0; k < K; k++) wh[r * K + k] = (r >= 96 && r < 128 && r - 96 >= 24) ? (_Float16)0 : (_Float16)ur(&x, -0.1f, 0.1f);
+    const size_t off[3] = {0, (size_t)T * 96 + 7, (size_t)T * 96 + 7 + (size_t)T * 24 + 5}, ylen = off[2] + (size_t)T * 64;
+    EXPECT_OK(fbuf(&x, NULL, ylen, &by));
+    EXPECT_OK(fbuf(&x, NULL, ylen, &bz));
+    memset(sx_buffer_contents(by), 0, ylen * 4);
+    memset(sx_buffer_contents(bz), 0, ylen * 4);
+    struct { uint32_t K, M, nseg, pad; uint32_t seg[8][4]; } sp = {K, T, 3, 0, {{0, 96, (uint32_t)off[0], 0}, {96, 24, (uint32_t)off[1], 0},
+                                                                               {128, 64, (uint32_t)off[2], 0}}};
+    sx_arg as[] = {BA(bx), BA(bw), BA(by), BYTES(&sp)};
+    EXPECT_OK(run_src(&x, ink_mpp_src, "ink_mpp_mm_seg", as, COUNT(as), R / 32, (T + 63) / 64, 1, 32));
+    for (int s = 0, r0 = 0; s < 3; r0 += (int)rows[s], s++) {
+        uint32_t dims[3] = {K, cols[s], T};
+        sx_arg ad[] = {BA(bx), {bw, (size_t)r0 * K * 2, NULL, 0}, {bz, off[s] * 4, NULL, 0}, gpu_bytes_arg(dims, 12)};
+        EXPECT_OK(run_src(&x, qmm_mpp_src, "mmh_dense", ad, COUNT(ad), (cols[s] + 31) / 32, (T + 63) / 64, 1, 32));
+    }
+    size_t bad = 0;
+    const float *y = gpu_floats(by), *z = gpu_floats(bz);
+    for (size_t i = 0; i < ylen; i++) bad += memcmp(&y[i], &z[i], 4) != 0;
+    if (bad) dbg("ink_mpp_mm_seg: %zu of %zu outputs differ from mmh_dense\n", bad, ylen);
+    EXPECT(bad == 0);
 }
 
 TEST(ink_mpp_experts) {
@@ -742,7 +869,9 @@ TEST(ink_mpp_experts) {
     EXPECT_OK(qgen_ctx_init(&a, &x));
     sx_pipeline *p;
     if (qgen_ctx_pipe(&x, ink_mpp_src, "ink_mpp_plan", &p)) SKIP("accelerator kernels do not compile");
-    static const struct { size_t T, E, K; } cs[] = {{1, 3, 2}, {40, 5, 3}, {300, 9, 8}};
+    // tile mixes: {1, 3, 2} one 16-row tile per expert; {40, 5, 3} 16 and 32; {130, 3, 2} 64, 32
+    // and 16 (and remainders above 48); {300, 9, 8} 128-row tiles (experts 0 and 1 take a third)
+    static const struct { size_t T, E, K; } cs[] = {{1, 3, 2}, {40, 5, 3}, {130, 3, 2}, {300, 9, 8}};
     for (int mx = 0; mx < 2; mx++)
         for (size_t c = 0; c < COUNT(cs); c++) {
             const size_t sh = (c * 5 + (size_t)mx * 3) % 16;

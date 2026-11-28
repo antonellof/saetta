@@ -98,6 +98,10 @@ void sx_cmd_dispatch(sx_cmd *c, sx_pipeline *p, const sx_arg *args, size_t nargs
                      size_t groups_x, size_t groups_y, size_t threads);
 void sx_cmd_dispatch3(sx_cmd *c, sx_pipeline *p, const sx_arg *args, size_t nargs,
                       size_t groups_x, size_t groups_y, size_t groups_z, size_t threads);
+// Encodes threadgroups of `threads` threads whose 3-D count the GPU reads at dispatch time from
+// three uint32 at byte `offset` of `grid` (written by an earlier dispatch of the same buffer).
+void sx_cmd_dispatch_indirect(sx_cmd *c, sx_pipeline *p, const sx_arg *args, size_t nargs, sx_buffer *grid, size_t offset,
+                              size_t threads);
 // Ends encoding, commits, waits and frees c. Returns 0, or nonzero with err set.
 int sx_cmd_finish(sx_cmd *c, char *err, size_t err_cap);
 // Same, and writes the GPU execution time of the command buffer in seconds.
@@ -110,6 +114,17 @@ double sx_gpu_seconds(void);
 void sx_cmd_commit(sx_cmd *c);
 int sx_cmd_wait(sx_cmd *c, char *err, size_t err_cap);
 void sx_cmd_discard(sx_cmd *c);
+
+// Buffer to buffer copies on the GPU (one blit pass on the device's queue, after the command
+// buffers committed before it), committed and waited for. Returns 0, or nonzero with err set.
+typedef struct {
+    sx_buffer *src;
+    size_t src_off;
+    sx_buffer *dst;
+    size_t dst_off;
+    size_t len;
+} sx_copy;
+int sx_copy_sync(sx_device *d, const sx_copy *ops, size_t n, char *err, size_t err_cap);
 
 // --- events (MTLSharedEvent) --------------------------------------------------
 // A counter shared by the GPU and the CPU, for a command buffer that stops mid-way until the

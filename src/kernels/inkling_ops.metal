@@ -318,6 +318,31 @@ kernel void ink_router(device const float *lg [[buffer(0)]], device const float 
     }
 }
 
+// The embedding rows of the tokens toks[0 .. T): out[t][i] = q * scale + bias for row toks[t] of
+// the affine 4-bit table (nibble i % 2 of byte i / 2, low first; bf16 scale and bias per group of
+// gs), as the host dequantized them before: q * scale is exact in f32 (a 4-bit integer times a
+// bf16), so the sum has one rounding with or without contraction. Grid T x 256, 8 values a thread.
+// (On the GPU as Strata does it, c6f6427 engine/src/inkling2/metal/ink_metal_runner.h, MIT; the
+// formula is the host's.)
+struct EmbP { uint H, gs; };
+kernel void ink_embed(device const uchar *w [[buffer(0)]], device const uchar *s [[buffer(1)]], device const uchar *b [[buffer(2)]],
+                      device const uint *toks [[buffer(3)]], device float *out [[buffer(4)]], constant EmbP &p [[buffer(5)]],
+                      constant uint *shift [[buffer(6)]], uint t [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {
+    const ulong r = toks[t], groups = p.H / p.gs;
+    device const uchar *wr = w + shift[0] + r * (p.H / 2), *sr = s + shift[1] + r * groups * 2, *br = b + shift[2] + r * groups * 2;
+    device float *o = out + (ulong)t * p.H;
+    for (uint i0 = tid * 8; i0 < p.H; i0 += 256 * 8) {
+        const uint g = i0 / p.gs; // gs is a multiple of 8
+        const float sc = as_type<float>(uint(sr[2 * g] | (sr[2 * g + 1] << 8)) << 16);
+        const float bi = as_type<float>(uint(br[2 * g] | (br[2 * g + 1] << 8)) << 16);
+        for (uint j = 0; j < 8; j += 2) {
+            const uint q = wr[(i0 + j) / 2];
+            o[i0 + j] = float(q & 15u) * sc + bi;
+            o[i0 + j + 1] = float(q >> 4) * sc + bi;
+        }
+    }
+}
+
 // ys [T][K][C] summed over K. Grid (C / 256, T) x 256.
 struct SumP { uint C, K; };
 kernel void ink_moe_sum(device const float *ys [[buffer(0)]], device float *out [[buffer(1)]], constant SumP &p [[buffer(2)]],

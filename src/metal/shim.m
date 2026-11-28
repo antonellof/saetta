@@ -344,6 +344,25 @@ int sx_cmd_wait(sx_cmd *c, char *err, size_t err_cap) {
     return 0;
 }
 
+int sx_copy_sync(sx_device *d, const sx_copy *ops, size_t n, char *err, size_t err_cap) {
+    @autoreleasepool {
+        id<MTLCommandQueue> q = (__bridge id<MTLCommandQueue>)d->queue;
+        id<MTLCommandBuffer> cb = [q commandBufferWithUnretainedReferences];
+        id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+        for (size_t i = 0; i < n; i++)
+            [bl copyFromBuffer:(__bridge id<MTLBuffer>)(void *)ops[i].src
+                  sourceOffset:ops[i].src_off
+                      toBuffer:(__bridge id<MTLBuffer>)(void *)ops[i].dst
+             destinationOffset:ops[i].dst_off
+                          size:ops[i].len];
+        [bl endEncoding];
+        [cb commit];
+        wait_cb(cb);
+        if (cb.error) { copy_err(err, err_cap, cb.error.localizedDescription); return 1; }
+        return 0;
+    }
+}
+
 void sx_cmd_discard(sx_cmd *c) {
     id<MTLCommandBuffer> cb = CFBridgingRelease(c->cb);
     id<MTLComputeCommandEncoder> enc = CFBridgingRelease(c->enc);
@@ -378,6 +397,22 @@ void sx_cmd_dispatch3(sx_cmd *c, sx_pipeline *p, const sx_arg *args, size_t narg
             [enc setBytes:args[i].bytes length:args[i].bytes_len atIndex:i];
     }
     [enc dispatchThreadgroups:MTLSizeMake(groups_x, groups_y, groups_z) threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
+}
+
+void sx_cmd_dispatch_indirect(sx_cmd *c, sx_pipeline *p, const sx_arg *args, size_t nargs, sx_buffer *grid, size_t offset,
+                              size_t threads) {
+    if (cmd_unfit(c, p, threads)) return;
+    id<MTLComputeCommandEncoder> enc = (__bridge id<MTLComputeCommandEncoder>)c->enc;
+    [enc setComputePipelineState:(__bridge id<MTLComputePipelineState>)(void *)p];
+    for (size_t i = 0; i < nargs; i++) {
+        if (args[i].buffer)
+            [enc setBuffer:(__bridge id<MTLBuffer>)(void *)args[i].buffer offset:args[i].offset atIndex:i];
+        else
+            [enc setBytes:args[i].bytes length:args[i].bytes_len atIndex:i];
+    }
+    [enc dispatchThreadgroupsWithIndirectBuffer:(__bridge id<MTLBuffer>)(void *)grid
+                           indirectBufferOffset:offset
+                          threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
 }
 
 // --- events --------------------------------------------------------------------

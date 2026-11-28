@@ -17,6 +17,10 @@ static const char *const engine_env_rows[] = {
     "SAETTA_PREP_VERIFY",    "SAETTA_QMMP",           "SAETTA_QSA_SIMD",       "SAETTA_SKIP",
     "SAETTA_SMALL_FUSED",    "SAETTA_SPEC",    "SAETTA_DSPARK",        "SAETTA_FEED",
     "SAETTA_GRAMMAR",
+    "SAETTA_PAIR_OFF",
+    "SAETTA_GU_SPLIT",
+    "SAETTA_IX_SCORE_OLD",
+    "SAETTA_INK_F16",
 };
 
 // Read by the engine's files, and changing nothing a state holds. SAETTA_AHEAD (prefill ahead of the
@@ -24,10 +28,12 @@ static const char *const engine_env_rows[] = {
 static const char *const engine_env_other[] = {
     "HF_TOKEN",          "HOME",               "PATH",                "SAETTA_AHEAD",        "SAETTA_AUTOSTOP",     "SAETTA_CHUNK_COST",
     "SAETTA_CONVERSATIONS", "SAETTA_CTX", "SAETTA_DS_DUMP", "SAETTA_DSV4_FORCE",   "SAETTA_DUMP_LOGITS",  "SAETTA_IGNORE_MEMORY",
-    "SAETTA_INK_ROUTES", "SAETTA_INPROC_LOCK_FD", "SAETTA_LORA",       "SAETTA_MODELS",       "SAETTA_MTP_K",
+    "SAETTA_DENSE_ROUTES", "SAETTA_INK_ROUTES", "SAETTA_INPROC_LOCK_FD", "SAETTA_LORA",       "SAETTA_MODELS",       "SAETTA_MTP_K",
     "SAETTA_NLL",        "SAETTA_NLL_STEP",    "SAETTA_PACK",         "SAETTA_PORT",         "SAETTA_PROFILE",
     "SAETTA_QGEN_BENCH", "SAETTA_RAM_GB",      "SAETTA_SPIN",         "SAETTA_TIMING",       "SAETTA_VERIFY_DUMP",
     "SAETTA_VERIFY_FREE_RUN", "SAETTA_VERIFY_LAYERS",
+    "SAETTA_PREREAD",
+    "SAETTA_MTP_FULL",
 };
 
 #endif

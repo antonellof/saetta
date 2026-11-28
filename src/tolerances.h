@@ -21,6 +21,9 @@
 // 10240-wide hyper-connection inject (4 outputs; qmatvec 3.4e-6 there: qmm rounds each
 // dequantized weight to f32 before the product), 2026-11-14.
 #define TOL_QMM_REL 5e-5f // f32
+// QSA indexer scores of prompt chunks from half pairs on the accelerators (ix_score_mma) against
+// f64, relative to the sum of |q_e k_e| over the four heads: f32-level, as the f32 kernel.
+#define TOL_IX_SCORE_REL 1e-6 // f64
 
 // Accelerator prefill (half inputs to the 4-bit matmuls), against the numpy reference on the golden
 // prompt. The gate is the output distribution: KL(ref || engine) of the last token, nats

@@ -154,6 +154,7 @@ struct Session {
     // Speculative verification: when spec is set, chunks also save the recurrent state after
     // each token (slot t), so a rejected draft rolls back without a replay.
     bool spec;
+    sx_device *dev;     // copies the recurrent state on the GPU (saves, restores; Flash-Next)
     sx_buffer *sp_gdn;  // [KMAX][n_gdn][NV][DV][DK]
     sx_buffer *sp_conv; // [KMAX][n_gdn][3][CONV]
     sx_buffer *sp_ple;  // [KMAX][9][HCW]

@@ -1360,6 +1360,8 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
     size_t n_gen_ids = 0;
     // speculation counters of this request (the "spec:" log line): passes, drafted, accepted
     size_t lk_p = 0, lk_d = 0, lk_a = 0, mtp_p = 0, mtp_d = 0, mtp_a = 0, fed_p = 0;
+    // plain steps by cause: lookup paused by the gate, MTP depth 0, MTP gave no draft, nothing to draft from
+    size_t pl_pause = 0, pl_depth0 = 0, pl_nomtp = 0, pl_none = 0;
     while (n_gen < max_tokens) {
         uint32_t t = next;
         n_gen += 1;
@@ -1421,10 +1423,13 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
             }
         }
         bool from_mtp = false;
+        int why = 0; // the plain step's cause, if it comes to one: 1 paused, 2 depth 0, 3 no MTP draft
         if (spec_on && nd < (mi->mtp_no_lookup ? 1u : 3u) && model_has_mtp(e->m)) {
-            TRY(model_draft_mtp(e->m, e->s, t, depth_pick(depth, mi->mtp_kmax ? mi->mtp_kmax : KMAX - 1), drafts, &nd));
+            size_t k = depth_pick(depth, mi->mtp_kmax ? mi->mtp_kmax : KMAX - 1);
+            TRY(model_draft_mtp(e->m, e->s, t, k, drafts, &nd));
             from_mtp = nd > 0;
-        } else if (nd > 0 && !gate_allow(gate)) nd = 0;
+            why = k == 0 ? 2 : 3;
+        } else if (nd > 0 && !gate_allow(gate)) nd = 0, why = 1;
         if (nd > 0) {
             SpecResult sr;
             Budget bc = bud; // the round's copy
@@ -1452,6 +1457,10 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
             qi = 1;
         } else {
             TRY(model_step(e->m, e->s, t, &logits));
+            if (why == 1) pl_pause++;
+            else if (why == 2) pl_depth0++;
+            else if (why == 3) pl_nomtp++;
+            else pl_none++;
             if (budget_forcing(&bud)) next = bud.close[bud.fi];
             else next = gr ? gram_sample(e, gr, &gs, logits, vocab, sp, cand, &g_masked, &glog) : sample(e, logits, vocab, sp, cand);
             if (spec_on && model_has_mtp(e->m)) depth_record(depth, 0, 0, depth_ms(depth, 0, tr0, fixed));
@@ -1498,8 +1507,10 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
         passes, finish, fmt == FMT_ANTHROPIC ? " (anthropic)" : "", e->active + 1, e->n_conv);
     e->last_fed = fed_p;
     e->last_replaced = g_masked;
-    dbg("spec: lookup %zu passes %zu drafted %zu accepted, mtp %zu passes %zu drafted %zu accepted, fed %zu\n", lk_p, lk_d, lk_a,
-        mtp_p, mtp_d, mtp_a, fed_p);
+    dbg("spec: lookup %zu passes %zu drafted %zu accepted, mtp %zu passes %zu drafted %zu accepted, fed %zu, plain %zu (paused %zu, "
+        "depth0 %zu, nomtp %zu, none %zu)\n",
+        lk_p, lk_d, lk_a, mtp_p, mtp_d, mtp_a, fed_p, pl_pause + pl_depth0 + pl_nomtp + pl_none, pl_pause, pl_depth0, pl_nomtp,
+        pl_none);
     if (rn->has_budget)
         dbg("thinking budget: %zu tokens, %s\n", rn->think_budget,
             !thinking ? "no reasoning" : bud.forced ? "closed by the engine" : bud.done ? "closed by the model" : "not closed");

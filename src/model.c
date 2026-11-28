@@ -2477,6 +2477,7 @@ Err session_create_cap(Gpu *g, bool kv_half, size_t cap, size_t max_cap, Session
     s->max_cap = max_cap;
     s->prev[0] = s->prev[1] = EOS_PLE;
     s->roll = SESSION_NO_ROLL;
+    s->dev = g->dev;
     TRY(gpu_new_buffer(g, GDN_STATE_N * 4, &s->gdn_state));
     TRY(gpu_new_buffer(g, GDN_CONV_N * 4, &s->gdn_conv));
     s->kv_half = kv_half;
@@ -2537,8 +2538,31 @@ Err session_grow(Session *s, Gpu *g, size_t cap) {
 }
 
 // The live copy of a recurrent state (n floats): cur, or its slot after a rollback.
-static const float *live(const Session *s, sx_buffer *cur, sx_buffer *slots, size_t n) {
-    return s->roll != SESSION_NO_ROLL ? gpu_floats(slots) + s->roll * n : gpu_floats(cur);
+// The recurrent state (GDN state, conv history, n-gram history) from src (buffers and byte
+// offsets) into dst: a GPU blit (113 MB: about 0.5 ms against 2.2 ms for a CPU memcpy, which also
+// left the GPU idle), memcpy if the blit fails.
+typedef struct {
+    sx_buffer *b[3];
+    size_t off[3];
+} StateBufs;
+
+static StateBufs live_bufs(const Session *s) {
+    if (s->roll != SESSION_NO_ROLL)
+        return (StateBufs){{s->sp_gdn, s->sp_conv, s->sp_ple},
+                           {s->roll * GDN_STATE_N * 4, s->roll * GDN_CONV_N * 4, s->roll * PLE_HIST_N * 4}};
+    return (StateBufs){{s->gdn_state, s->gdn_conv, s->ple_hist}, {0, 0, 0}};
+}
+static StateBufs own_bufs(sx_buffer *gdn, sx_buffer *conv, sx_buffer *ple) { return (StateBufs){{gdn, conv, ple}, {0, 0, 0}}; }
+
+static void state_copy(const Session *s, StateBufs dst, StateBufs src) {
+    const size_t len[3] = {GDN_STATE_N * 4, GDN_CONV_N * 4, PLE_HIST_N * 4};
+    sx_copy ops[3];
+    for (int i = 0; i < 3; i++) ops[i] = (sx_copy){src.b[i], src.off[i], dst.b[i], dst.off[i], len[i]};
+    char err[256];
+    if (s->dev && sx_copy_sync(s->dev, ops, 3, err, sizeof err) == 0) return;
+    for (int i = 0; i < 3; i++)
+        memcpy((uint8_t *)sx_buffer_contents(dst.b[i]) + dst.off[i], (const uint8_t *)sx_buffer_contents(src.b[i]) + src.off[i],
+               len[i]);
 }
 
 static void vec_set(VecU32 *v, const uint32_t *p, size_t n) {
@@ -2555,9 +2579,7 @@ Err session_save_checkpoint(Session *s, const uint32_t *toks, size_t n) {
 Err session_save_checkpoint_at(Session *s, size_t slot, const uint32_t *toks, size_t n) {
     if (n != s->pos) die("session_save_checkpoint_at: %zu tokens at position %zu\n", n, s->pos);
     Ckpt *k = &s->ck[slot];
-    memcpy(gpu_floats(k->gdn), live(s, s->gdn_state, s->sp_gdn, GDN_STATE_N), GDN_STATE_N * 4);
-    memcpy(gpu_floats(k->conv), live(s, s->gdn_conv, s->sp_conv, GDN_CONV_N), GDN_CONV_N * 4);
-    memcpy(gpu_floats(k->ple), live(s, s->ple_hist, s->sp_ple, PLE_HIST_N), PLE_HIST_N * 4);
+    state_copy(s, own_bufs(k->gdn, k->conv, k->ple), live_bufs(s));
     k->prev[0] = s->prev[0];
     k->prev[1] = s->prev[1];
     k->since_eos = s->since_eos;
@@ -2662,9 +2684,7 @@ Err session_save_point(Session *s, Gpu *g, const uint32_t *toks, size_t n, bool 
         *pt = np;
     }
     pt->valid = false;
-    memcpy(gpu_floats(pt->gdn), live(s, s->gdn_state, s->sp_gdn, GDN_STATE_N), GDN_STATE_N * 4);
-    memcpy(gpu_floats(pt->conv), live(s, s->gdn_conv, s->sp_conv, GDN_CONV_N), GDN_CONV_N * 4);
-    memcpy(gpu_floats(pt->ple), live(s, s->ple_hist, s->sp_ple, PLE_HIST_N), PLE_HIST_N * 4);
+    state_copy(s, own_bufs(pt->gdn, pt->conv, pt->ple), live_bufs(s));
     // the n-gram history at n from the ids, not from s->prev: in a prefill the thread preparing
     // the next chunk (prep_chunk) already moves s->prev and s->since_eos through that chunk's tokens
     pt->prev[0] = n >= 2 ? toks[n - 2] : EOS_PLE;
@@ -2682,9 +2702,7 @@ Err session_save_point(Session *s, Gpu *g, const uint32_t *toks, size_t n, bool 
 // The recurrent state and history of point pt into the live state, at position n.
 static void start_at(Session *s, const Point *pt, size_t n) {
     s->roll = SESSION_NO_ROLL;
-    memcpy(gpu_floats(s->gdn_state), gpu_floats(pt->gdn), GDN_STATE_N * 4);
-    memcpy(gpu_floats(s->gdn_conv), gpu_floats(pt->conv), GDN_CONV_N * 4);
-    memcpy(gpu_floats(s->ple_hist), gpu_floats(pt->ple), PLE_HIST_N * 4);
+    state_copy(s, own_bufs(s->gdn_state, s->gdn_conv, s->ple_hist), own_bufs(pt->gdn, pt->conv, pt->ple));
     s->prev[0] = pt->prev[0];
     s->prev[1] = pt->prev[1];
     s->since_eos = pt->since_eos;
@@ -2742,9 +2760,7 @@ Err session_start_from(Session *s, Gpu *g, const Conv *src, size_t n, size_t all
             *d = np;
             allocs++;
         }
-        memcpy(gpu_floats(d->gdn), gpu_floats(sp->gdn), GDN_STATE_N * 4);
-        memcpy(gpu_floats(d->conv), gpu_floats(sp->conv), GDN_CONV_N * 4);
-        memcpy(gpu_floats(d->ple), gpu_floats(sp->ple), PLE_HIST_N * 4);
+        state_copy(s, own_bufs(d->gdn, d->conv, d->ple), own_bufs(sp->gdn, sp->conv, sp->ple));
         d->prev[0] = sp->prev[0];
         d->prev[1] = sp->prev[1];
         d->since_eos = sp->since_eos;
@@ -2759,9 +2775,7 @@ Err session_start_from(Session *s, Gpu *g, const Conv *src, size_t n, size_t all
 void session_restore(Session *s) {
     s->roll = SESSION_NO_ROLL;
     Ckpt *k = &s->ck[s->ck_pick];
-    memcpy(gpu_floats(s->gdn_state), gpu_floats(k->gdn), GDN_STATE_N * 4);
-    memcpy(gpu_floats(s->gdn_conv), gpu_floats(k->conv), GDN_CONV_N * 4);
-    memcpy(gpu_floats(s->ple_hist), gpu_floats(k->ple), PLE_HIST_N * 4);
+    state_copy(s, own_bufs(s->gdn_state, s->gdn_conv, s->ple_hist), own_bufs(k->gdn, k->conv, k->ple));
     s->prev[0] = k->prev[0];
     s->prev[1] = k->prev[1];
     s->since_eos = k->since_eos;

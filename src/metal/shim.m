@@ -344,6 +344,25 @@ int sx_cmd_wait(sx_cmd *c, char *err, size_t err_cap) {
     return 0;
 }
 
+int sx_copy_sync(sx_device *d, const sx_copy *ops, size_t n, char *err, size_t err_cap) {
+    @autoreleasepool {
+        id<MTLCommandQueue> q = (__bridge id<MTLCommandQueue>)d->queue;
+        id<MTLCommandBuffer> cb = [q commandBufferWithUnretainedReferences];
+        id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+        for (size_t i = 0; i < n; i++)
+            [bl copyFromBuffer:(__bridge id<MTLBuffer>)(void *)ops[i].src
+                  sourceOffset:ops[i].src_off
+                      toBuffer:(__bridge id<MTLBuffer>)(void *)ops[i].dst
+             destinationOffset:ops[i].dst_off
+                          size:ops[i].len];
+        [bl endEncoding];
+        [cb commit];
+        wait_cb(cb);
+        if (cb.error) { copy_err(err, err_cap, cb.error.localizedDescription); return 1; }
+        return 0;
+    }
+}
+
 void sx_cmd_discard(sx_cmd *c) {
     id<MTLCommandBuffer> cb = CFBridgingRelease(c->cb);
     id<MTLComputeCommandEncoder> enc = CFBridgingRelease(c->enc);

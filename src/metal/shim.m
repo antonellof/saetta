@@ -399,6 +399,22 @@ void sx_cmd_dispatch3(sx_cmd *c, sx_pipeline *p, const sx_arg *args, size_t narg
     [enc dispatchThreadgroups:MTLSizeMake(groups_x, groups_y, groups_z) threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
 }
 
+void sx_cmd_dispatch_indirect(sx_cmd *c, sx_pipeline *p, const sx_arg *args, size_t nargs, sx_buffer *grid, size_t offset,
+                              size_t threads) {
+    if (cmd_unfit(c, p, threads)) return;
+    id<MTLComputeCommandEncoder> enc = (__bridge id<MTLComputeCommandEncoder>)c->enc;
+    [enc setComputePipelineState:(__bridge id<MTLComputePipelineState>)(void *)p];
+    for (size_t i = 0; i < nargs; i++) {
+        if (args[i].buffer)
+            [enc setBuffer:(__bridge id<MTLBuffer>)(void *)args[i].buffer offset:args[i].offset atIndex:i];
+        else
+            [enc setBytes:args[i].bytes length:args[i].bytes_len atIndex:i];
+    }
+    [enc dispatchThreadgroupsWithIndirectBuffer:(__bridge id<MTLBuffer>)(void *)grid
+                           indirectBufferOffset:offset
+                          threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
+}
+
 // --- events --------------------------------------------------------------------
 
 struct sx_event {

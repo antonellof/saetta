@@ -113,10 +113,13 @@ inline void qn_frag(thread qn_hf &f, P p, uint ld) {
 // One threadgroup (128 threads): rows m0 .. m_end (at most 64) of X [rows][K] half against a
 // 64-row weight tile. GU: w0 gate, w1 up, output columns n0 .. n0 + 31 of Y [rows][NOUT] =
 // silu(X W_g^T) * (X W_u^T); else w0 only, output columns n0 .. n0 + 63 of X W^T. K % 64 == 0.
-template <int BITS, int GS, bool GU, typename OutT>
+// MAP: row i of the product is row tok[i] of X (the token rows, read in place, instead of a
+// gathered copy).
+template <int BITS, int GS, bool GU, typename OutT, bool MAP = false>
 inline void qn_tile(device const uchar *w0, device const uchar *s0, device const uchar *b0, device const uchar *w1,
                     device const uchar *s1, device const uchar *b1, device const half *X, device OutT *Y, uint K,
-                    uint NOUT, uint m0, uint m_end, uint n0, ushort sg, ushort lane, threadgroup half *Ws) {
+                    uint NOUT, uint m0, uint m_end, uint n0, ushort sg, ushort lane, threadgroup half *Ws,
+                    device const uint *tok = nullptr) {
     constexpr int BK = 64, LD = BK + 8, TILE = 64 * LD;
     const uint tid = sg * 32 + lane;
     // loader: tile row r (weight row wrow of w0 or w1), 32-value chunk c of the step
@@ -140,7 +143,10 @@ inline void qn_tile(device const uchar *w0, device const uchar *s0, device const
 #pragma clang loop unroll(full)
     for (short mm = 0; mm < 2; mm++)
 #pragma clang loop unroll(full)
-        for (short h = 0; h < 2; h++) xa[mm][h] = X + (ulong)min(m0 + sr + mm * 16 + fc.y + h * 8, m_end - 1) * K + fc.x;
+        for (short h = 0; h < 2; h++) {
+            const uint row = min(m0 + sr + mm * 16 + fc.y + h * 8, m_end - 1);
+            xa[mm][h] = X + (ulong)(MAP ? tok[row] : row) * K + fc.x;
+        }
     qn_ff acc[2][2];
     acc[0][0] = 0, acc[0][1] = 0, acc[1][0] = 0, acc[1][1] = 0;
     qx_store<BITS>(ch, dst0);
@@ -224,6 +230,26 @@ inline void qn_tile(device const uchar *w0, device const uchar *s0, device const
                                   dims.x, dims.y, t.y, t.z, tg.x * 32, sgi, lane, Ws);                                  \
     }
 
+// qn_gu_map_<bits>_<group>: qn_gu with X the chunk's token rows [T][K] half and buffer 13 the
+// grouped row -> token map (moe_group's tok); the same values as qn_gu on the gathered rows.
+#define QN_GU_MAP(B, G)                                                                                                  \
+    kernel void qn_gu_map_##B##_##G(                                                                                   \
+        device const uchar *wg [[buffer(0)]], device const uchar *sg [[buffer(1)]], device const uchar *bg [[buffer(2)]], \
+        device const uchar *wu [[buffer(3)]], device const uchar *su [[buffer(4)]], device const uchar *bu [[buffer(5)]], \
+        device const half *X [[buffer(6)]], device half *Hh [[buffer(7)]], constant uint3 &dims [[buffer(8)]],          \
+        constant uint *shift [[buffer(9)]], device const uint4 *tiles [[buffer(10)]],                                   \
+        device const uint *ntiles [[buffer(11)]], constant uint4 &stride [[buffer(12)]],                                \
+        device const uint *tok [[buffer(13)]], uint2 tg [[threadgroup_position_in_grid]],                               \
+        ushort sgi [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {                     \
+        if (tg.y >= ntiles[0]) return;                                                                                  \
+        threadgroup half Ws[2 * 64 * 72];                                                                               \
+        const uint4 t = tiles[tg.y];                                                                                    \
+        qn_tile<B, G, true, half, true>(wg + shift[0] + ulong(t.x) * stride.x, sg + shift[1] + ulong(t.x) * stride.y,   \
+                                        bg + shift[2] + ulong(t.x) * stride.y, wu + shift[3] + ulong(t.x) * stride.z,   \
+                                        su + shift[4] + ulong(t.x) * stride.w, bu + shift[5] + ulong(t.x) * stride.w,   \
+                                        X, Hh, dims.x, dims.y, t.y, t.z, tg.x * 32, sgi, lane, Ws, tok);                \
+    }
+
 // qn_mm_<bits>_<group>_<h|f>: one grouped matmul, Y [rows][N] half (h) or float (f); grid
 // (N / 64, tiles) x 128. Buffers as qmmh_g_gen without its q.
 #define QN_MM(B, G, SUF, OUT)                                                                                            \
@@ -244,7 +270,7 @@ inline void qn_tile(device const uchar *w0, device const uchar *s0, device const
 
 // the expert formats of the Flash-Next packs: the full pack's 4-bit group 32, the Coder's 4- and
 // 5-bit group 64, and 5 / 6 / 8 bits for other conversions
-#define QN_FORMAT(B, G) QN_GU(B, G) QN_MM(B, G, h, half) QN_MM(B, G, f, float)
+#define QN_FORMAT(B, G) QN_GU(B, G) QN_GU_MAP(B, G) QN_MM(B, G, h, half) QN_MM(B, G, f, float)
 QN_FORMAT(4, 32)
 QN_FORMAT(4, 64)
 QN_FORMAT(5, 32)

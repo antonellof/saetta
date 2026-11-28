@@ -334,6 +334,36 @@ TEST(prefill_expert_fragment_kernels_match_the_qmmh_kernels_bitwise) {
         dbg("qn %u/%u: against the qmmh kernels %zu / %zu (gate+up) and %zu / %zu (matmul) values bit-identical\n", cfgs[ci][0],
             cfgs[ci][1], gu_same, (size_t)(M * N), mm_same, (size_t)(M * N));
         EXPECT(gu_same == (size_t)(M * N) && mm_same == (size_t)(M * N));
+        { // the row-mapped form: the same rows read in place from 40 token rows
+            enum { T = 40 };
+            sx_pipeline *gum;
+            snprintf(nm, sizeof nm, "qn_gu_map_%u_%u", cfgs[ci][0], cfgs[ci][1]);
+            EXPECT_OK(qgen_ctx_pipe(&x, qgen_moe_src, nm, &gum));
+            sx_buffer *tx, *tk, *hm;
+            EXPECT_OK(gpu_new_buffer(&x.g, T * K * 2, &tx));
+            EXPECT_OK(gpu_new_buffer(&x.g, M * 4, &tk));
+            EXPECT_OK(gpu_new_buffer(&x.g, M * N * 2, &hm));
+            _Float16 *txh = sx_buffer_contents(tx);
+            uint32_t *tki = sx_buffer_contents(tk);
+            for (size_t t = 0; t < T; t++) memcpy(txh + t * K, xh + t * K, K * 2);
+            for (size_t i = 0; i < M; i++) tki[i] = (uint32_t)((i * 7 + i / 13) % T);
+            // the gathered copy those rows make, in xb
+            for (size_t i = 0; i < M; i++) memcpy(xh + i * K, txh + (size_t)tki[i] * K, K * 2);
+            EXPECT_OK(qgen_ctx_run(&x, gu, a1, COUNT(a1), N / 32, 4 + 1, 128));
+            sx_arg am[] = {ag[0], ag[1], ag[2], au[0], au[1], au[2], gpu_buf_arg(tx), gpu_buf_arg(hm), gpu_bytes_arg(d, 12),
+                           gpu_bytes_arg(sh6, 24), gpu_buf_arg(tb), gpu_buf_arg(nt), gpu_bytes_arg(st, 16), gpu_buf_arg(tk)};
+            EXPECT_OK(qgen_ctx_run(&x, gum, am, COUNT(am), N / 32, 4 + 1, 128));
+            const bool same = memcmp(sx_buffer_contents(hb), sx_buffer_contents(hm), M * N * 2) == 0;
+            dbg("qn %u/%u: row-mapped gate+up+swiglu %s the gathered rows' result\n", cfgs[ci][0], cfgs[ci][1],
+                same ? "equals" : "DIFFERS FROM");
+            EXPECT(same);
+            sx_buffer_release(tx), sx_buffer_release(tk), sx_buffer_release(hm);
+            // the gathered rows stand in xb from here on: the matmul outputs again for the f64 check
+            a2[4] = gpu_buf_arg(yf);
+            EXPECT_OK(qgen_ctx_run(&x, mf, a2, COUNT(a2), N / 64, 4 + 1, 128));
+            a2[4] = gpu_buf_arg(yh);
+            EXPECT_OK(qgen_ctx_run(&x, mh, a2, COUNT(a2), N / 64, 4 + 1, 128));
+        }
         sx_buffer_release(ho), sx_buffer_release(yo);
         float *xf = calloc(M * K, 4), *wg = calloc(K, 4), *wu = calloc(K, 4), *rf = calloc(M * N, 4);
         double *rh = calloc(M * N, sizeof(double)), hmax = 0;

@@ -503,6 +503,8 @@ static Err qn_load(Model *m) {
         char nm[48];
         snprintf(nm, sizeof nm, "qn_gu_%u_%u", qn_formats[f][0], qn_formats[f][1]);
         Err e = gpu_pipeline(m->g, qgen_moe_src, nm, &m->qn_gu[f]);
+        snprintf(nm, sizeof nm, "qn_gu_map_%u_%u", qn_formats[f][0], qn_formats[f][1]);
+        if (!e) e = gpu_pipeline(m->g, qgen_moe_src, nm, &m->qn_gum[f]);
         snprintf(nm, sizeof nm, "qn_mm_%u_%u_f", qn_formats[f][0], qn_formats[f][1]);
         if (!e) e = gpu_pipeline(m->g, qgen_moe_src, nm, &m->qn_mf[f]);
         snprintf(nm, sizeof nm, "qn_mm_%u_%u_h", qn_formats[f][0], qn_formats[f][1]);
@@ -510,6 +512,7 @@ static Err qn_load(Model *m) {
         if (e) {
             dbg("model: fragment expert kernels unavailable (%s), qmmh kernels serve prompt chunks\n", e);
             memset(m->qn_gu, 0, sizeof m->qn_gu);
+            memset(m->qn_gum, 0, sizeof m->qn_gum);
             memset(m->qn_mf, 0, sizeof m->qn_mf);
             memset(m->qn_mh, 0, sizeof m->qn_mh);
             return OK;
@@ -662,7 +665,7 @@ static void prof_add(Model *m, sx_pipeline *p, double s) {
                 : (p == mp->to_half || p == mp->dq)                   ? 2
                                                                       : -1;
         for (int f = 0; f < MODEL_QN_FORMATS && k < 0; f++)
-            if (p != NULL && (p == m->qn_gu[f] || p == m->qn_mf[f] || p == m->qn_mh[f])) k = 1;
+            if (p != NULL && (p == m->qn_gu[f] || p == m->qn_gum[f] || p == m->qn_mf[f] || p == m->qn_mh[f])) k = 1;
         if (k >= 0) {
             prof.mpp_secs[k] += s;
             prof.mpp_count[k] += 1;
@@ -1327,6 +1330,32 @@ static bool enc_gate_up_grouped(Enc *e, const Linear *g, const Linear *u, sx_arg
     return true;
 }
 
+// The routed experts' gate, up and SwiGLU of a prompt chunk reading the token rows in place
+// (qn_gu_map_*: B.a's half copy in B.xh and moe_group's row -> token map) into h, half
+// [T * TOPK][FF]; false (nothing encoded) when the fragment kernels do not serve g and u or with
+// SAETTA_GATHER=1 (the gathered half copy then feeds enc_gate_up_grouped).
+static bool enc_gate_up_map(Enc *e, const Linear *g, const Linear *u, sx_arg h, size_t T) {
+    Model *m = e->m;
+    static int gather = -1;
+    if (gather < 0) gather = getenv("SAETTA_GATHER") != NULL && strcmp(getenv("SAETTA_GATHER"), "0") != 0;
+    const int f = qn_format(g);
+    if (gather || f < 0 || m->qn_gum[f] == NULL || !same_quant(g, u) || g->in_features != u->in_features ||
+        g->out_features != u->out_features || g->in_features != H || g->out_features % 32)
+        return false;
+    sx_buffer *b = m->bscratch;
+    enc_to_half(e, barg(b, B_a), T * H); // the shared expert's gate and up reuse it
+    if (skip.experts) return true;
+    uint32_t dims[3] = {(uint32_t)g->in_features, (uint32_t)g->out_features, (uint32_t)(T * TOPK)};
+    uint32_t sh[6];
+    uint32_t st4[4] = {xstride(m, g, 0), xstride(m, g, 1), xstride(m, u, 0), xstride(m, u, 1)};
+    sx_arg args[14] = {xarg(m, g, 0, &sh[0]), xarg(m, g, 1, &sh[1]), xarg(m, g, 2, &sh[2]), xarg(m, u, 0, &sh[3]),
+                       xarg(m, u, 1, &sh[4]),  xarg(m, u, 2, &sh[5]),  barg(b, B_xh),         h,
+                       gpu_bytes_arg(dims, 12), gpu_bytes_arg(sh, 24), barg(b, B_gtiles),      barg(b, B_gnt),
+                       gpu_bytes_arg(st4, 16),  barg(b, B_gtok)};
+    enc_d(e, m->qn_gum[f], args, 14, dims[1] / 32, (T * TOPK + 63) / 64 + NE, 128);
+    return true;
+}
+
 // Grouped expert matmul over the tile table of moe_group (T tokens, TOPK slots each).
 static void enc_mm_grouped(Enc *e, const Linear *l, sx_arg x, sx_arg y, size_t T) {
     if (skip.experts) return;
@@ -1788,6 +1817,12 @@ static void enc_moe_t(Enc *e, const Moe *E, size_t T) {
     sx_arg g1[] = {barg(b, B_topi), barg(b, B_gtok), barg(b, B_ginv), barg(b, B_gtiles), barg(b, B_gnt), gpu_bytes_arg(gp, 16)};
     D(e, m->p.moe_group, g1, 1, 1, 1024);
     enc_xstop(e, E, XS_TILES, 0);
+    bool ed_h = false; // B.ed holds half outputs
+    if (m->fast_prefill && enc_gate_up_map(e, &E->eg, &E->eu, barg(b, B_eg), T)) {
+        ed_h = grouped_h_writes_half(m, &E->ed);
+        if (!skip.experts) enc_mm_grouped_h(e, &E->ed, barg(b, B_eg), barg(b, B_ed), T);
+        goto shared;
+    }
     uint32_t rp[2] = {(uint32_t)H, (uint32_t)(T * TOPK)};
     if (m->fast_prefill) {
         // straight to the half input of the accelerator matmul (the cache says B.xg is in B.xh)
@@ -1802,7 +1837,6 @@ static void enc_moe_t(Enc *e, const Moe *E, size_t T) {
         D1(e, m->p.gather_rows, c, T * TOPK * H);
     }
     // fused: h as half in B.eg's space (the gathered rows stay in B.xh while it runs), then down
-    bool ed_h = false; // B.ed holds half outputs
     if (m->fast_prefill && enc_gate_up_grouped(e, &E->eg, &E->eu, barg(b, B_eg), T)) {
         ed_h = grouped_h_writes_half(m, &E->ed);
         if (!skip.experts) enc_mm_grouped_h(e, &E->ed, barg(b, B_eg), barg(b, B_ed), T);

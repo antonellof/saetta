@@ -197,6 +197,7 @@ struct Model {
     // expert format (model.c qn_formats): gate + up + SwiGLU, matmul with float / half output;
     // NULL for formats the pack does not use, without tensor ops, or with SAETTA_QN_OFF=1.
     sx_pipeline *qn_gu[MODEL_QN_FORMATS], *qn_mf[MODEL_QN_FORMATS], *qn_mh[MODEL_QN_FORMATS];
+    sx_pipeline *qn_gum[MODEL_QN_FORMATS]; // qn_gu reading the token rows through moe_group's map
     Layer *layers; // num_hidden_layers
     Residual mixer;
     Linear embed, lm_head;

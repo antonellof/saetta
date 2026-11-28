@@ -568,6 +568,7 @@ typedef struct {
     size_t ntiles, M;
     bool gen;          // run-time (bits, group) argument at the end
     uint32_t tn, threads; // columns and threads per threadgroup (0: 64 and 128)
+    sx_buffer *tok;       // the row -> token map (row-mapped gate + up), else NULL
 } XpRun;
 
 static void xp_run(const void *ctx, sx_cmd *cmd) {
@@ -592,7 +593,8 @@ static void xp_run(const void *ctx, sx_cmd *cmd) {
     uint32_t q[4] = {r->g->bits, r->g->group, r->u->bits, r->u->group};
     sx_arg args[14] = {a[0], a[1], a[2], b[0], b[1], b[2], gpu_buf_arg(r->xb), gpu_buf_arg(r->yb), gpu_bytes_arg(d, 12),
                        gpu_bytes_arg(sh6, 24), gpu_buf_arg(r->tb), gpu_buf_arg(r->nt), gpu_bytes_arg(st, 16), gpu_bytes_arg(q, 16)};
-    sx_cmd_dispatch(cmd, r->p, args, r->gen ? 14 : 13, r->g->out / tn, r->ntiles, th);
+    if (r->tok) args[13] = gpu_buf_arg(r->tok);
+    sx_cmd_dispatch(cmd, r->p, args, r->gen || r->tok ? 14 : 13, r->g->out / tn, r->ntiles, th);
 }
 
 // Tile table of moe_group (rows per tile tr) for E experts holding cnt[e] rows each.
@@ -659,8 +661,11 @@ static Err experts_bench(QgenCtx *x, FILE *out) {
             *(uint32_t *)sx_buffer_contents(ntb[i]) = (uint32_t)ntl[i];
             free(t);
         }
-        sx_buffer *xh, *hh, *yd;
+        sx_buffer *xh, *hh, *yd, *tokb;
         TRY(qgen_ctx_halfs(x, M * H, &xh));
+        // the row -> token map of a chunk (each token's 10 slots spread over the experts' runs)
+        TRY(gpu_new_buffer(&x->g, M * 4, &tokb));
+        for (size_t i = 0; i < M; i++) ((uint32_t *)sx_buffer_contents(tokb))[i] = (uint32_t)((i * 2654435761u) % packs[pi].T);
         TRY(qgen_ctx_halfs(x, M * FF, &hh));
         TRY(gpu_new_buffer(&x->g, M * H * 4, &yd));
         QgenMat mg, mu, md;
@@ -672,11 +677,13 @@ static Err experts_bench(QgenCtx *x, FILE *out) {
         fprintf(out, "experts %s: %u experts, %zu rows (%.0f per expert), tiles %zu / %zu / %zu / %zu (32 / 64 / 96 / 128 rows)\n",
                 packs[pi].name, E, M, (double)M / E, ntl[0], ntl[1], ntl[2], ntl[3]);
         const bool f32 = packs[pi].gu[0] == 4 && packs[pi].gu[1] == 32;
-        char gun[48], dnh[48], dnf[48];
+        char gun[48], gum[48], dnh[48], dnf[48];
         snprintf(gun, sizeof gun, "qn_gu_%u_%u", mg.bits, mg.group);
+        snprintf(gum, sizeof gum, "qn_gu_map_%u_%u", mg.bits, mg.group);
         snprintf(dnh, sizeof dnh, "qn_mm_%u_%u_h", md.bits, md.group);
         snprintf(dnf, sizeof dnf, "qn_mm_%u_%u_f", md.bits, md.group);
         const XpVar vars[] = {{f32 ? "qmmh_gu_g_4_32" : "qmmh_gu_g_gen", 64, 64, 128, false}, {gun, 64, 32, 128, false},
+                              {gum, 64, 32, 128, false},
                               {f32 ? "qmmh_g_4_32" : "qmmh_g_gen", 64, 64, 128, true},        {dnf, 64, 64, 128, true},
                               {dnh, 64, 64, 128, true}};
         for (size_t vi = 0; vi < COUNT(vars); vi++) {
@@ -699,8 +706,9 @@ static Err experts_bench(QgenCtx *x, FILE *out) {
                 continue;
             }
             const int ti = v->tm == 32 ? 0 : v->tm == 64 ? 1 : v->tm == 96 ? 2 : 3;
-            XpRun r = {p, v->down ? &md : &mg, v->down ? NULL : &mu, v->down ? hh : xh, v->down ? yd : hh, tb[ti], ntb[ti], ntl[ti],
-                       M, old && !f32, v->tn, v->threads};
+            const bool map = strstr(v->name, "_map_") != NULL;
+            XpRun r = {p,       v->down ? &md : &mg, v->down ? NULL : &mu, v->down ? hh : xh, v->down ? yd : hh, tb[ti], ntb[ti],
+                       ntl[ti], M,  old && !f32,  v->tn,     v->threads, map ? tokb : NULL};
             double s;
             TRY(timed(&x->g, &r, xp_run, &s));
             fprintf(out, "  %s %-24s %8s us %6s TFLOP/s\n", v->down ? "down   " : "gate+up", v->name, FX(s * 1e6, 1),
@@ -710,7 +718,7 @@ static Err experts_bench(QgenCtx *x, FILE *out) {
         qgen_mat_deinit(&mg);
         qgen_mat_deinit(&mu);
         qgen_mat_deinit(&md);
-        sx_buffer *bs[] = {tb[0], tb[1], tb[2], tb[3], ntb[0], ntb[1], ntb[2], ntb[3], xh, hh, yd};
+        sx_buffer *bs[] = {tb[0], tb[1], tb[2], tb[3], ntb[0], ntb[1], ntb[2], ntb[3], xh, hh, yd, tokb};
         for (size_t i = 0; i < COUNT(bs); i++) sx_buffer_release(bs[i]);
         free(cnt);
         free(wt);

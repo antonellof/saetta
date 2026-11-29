@@ -10,15 +10,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Saetta: a local coding agent with the model built in, for Apple Silicon Macs</title>
-  <meta name="description" content="Saetta is a local coding agent for Apple Silicon Macs with the model built in: a C port of pi that runs Qwen3.8 and Inkling 2 Mini in its own process, with no Python, no Node and no server. Its engine also serves Claude Code, pi and opencode. It works offline and is open source under the MIT license.">
-  <meta name="keywords" content="Saetta, Saetta Code, Inkling 2 Mini, Qwen3.8, local coding agent, local LLM for coding, local coding model, run LLM locally on Mac, Apple Silicon LLM, pi coding agent, Claude Code local model, offline coding agent, Qwen3.8, Metal inference engine, private code AI">
+  <meta name="description" content="Saetta is a local coding agent for Apple Silicon Macs with the model built in: a C port of pi that runs Qwen3.8, Inkling 2 Mini and Ornith-1.5 in its own process, with no Python, no Node and no server. Its engine also serves Claude Code, pi and opencode. It works offline and is open source under the MIT license.">
+  <meta name="keywords" content="Saetta, Saetta Code, Inkling 2 Mini, Qwen3.8, Ornith-1.5, local coding agent, local LLM for coding, local coding model, run LLM locally on Mac, Apple Silicon LLM, pi coding agent, Claude Code local model, offline coding agent, Qwen3.8, Metal inference engine, private code AI">
   <link rel="canonical" href="https://www.saetta.dev/">
   <meta name="robots" content="index, follow">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Saetta">
   <meta property="og:title" content="Saetta: a local coding agent with the model built in">
-  <meta property="og:description" content="A local coding agent that runs Qwen3.8 and Inkling 2 Mini in its own process on Apple Silicon Macs, with pi's tools, sessions and terminal UI. Its engine also serves Claude Code, pi and opencode.">
+  <meta property="og:description" content="A local coding agent that runs Qwen3.8, Inkling 2 Mini and Ornith-1.5 in its own process on Apple Silicon Macs, with pi's tools, sessions and terminal UI. Its engine also serves Claude Code, pi and opencode.">
   <meta property="og:image" content="https://www.saetta.dev/assets/og-card.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
@@ -26,7 +26,7 @@
   <meta property="og:url" content="https://www.saetta.dev/">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Saetta: a local coding agent with the model built in">
-  <meta name="twitter:description" content="A local coding agent that runs Qwen3.8 and Inkling 2 Mini in its own process on Apple Silicon Macs. Its engine also serves Claude Code, pi and opencode. Offline and MIT-licensed.">
+  <meta name="twitter:description" content="A local coding agent that runs Qwen3.8, Inkling 2 Mini and Ornith-1.5 in its own process on Apple Silicon Macs. Its engine also serves Claude Code, pi and opencode. Offline and MIT-licensed.">
   <meta name="twitter:image" content="https://www.saetta.dev/assets/og-card.png">
   <script type="application/ld+json">
   {
@@ -34,7 +34,7 @@
     "@type": "SoftwareApplication",
     "name": "Saetta",
     "url": "https://www.saetta.dev/",
-    "description": "Saetta is a local coding agent in C that runs Qwen3.8 and Inkling 2 Mini coding models in its own process on Apple Silicon Macs. Its open-source inference engine, in C and hand-written Metal, also serves Claude Code, pi and opencode.",
+    "description": "Saetta is a local coding agent in C that runs Qwen3.8, Inkling 2 Mini and Ornith-1.5 coding models in its own process on Apple Silicon Macs. Its open-source inference engine, in C and hand-written Metal, also serves Claude Code, pi and opencode.",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "macOS 26 or later, Apple Silicon (M1 or later), 32 GB of memory or more",
     "softwareVersion": "0.31.0",
@@ -180,7 +180,7 @@
       <div class="wrap">
         <a class="pill" href="/docs/changelog/">New in Saetta 0.31.0: MCP server streams, and 30 coding tasks 1.6&times; faster than pi <span aria-hidden="true">&rarr;</span></a>
         <h1>Saetta: a local coding agent with built-in inference.</h1>
-        <p class="lede">A fully native local coding agent in C, combining an inference engine and agent harness in a single runtime, with no Python, Node or server. A port of pi, built for Apple Silicon (M1 or later with 32 GB of memory or more), running Qwen3.8 and Inkling 2 Mini.</p>
+        <p class="lede">A fully native local coding agent in C, combining an inference engine and agent harness in a single runtime, with no Python, Node or server. A port of pi, built for Apple Silicon (M1 or later with 32 GB of memory or more), running Qwen3.8, Inkling 2 Mini and Ornith-1.5.</p>
         <div class="code hero-cmd install">
           <div class="code-head">
             <div class="itabs" role="tablist" aria-label="Install">
@@ -246,12 +246,12 @@ saetta serve coder       <span class="c"># http://127.0.0.1:8080/v1</span></pre>
       <div class="wrap">
         <span class="eyebrow">Models</span>
         <h2>Model families</h2>
-        <p class="sub">Saetta Code runs one of three model families, picked by your Mac's memory. <code>saetta download &lt;pack&gt;</code> fetches one, <code>saetta start code --pack &lt;pack&gt;</code> opens the agent on it, and <code>/model</code> switches packs in a running session.</p>
+        <p class="sub">Saetta Code runs one of four model families, picked by your Mac's memory. <code>saetta download &lt;pack&gt;</code> fetches one, <code>saetta start code --pack &lt;pack&gt;</code> opens the agent on it, and <code>/model</code> switches packs in a running session. A pack too big for this Mac is refused before it loads and greyed out in <code>/model</code>, and the context is sized to the memory left: about 37K tokens with <code>27b-4bit</code> on 32 GB.</p>
         <div class="nope">
           <div><h3>Qwen3.8-Flash-Next, from 96 GB</h3><p>The fastest here, with the highest published scores. <code>coder</code> keeps the 256 of 512 experts that matter for code and is the default on 96 GB; <code>full</code> needs 128 GB.</p></div>
           <div><h3>Qwen3.8-27B, from 32 GB</h3><p>Dense, 4-bit or 8-bit. The 8-bit pack takes LoRA adapters such as the one trained for pi. Coding fine-tunes: TURBO, Fable-5 and Coder390 with their MTP draft heads, and Qwopus, distilled from Qwen3.8-Flash-Max.</p></div>
           <div><h3>Inkling 2 Mini, from 32 GB</h3><p>Thinking Machines' 26B mixture of experts with 3.4B active per token, context up to 1M tokens where memory allows. Prompt lookup speeds up its answers by default; its DSpark drafter is opt-in.</p></div>
-          <div><h3>Fits the Mac you have</h3><p>A pack too big for this Mac is refused before it loads and greyed out in <code>/model</code>, and the context is sized to the memory left: about 37K tokens with <code>27b-4bit</code> on 32 GB.</p></div>
+          <div><h3>Ornith-1.5, from 32 GB</h3><p>ornith-ai's coding models on Qwen3.5, MIT licensed: mixtures of 256 experts with 8 active per token. The 35B-A3B (about 3B active) fits 32 GB; the 122B needs 96 GB. First version, with prompt lookup.</p></div>
         </div>
         <div class="table" style="margin-top: 16px">
           <table>
@@ -271,10 +271,13 @@ saetta serve coder       <span class="c"># http://127.0.0.1:8080/v1</span></pre>
               <tr><th colspan="7" style="text-align:left">Inkling 2 Mini</th></tr>
               <tr><td><code>inkling</code></td><td>Inkling 2 Mini, dense 4-bit, experts NVFP4 / MXFP8</td><td class="num">17 GB</td><td><span class="tagm">32 GB</span></td><td>prompt lookup; 1M context</td><td class="num">Verified 79.2</td><td class="num">71.6</td></tr>
               <tr><td><code>inkling-dspark</code></td><td>DSpark drafter for inkling</td><td class="num">0.6 GB</td><td></td><td>opt-in, SAETTA_DSPARK=1</td><td class="num"></td><td class="num"></td></tr>
+              <tr><th colspan="7" style="text-align:left">Ornith-1.5</th></tr>
+              <tr><td><code>ornith-35b</code></td><td>Ornith-1.5-35B-A3B, 256 experts, 8 active, 4-bit</td><td class="num">20 GB</td><td><span class="tagm">32 GB</span></td><td>prompt lookup</td><td class="num">Verified 79.0, Pro 59.6</td><td class="num">67.8</td></tr>
+              <tr><td><code>ornith-122b</code></td><td>Ornith-1.5-122B, 256 experts, 8 active, 4-bit</td><td class="num">70 GB</td><td><span class="tagm">96 GB</span></td><td>prompt lookup</td><td class="num">Verified 84.5, Pro 76.9</td><td class="num">81.2</td></tr>
             </tbody>
           </table>
         </div>
-        <p class="note">SWE-bench and Terminal-Bench are the publishers' scores for the full-precision model, each with its own harness, not measured by Saetta: <a href="https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF">ISTA-DASLab</a> (SWE-bench Verified), <a href="https://huggingface.co/Qwen/Qwen3.8-27B">Qwen</a> (SWE-bench Pro, Terminal-Bench 2.1), <a href="https://huggingface.co/harness-hub/Qwen3.8-27B-pi-adapted">harness-hub</a> (the pi adapter under pi, SWE-bench Pro's hard 51 tasks; the base model scores 39.2 and 39.5 there) and <a href="https://huggingface.co/thinkingmachines/Inkling-2-Mini">Thinking Machines</a> (Inkling 2 Mini: SWE-bench Verified with bash only, Terminal-Bench 2.1 with pi). <a href="https://huggingface.co/Jackrong/Qwopus3.8-27B-Coder-Flash">Jackrong</a> publishes only its own local tests for Qwopus. n/p: not published.</p>
+        <p class="note">SWE-bench and Terminal-Bench are the publishers' scores for the full-precision model, each with its own harness, not measured by Saetta: <a href="https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF">ISTA-DASLab</a> (SWE-bench Verified), <a href="https://huggingface.co/Qwen/Qwen3.8-27B">Qwen</a> (SWE-bench Pro, Terminal-Bench 2.1), <a href="https://huggingface.co/harness-hub/Qwen3.8-27B-pi-adapted">harness-hub</a> (the pi adapter under pi, SWE-bench Pro's hard 51 tasks; the base model scores 39.2 and 39.5 there), <a href="https://huggingface.co/thinkingmachines/Inkling-2-Mini">Thinking Machines</a> (Inkling 2 Mini: SWE-bench Verified with bash only, Terminal-Bench 2.1 with pi) and <a href="https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B">ornith-ai</a> (SWE-bench with OpenHands; Terminal-Bench 2.1 with Terminus-2 for the 35B, with Claude Code for the 122B). <a href="https://huggingface.co/Jackrong/Qwopus3.8-27B-Coder-Flash">Jackrong</a> publishes only its own local tests for Qwopus. n/p: not published.</p>
         <p class="note">The fine-tunes and Qwopus also come in 8-bit (<code>27b-turbo-8bit</code>, <code>27b-fable5-8bit</code>, <code>27b-coder390-8bit</code>, <code>27b-qwopus-8bit</code>, 29 to 31 GB, 48 GB of memory). <a href="/docs/choosing-a-model/">Every pack</a>. Weights come from Hugging Face at pinned revisions and are never part of the repository.</p>
       </div>
     </section>
@@ -379,7 +382,7 @@ saetta serve coder       <span class="c"># http://127.0.0.1:8080/v1</span></pre>
       <section class="feature" id="mcp">
         <div class="wrap">
           <h2>MCP servers</h2>
-          <p class="sub">Servers from pi's <code>mcp.json</code> connect over stdio or Streamable HTTP, and their tools are offered to the model. <code>/mcp</code> shows each server's state and tools, reconnects it, turns it off everywhere or in one project, and changes how its tools are exposed.</p>
+          <p class="sub">Servers from pi's <code>mcp.json</code> connect over stdio or Streamable HTTP, and their tools are offered to the model. Over HTTP the agent keeps the server's stream open, as pi does: the server can ping it or change its tools at any time, tools added or removed during a prompt reach the model at its next request, and a dropped stream picks up where it left off. <code>/mcp</code> shows each server's state and tools, reconnects it, turns it off everywhere or in one project, and changes how its tools are exposed.</p>
           <figure class="term">
             <div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="term-title">Saetta Code - /mcp</span></div>
             <img src="/assets/code/mcp.png" alt="A call to the echo server's add tool, then /mcp listing two stdio servers, both connected, with their tool counts and exposure" width="1300" height="732" loading="lazy" decoding="async">

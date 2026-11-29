@@ -17,6 +17,11 @@
   <img src="https://img.shields.io/badge/Apple%20Silicon-M1%20to%20M5%2C%2032%20GB%2B-111" alt="Apple Silicon M1 to M5, 32 GB or more">
 </p>
 
+<p align="center">
+  <img src="docs/assets/demo-game.gif" width="900" alt="Saetta Code on the left adds glowing crystals along the lake shore of a 3D game while it reads the code, probes the terrain and checks its work; the game with the edit on the right">
+  <br><sub><code>saetta start code</code> edits a 3D game: it adds six crystals along the lake shore, probes the terrain for the shoreline and checks the script. Cut for length; Qwen3.8-Flash-Next Coder on an M5 Max. <a href="https://youtu.be/8bcoGBmaKYs">The 96-second video</a>.</sub>
+</p>
+
 Saetta Code is a C port of the [pi](https://pi.dev) coding agent with the model running in the same process: one 3 MB binary, no Python, no Node, no server. Its inference engine (C and hand-written Metal) is built for agent work: long shared-prefix prompts, short answers, tool calls. Any Apple Silicon Mac with 32 GB of memory or more; it picks the model that fits.
 
 ## Start

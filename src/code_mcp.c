@@ -8,7 +8,9 @@
 // sliceHead, sliceTail), utils/output-files.ts.
 //
 // Threads: every server connects on a thread of its own; a stdio server's output is read by a
-// reader thread per process; a request blocks its caller until the answer, a timeout or an abort.
+// reader thread per process; an HTTP server's POSTs each run on a thread of their own, and so does
+// its server-to-client GET stream (opened after initialize, reopened when it drops, closed with the
+// client); a request blocks its caller until the answer, a timeout or an abort.
 // One mutex (g_mu) guards all the state; a stdio server's input is a queue under it, written
 // without blocking (the sender, then the reader thread when the pipe drains), so no thread waits
 // on a server that stops reading.
@@ -1773,11 +1775,16 @@ enum { ERR_AUTH = -1, ERR_SESSION_EXPIRED = -2, ERR_TRANSIENT = -3, ERR_AUTH_REQ
 
 enum { MAX_HTTP_DETACHED = 8 };
 
+// the reconnection of SSE streams (StreamableHttpTransport's reconnect defaults)
+enum { RECONNECT_INITIAL_DELAY_MS = 1000, RECONNECT_MAX_DELAY_MS = 30000, RECONNECT_MAX_RETRIES = 5 };
+
 struct HttpX {
     struct HttpX *next_live; // c->http_live (g_mu)
-    volatile int cancel;     // this POST stopped: its request aborted or timed out, or the client closed
+    struct HttpX *next_get;  // g_gets, the server-to-client streams running (g_mu)
+    volatile int cancel;     // this exchange stopped: its request aborted or timed out, or the client closed
     Client *c;
-    char *json; // the message, NULL for the session's DELETE
+    char *json; // the message, NULL for a GET and for the session's DELETE
+    bool get;   // a GET: the server-to-client stream, or a response stream resumed with Last-Event-ID
     bool is_request;
     int64_t id;
     double idle_s; // the exchange's idle timeout, 0 for the default (300 s, the DELETE 1 s)
@@ -1789,7 +1796,21 @@ struct HttpX {
     char event[64];
     bool has_event;
     bool too_big, captured;
+    bool discard;       // a GET answered with another media type: its body not read
+    uint64_t opened_ns; // when the response's headers came
+    // the cursor of consumeSse, kept across the streams of one request or of the GET stream: the
+    // last event id, the server's retry delay (-1: none), whether an event came since it was reset
+    char *last_id;
+    long long retry_ms;
+    bool received;
+    // an SSE response read to its end or until it broke (http_exchange): stream_failure NULL when
+    // it ended cleanly, else why (stream_retryable: isRetryable)
+    bool streamed;
+    char *stream_failure;
+    bool stream_retryable;
 };
+
+static HttpX *g_gets; // the server-to-client streams running (g_mu)
 
 static void http_header(void *ctx, const char *name, const char *value) {
     HttpX *h = ctx;
@@ -1801,12 +1822,15 @@ static void http_header(void *ctx, const char *name, const char *value) {
         h->ctype[k] = 0;
     } else if (!strcasecmp(name, "mcp-session-id") && *value) set_str(&h->session, strdup(value));
     else if (!strcasecmp(name, "www-authenticate")) set_str(&h->www, strdup(value));
+    if (!h->opened_ns) h->opened_ns = now_ns();
 }
 
 // consumeSse's dispatch: an event's data (lines joined) handed over as one message, unless the
-// event is not a "message" or has no data
+// event is not a "message" or has no data; any event with a data line counts as received (one
+// with empty data only primes resumption)
 static void sse_dispatch(HttpX *h) {
     if (h->data.len) {
+        h->received = true;
         Str d = buf_str(&h->data);
         d.len--; // the last join
         if (str_trim(d).len && (!h->has_event || !strcmp(h->event, "message"))) client_message(h->c, d);
@@ -1835,6 +1859,15 @@ static void sse_line(HttpX *h, Str line) {
     } else if (str_eqz(field, "event")) {
         snprintf(h->event, sizeof h->event, "%.*s", (int)value.len, value.ptr);
         h->has_event = true;
+    } else if (str_eqz(field, "id") && !memchr(value.ptr, 0, value.len)) set_str(&h->last_id, strndup(value.ptr, value.len));
+    else if (str_eqz(field, "retry") && value.len) {
+        // digits only (/^\d+$/); past 2^31 - 1 ms Node's setTimeout fires after 1 ms, so pi
+        // reconnects at once: the same here
+        long long ms = 0;
+        size_t i = 0;
+        for (; i < value.len && value.ptr[i] >= '0' && value.ptr[i] <= '9'; i++)
+            if (ms < 1000000000000LL) ms = ms * 10 + (value.ptr[i] - '0');
+        if (i == value.len) h->retry_ms = ms > 2147483647LL ? 1 : ms;
     }
 }
 
@@ -1843,7 +1876,7 @@ static void sse_feed(HttpX *h, const char *p, size_t n, bool end) {
     buf_add(&h->sse, p, n);
     Str s = buf_str(&h->sse);
     size_t start = 0;
-    for (size_t i = 0; i < s.len; i++) {
+    for (size_t i = 0; i < s.len && !h->too_big; i++) {
         char ch = s.ptr[i];
         if (ch != '\r' && ch != '\n') continue;
         if (ch == '\r' && i + 1 >= s.len && !end) break; // its LF may follow in the next read
@@ -1851,9 +1884,10 @@ static void sse_feed(HttpX *h, const char *p, size_t n, bool end) {
         if (ch == '\r' && i + 1 < s.len && s.ptr[i + 1] == '\n') i++;
         start = i + 1;
     }
+    if (h->too_big) return; // consumeSseStream throws: nothing more is read
     if (end) {
         if (start < s.len) sse_line(h, str_sub(s, start, s.len));
-        sse_dispatch(h);
+        if (!h->too_big) sse_dispatch(h);
         start = s.len;
     }
     if (start) {
@@ -1861,6 +1895,7 @@ static void sse_feed(HttpX *h, const char *p, size_t n, bool end) {
         h->sse.len -= start;
         if (h->sse.ptr) h->sse.ptr[h->sse.len] = 0;
     }
+    if (h->sse.len > MAX_MESSAGE_BYTES) h->too_big = true; // a line that does not end
 }
 
 static int http_data(void *ctx, int status, const void *p, size_t n) {
@@ -1873,8 +1908,15 @@ static int http_data(void *ctx, int status, const void *p, size_t n) {
         set_str(&h->c->session_id, strdup(h->session));
         pthread_mutex_unlock(&g_mu);
     }
-    if (ok && h->is_request && !strcmp(h->ctype, "text/event-stream")) sse_feed(h, p, n, false);
-    else if (h->body.len < (ok ? (size_t)MAX_MESSAGE_BYTES : 8 * 1024)) buf_add(&h->body, p, n);
+    bool sse = ok && (h->is_request || h->get) && !strcmp(h->ctype, "text/event-stream");
+    if (h->get && ok && !sse) {
+        h->discard = true; // openSseStream discards it: an unsupported media type
+        return 1;
+    }
+    if (sse) {
+        sse_feed(h, p, n, false);
+        if (h->too_big) return 1;
+    } else if (h->body.len < (ok ? (size_t)MAX_MESSAGE_BYTES : 8 * 1024)) buf_add(&h->body, p, n);
     else if (ok) h->too_big = true;
     return h->c->http_cancel || h->cancel ? 1 : 0;
 }
@@ -1900,11 +1942,17 @@ static bool needs_authorization(int status, const char *www) {
     return false;
 }
 
-// StreamableHttpTransport.send (and close's DELETE): one exchange. NULL or the error, its kind in
-// *kind.
+// StreamableHttpTransport.send, openSseStream (a GET) and close's DELETE: one exchange. NULL or
+// the error, its kind in *kind. An SSE response is read as it streams, its messages handed to the
+// client; when it ends or breaks, h->streamed is set with h->stream_failure (NULL: it ended
+// cleanly). A GET the server answers with 405 (no GET stream) returns NULL with *kind
+// HTTP_NO_STREAM.
+enum { HTTP_NO_STREAM = 1 };
+
 static char *http_exchange(HttpX *h, int *kind) {
     Client *c = h->c;
     *kind = 0;
+    bool del = !h->json && !h->get;
     char *sid = NULL, *pv = NULL, *token = NULL, *bearer = NULL;
     int status = 0;
     char *e = NULL;
@@ -1917,11 +1965,11 @@ static char *http_exchange(HttpX *h, int *kind) {
         free(bearer);
         token = bearer = NULL;
         if (c->auth) {
-            // headers(): the provider's token for each POST (maybe refreshed first); the DELETE
-            // reuses the last request's
-            if (h->json) token = mcp_auth_token(c->auth);
+            // headers(): the provider's token for each POST and GET (maybe refreshed first); the
+            // DELETE reuses the last request's
+            if (!del) token = mcp_auth_token(c->auth);
             pthread_mutex_lock(&g_mu);
-            if (h->json) set_str(&c->last_token, dupz(token));
+            if (!del) set_str(&c->last_token, dupz(token));
             else token = dupz(c->last_token);
             pthread_mutex_unlock(&g_mu);
             if (token) bearer = mfmt("Bearer %s", token);
@@ -1931,6 +1979,9 @@ static char *http_exchange(HttpX *h, int *kind) {
         if (h->json) {
             vec_push(&hs, ((sx_header){"accept", "application/json, text/event-stream"}));
             vec_push(&hs, ((sx_header){"content-type", "application/json"}));
+        } else if (h->get) {
+            vec_push(&hs, ((sx_header){"accept", "text/event-stream"}));
+            if (h->last_id) vec_push(&hs, ((sx_header){"last-event-id", h->last_id}));
         }
         pthread_mutex_lock(&g_mu);
         sid = dupz(c->session_id);
@@ -1942,21 +1993,29 @@ static char *http_exchange(HttpX *h, int *kind) {
         status = 0;
         char err[512] = {0};
         volatile int never = 0;
-        int rc = sx_http_ex(h->json ? "POST" : "DELETE", c->url, hs.ptr, hs.len, h->json, h->json ? strlen(h->json) : 0,
-                            h->idle_s > 0 ? h->idle_s : h->json ? 300 : 1,
-                            http_header, http_data, h, &status, err, sizeof err, h->json ? &h->cancel : &never);
+        int rc = sx_http_ex(h->json ? "POST" : h->get ? "GET" : "DELETE", c->url, hs.ptr, hs.len, h->json,
+                            h->json ? strlen(h->json) : 0, h->idle_s > 0 ? h->idle_s : del ? 1 : 300, http_header, http_data,
+                            h, &status, err, sizeof err, del ? &never : &h->cancel);
         vec_free(&hs);
+        bool ok = status >= 200 && status < 300;
+        if (rc && !c->http_cancel && !h->cancel && h->get && ok && h->discard) rc = 0; // read no further
         if (rc) {
             // fetch's TypeError (a network failure), or the transport closed meanwhile
             if (c->http_cancel) e = strdup("MCP connection closed");
             else if (h->cancel) e = strdup("MCP request aborted");
-            else {
+            else if (ok && (h->is_request || h->get) && !strcmp(h->ctype, "text/event-stream")) {
+                // the stream broke after it opened (undici's "terminated"), or an event outgrew
+                // the limit (not worth another attempt)
+                h->streamed = true;
+                h->stream_failure = strdup(h->too_big ? "MCP SSE event exceeds 16777216 bytes" : "terminated");
+                h->stream_retryable = !h->too_big;
+            } else {
                 e = strdup("fetch failed");
                 *kind = ERR_TRANSIENT;
             }
             goto out;
         }
-        if (attempt > 0 || !c->auth || !h->json || !needs_authorization(status, h->www)) break;
+        if (attempt > 0 || !c->auth || del || !needs_authorization(status, h->www)) break;
         char *why = NULL;
         int r = mcp_auth_unauthorized(c->auth, h->www, token, &why);
         // the rejected response discarded
@@ -1977,7 +2036,11 @@ static char *http_exchange(HttpX *h, int *kind) {
         free(why);
         goto out;
     }
-    if (!h->json) goto out;
+    if (del) goto out;
+    if (h->get && status == 405) {
+        *kind = HTTP_NO_STREAM; // the server offers no GET stream
+        goto out;
+    }
     if (status < 200 || status >= 300) {
         // checkResponse
         if (status == 401) {
@@ -1988,7 +2051,8 @@ static char *http_exchange(HttpX *h, int *kind) {
             *kind = ERR_SESSION_EXPIRED;
         } else {
             e = http_failure(status, buf_str(&h->body));
-            if (status == 408 || status == 429 || (status >= 500 && status != 501)) *kind = ERR_TRANSIENT;
+            // the streams' isTransientStatus counts 501 too (runtime.ts's connect retry does not)
+            if (status == 408 || status == 429 || (status >= 500 && (h->get || status != 501))) *kind = ERR_TRANSIENT;
         }
         goto out;
     }
@@ -1997,6 +2061,16 @@ static char *http_exchange(HttpX *h, int *kind) {
         pthread_mutex_lock(&g_mu);
         set_str(&c->session_id, strdup(h->session));
         pthread_mutex_unlock(&g_mu);
+    }
+    if (h->get) {
+        if (strcmp(h->ctype, "text/event-stream") != 0) {
+            e = mfmt("Unsupported MCP GET response content type: %s", h->ctype[0] ? h->ctype : "missing");
+            goto out;
+        }
+        sse_feed(h, "", 0, true);
+        h->streamed = true;
+        if (h->too_big) h->stream_failure = strdup("MCP SSE event exceeds 16777216 bytes");
+        goto out;
     }
     if (!h->is_request) goto out; // notifications and responses: 202, no reply
     if (status == 202 || status == 204) {
@@ -2025,10 +2099,9 @@ static char *http_exchange(HttpX *h, int *kind) {
         arena_reset(&t);
     } else if (!strcmp(h->ctype, "text/event-stream")) {
         sse_feed(h, "", 0, true);
-        // consumeResponseStream: a stream that ends before the answer fails its request (no
-        // resumption: Saetta Code does not reopen streams)
-        e = strdup(h->too_big ? "MCP response stream failed: MCP SSE event exceeds 16777216 bytes"
-                              : "MCP response stream failed: stream ended without a response");
+        // read to its end: consumeResponseStream decides (http_resume)
+        h->streamed = true;
+        if (h->too_big) h->stream_failure = strdup("MCP SSE event exceeds 16777216 bytes");
     } else e = mfmt("Unsupported MCP response content type: %s", h->ctype[0] ? h->ctype : "missing");
 out:
     free(sid);
@@ -2068,7 +2141,201 @@ static void http_free(HttpX *h) {
     buf_free(&h->body);
     buf_free(&h->sse);
     buf_free(&h->data);
+    free(h->last_id);
+    free(h->stream_failure);
     free(h);
+}
+
+// An HttpX made ready for its next GET (openSseStream): the previous response's state dropped,
+// the stream's cursor (last event id, retry delay, received) kept.
+static void http_reset_for_get(HttpX *h) {
+    free(h->json);
+    h->json = NULL;
+    h->get = true;
+    h->ctype[0] = 0;
+    set_str(&h->session, NULL);
+    set_str(&h->www, NULL);
+    h->body.len = h->sse.len = h->data.len = 0;
+    h->has_event = h->too_big = h->captured = h->discard = h->streamed = false;
+    h->opened_ns = 0;
+    set_str(&h->stream_failure, NULL);
+    h->stream_retryable = false;
+}
+
+// the exchange stopped: the client closed, or this request was aborted or timed out (g_mu held)
+static bool http_stopped_l(const HttpX *h) { return h->c->http_cancel || h->c->closing || h->cancel; }
+
+// sleep(): false when the exchange stopped meanwhile
+static bool http_sleep(HttpX *h, long long ms) {
+    uint64_t until = now_ns() + (uint64_t)ms * 1000000ull;
+    pthread_mutex_lock(&g_mu);
+    while (!http_stopped_l(h) && now_ns() < until) {
+        uint64_t step = now_ns() + 50000000ull;
+        timed_wait_l(step < until ? step : until);
+    }
+    bool go = !http_stopped_l(h);
+    pthread_mutex_unlock(&g_mu);
+    return go;
+}
+
+// reconnectDelay: the server's retry field, else 1 s doubling per attempt up to 30 s
+static long long reconnect_delay(int attempt, long long server_ms) {
+    if (server_ms >= 0) return server_ms;
+    long long d = RECONNECT_INITIAL_DELAY_MS;
+    for (int i = 0; i < attempt && d < RECONNECT_MAX_DELAY_MS; i++) d *= 2;
+    return d < RECONNECT_MAX_DELAY_MS ? d : RECONNECT_MAX_DELAY_MS;
+}
+
+// One GET (openSseStream, then consumeSse on its stream). Returns 0 when no stream opened (the
+// server answered 405), -1 when the GET failed (*err, *retryable: isRetryable), 1 when a stream
+// was read until it ended (*err NULL) or broke (*err, *retryable).
+static int http_get_once(HttpX *h, char **err, bool *retryable) {
+    http_reset_for_get(h);
+    int kind = 0;
+    char *e = http_exchange(h, &kind);
+    *err = NULL;
+    *retryable = false;
+    if (e) {
+        *err = e;
+        *retryable = kind == ERR_TRANSIENT;
+        return -1;
+    }
+    if (kind == HTTP_NO_STREAM) return 0;
+    *err = h->stream_failure;
+    h->stream_failure = NULL;
+    *retryable = h->stream_retryable;
+    return 1;
+}
+
+// consumeResponseStream after the POST's stream: when it ended or broke before the answer and the
+// server assigned event ids, it is resumed with GET and Last-Event-ID (at most 5 attempts in a row
+// without an event, the server's retry delay or a backoff between them). NULL when the answer came
+// or the request stopped (closed, aborted, timed out); else the error the request fails with.
+static char *http_resume(HttpX *h, int *kind) {
+    Client *c = h->c;
+    char *failure = h->stream_failure;
+    h->stream_failure = NULL;
+    bool retryable = h->stream_retryable;
+    for (int attempt = 0;;) {
+        pthread_mutex_lock(&g_mu);
+        bool answered = true;
+        for (Pending *p = c->pending; p; p = p->next)
+            if (p->id == h->id) answered = false;
+        bool stop = answered || http_stopped_l(h);
+        pthread_mutex_unlock(&g_mu);
+        if (stop) {
+            free(failure);
+            return NULL;
+        }
+        if (failure && !retryable) break;
+        if (!h->last_id || attempt >= RECONNECT_MAX_RETRIES) break;
+        if (h->received) attempt = 0;
+        h->received = false;
+        if (!http_sleep(h, reconnect_delay(attempt++, h->retry_ms))) {
+            free(failure);
+            return NULL;
+        }
+        char *e = NULL;
+        bool r = false;
+        int got = http_get_once(h, &e, &r);
+        if (got == 0) continue; // no stream (405): the last failure stands
+        free(failure);
+        failure = e;
+        retryable = r;
+    }
+    pthread_mutex_lock(&g_mu);
+    bool stop = http_stopped_l(h);
+    pthread_mutex_unlock(&g_mu);
+    if (stop) {
+        free(failure);
+        return NULL;
+    }
+    char *e = mfmt("MCP response stream failed: %s", failure ? failure : "stream ended without a response");
+    free(failure);
+    *kind = -32603; // the error response pi's transport emits (internalError)
+    return e;
+}
+
+// runGetStream: the server-to-client stream, opened once the session is initialized and kept open,
+// reopened (with Last-Event-ID once the server assigned event ids) when it drops: after the
+// server's retry delay or a backoff, at most 5 attempts in a row. It ends when the server offers
+// none (405), on an error not worth another attempt, or when the client closes. Its failures are
+// not shown (pi's client has no error listener). The messages on it go to client_message: the
+// server's requests (ping, roots/list) answered by POST, its notifications handled as on any stream.
+static void *http_get_main(void *arg) {
+    HttpX *h = arg;
+    Client *c = h->c;
+    for (int attempt = 0;;) {
+        pthread_mutex_lock(&g_mu);
+        bool stop = http_stopped_l(h);
+        pthread_mutex_unlock(&g_mu);
+        if (stop) break;
+        char *e = NULL;
+        bool retryable = false;
+        int got = http_get_once(h, &e, &retryable);
+        if (got == 0) break; // the server does not offer a GET stream
+        if (got == 1 && !e) {
+            // a stream that stayed up for a while counts as healthy, even if it was idle
+            if (h->received || (h->opened_ns && now_ns() - h->opened_ns > (uint64_t)RECONNECT_MAX_DELAY_MS * 1000000ull)) attempt = 0;
+        } else {
+            free(e);
+            pthread_mutex_lock(&g_mu);
+            stop = http_stopped_l(h);
+            pthread_mutex_unlock(&g_mu);
+            if (stop || !retryable) break;
+        }
+        h->received = false;
+        if (attempt >= RECONNECT_MAX_RETRIES) break; // dropped and could not be reopened
+        if (!http_sleep(h, reconnect_delay(attempt++, h->retry_ms))) break;
+    }
+    http_live_del(h);
+    pthread_mutex_lock(&g_mu);
+    for (HttpX **pp = &g_gets; *pp; pp = &(*pp)->next_get)
+        if (*pp == h) {
+            *pp = h->next_get;
+            break;
+        }
+    client_unref_l(c);
+    pthread_mutex_unlock(&g_mu);
+    http_free(h);
+    bg_end();
+    return NULL;
+}
+
+// startGetStream: after notifications/initialized was accepted, once per client
+static void http_get_start(Client *c) {
+    pthread_mutex_lock(&g_mu);
+    if (c->closing || c->http_cancel || G.shutdown) {
+        pthread_mutex_unlock(&g_mu);
+        return;
+    }
+    HttpX *h = xcalloc(1, sizeof *h);
+    h->c = c;
+    h->get = true;
+    h->id = -1;
+    h->retry_ms = -1;
+    client_ref_l(c);
+    http_live_add_l(h);
+    h->next_get = g_gets;
+    g_gets = h;
+    bg_begin_l();
+    if (!spawn_bg_l(http_get_main, h)) {
+        for (HttpX **pp = &g_gets; *pp; pp = &(*pp)->next_get)
+            if (*pp == h) {
+                *pp = h->next_get;
+                break;
+            }
+        for (HttpX **pp = &c->http_live; *pp; pp = &(*pp)->next_live)
+            if (*pp == h) {
+                *pp = h->next_live;
+                break;
+            }
+        client_unref_l(c);
+        pthread_mutex_unlock(&g_mu);
+        http_free(h);
+        return;
+    }
+    pthread_mutex_unlock(&g_mu);
 }
 
 // a failed request's error, unless its answer came (cancelPending with the send's error)
@@ -2090,6 +2357,7 @@ static void *http_request_main(void *arg) {
     HttpX *h = arg;
     int kind = 0;
     char *e = http_exchange(h, &kind);
+    if (!e && h->streamed) e = http_resume(h, &kind);
     http_live_del(h);
     // the answer went through client_message; an error (or a stream without the answer) fails it
     if (e) fail_request(h->c, h->id, e, kind);
@@ -2150,6 +2418,7 @@ static char *http_send(Client *c, const char *json, bool is_request, int64_t id)
     h->json = dupz(json);
     h->is_request = is_request;
     h->id = id;
+    h->retry_ms = -1;
     if (is_request) {
         pthread_mutex_lock(&g_mu);
         client_ref_l(c);
@@ -2161,6 +2430,13 @@ static char *http_send(Client *c, const char *json, bool is_request, int64_t id)
         client_unref(c);
         http_free(h);
         return strdup("fetch failed");
+    }
+    if (!json) {
+        // close's DELETE: sent although the client is closing (its own 1 s timeout bounds it)
+        int kind = 0;
+        char *e = http_exchange(h, &kind);
+        http_free(h);
+        return e;
     }
     // listed while it runs, so closing the client cancels this POST too (its own flag)
     pthread_mutex_lock(&g_mu);
@@ -2387,6 +2663,8 @@ static Client *connect_once(Conn *conn, char **err, int *kind) {
                         pthread_mutex_lock(&g_mu);
                         c->connected = !c->closed;
                         pthread_mutex_unlock(&g_mu);
+                        // the server-to-client stream may only open once the session is initialized
+                        if (c->http) http_get_start(c);
                     }
                 }
             }
@@ -2546,6 +2824,25 @@ static char *conn_reconnect(Conn *c) {
     return err;
 }
 
+// The clients left detached (a session the server forgot) that still hold a GET stream, of one
+// connection (or all with NULL): closed, as pi's connectOnce ties each client it made to its
+// connection's shutdown signal.
+static void close_detached(const Conn *only) {
+    VEC(Client *) detached = {0};
+    pthread_mutex_lock(&g_mu);
+    for (HttpX *g = g_gets; g; g = g->next_get)
+        if (!g->c->closing && (!only || g->c->conn == only)) {
+            client_ref_l(g->c);
+            vec_push(&detached, g->c);
+        }
+    pthread_mutex_unlock(&g_mu);
+    for (size_t i = 0; i < detached.len; i++) {
+        client_close(detached.ptr[i]);
+        client_unref(detached.ptr[i]);
+    }
+    vec_free(&detached);
+}
+
 // close(): shut down, no transport left open
 static void conn_close(Conn *c) {
     pthread_mutex_lock(&g_mu);
@@ -2564,6 +2861,7 @@ static void conn_close(Conn *c) {
         client_close(pend); // fails its initialize or tools/list
         client_unref(pend);
     }
+    close_detached(c);
     pthread_mutex_lock(&g_mu);
     conn_wait_opening_l(c);
     pthread_mutex_unlock(&g_mu);
@@ -3288,6 +3586,9 @@ void code_mcp_shutdown(void) {
     pthread_mutex_unlock(&g_mu);
     for (size_t i = 0; i < conns.len; i++) conn_close(conns.ptr[i]);
     vec_free(&conns);
+    // a client left detached (its session expired) that still holds a GET stream: closed too, as
+    // pi's shutdown closes every client it made
+    close_detached(NULL);
     // the background work (connects, reconnects, refreshes), at most 5 s more
     pthread_mutex_lock(&g_mu);
     uint64_t until = now_ns() + 5000000000ull;

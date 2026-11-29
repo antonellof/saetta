@@ -103,6 +103,10 @@ typedef struct {
     // the interrupted run to resume when the interactive screen starts (Resume in its prompt)
     DurRecovery *pending;
     bool recovered; // the session is an interrupted run's, opened at start: drawn as a continued one
+    // declareToolChanges: a declaration already precedes the next request (one per request), and
+    // the tool names last declared (the system message is rebuilt only when they change)
+    bool tools_declared;
+    Buf tools_key;
 } Run;
 
 static double wall_ms(void) { return (double)(wall_ns() / 1000000); }
@@ -402,8 +406,9 @@ static JValue *declaration(Arena *a, const JValue *oai) {
 }
 
 // The system message to add before this prompt, or NULL when the transcript already has it
-// (diffSystemPromptSections and the tool declarations).
-static Err pending_system(Run *r, const JValue *messages, JValue **out) {
+// (diffSystemPromptSections and the tool declarations; with sections false, the tool
+// declarations only: the agent loop's declareToolChanges before a later turn's request).
+static Err pending_system(Run *r, const JValue *messages, bool sections, JValue **out) {
     Arena *a = r->a;
     *out = NULL;
     JValue *want;
@@ -412,12 +417,12 @@ static Err pending_system(Run *r, const JValue *messages, JValue **out) {
     const JValue *prev = cur ? json_get(cur, "sections") : NULL;
     const JValue *now = json_get(want, "sections");
     JValue *patch = json_new(a, J_OBJECT);
-    for (size_t i = 0; now && i < now->obj.len; i++) {
+    for (size_t i = 0; sections && now && i < now->obj.len; i++) {
         const JMember *m = &now->obj.items[i];
         const JValue *p = prev ? json_get(prev, str_z(a, m->key)) : NULL;
         if (!p || !str_eq(json_strs(p), json_strs(m->val))) json_put(a, patch, m->key, m->val);
     }
-    for (size_t i = 0; prev && i < prev->obj.len; i++)
+    for (size_t i = 0; sections && prev && i < prev->obj.len; i++)
         if (!now || !json_get(now, str_z(a, prev->obj.items[i].key))) json_put(a, patch, prev->obj.items[i].key, json_new(a, J_NULL));
     // tools (getToolStateChanges): the run's declarations the transcript lacks or holds
     // differently are added; the transcript's tools this run lacks or declares differently are
@@ -1408,6 +1413,37 @@ static void mcp_tools(Run *r) {
     r->ntools = r->nbase_tools + nm;
 }
 
+// declareToolChanges before a later turn's request: the MCP tools registered or dropped since the
+// prompt began (a server's tools/list_changed, a sign-in) become a system message with
+// toolsAdded / toolsRemoved, ahead of the turn's queued messages, as pi's agent loop declares the
+// difference between its executable tools and the transcript's.
+// true when r->tools differ from the names last declared (and records them)
+static bool tools_changed(Run *r) {
+    Buf k = {0};
+    for (size_t i = 0; i < r->ntools; i++) {
+        buf_adds(&k, r->tools[i]);
+        buf_addc(&k, '\n');
+    }
+    bool same = k.len == r->tools_key.len && (k.len == 0 || memcmp(k.ptr, r->tools_key.ptr, k.len) == 0) && r->tools_key.ptr;
+    if (!same) {
+        buf_free(&r->tools_key);
+        r->tools_key = k;
+        if (!r->tools_key.ptr) buf_adds(&r->tools_key, "");
+    } else
+        buf_free(&k);
+    return !same;
+}
+
+static Err declare_tool_changes(Run *r) {
+    mcp_tools(r);
+    r->tools_declared = true;
+    if (!tools_changed(r)) return OK; // what was declared last is still the set: no delta
+    JValue *sys;
+    TRY(pending_system(r, code_session_messages(r->session), false, &sys));
+    if (sys) TRY(add_message(r, sys));
+    return OK;
+}
+
 // The automatic compaction's view of the run (code_autocompact.c).
 static void ac_emit(void *ctx, JValue *ev) { emit(ctx, ev); }
 
@@ -1440,8 +1476,10 @@ static Err prompt(Run *r, const char *text) {
     emit(r, ev_new(a, "agent_start"));
     emit(r, ev_new(a, "turn_start"));
     JValue *sys;
-    TRY(pending_system(r, code_session_messages(r->session), &sys));
+    TRY(pending_system(r, code_session_messages(r->session), true, &sys));
     if (sys) TRY(add_message(r, sys));
+    tools_changed(r); // the prompt's system message declared this set
+    r->tools_declared = true;
     TRY(add_message(r, user_message(a, code_skill_expand(a, &r->env, text, NULL)))); // /skill:name
     TRY(run_agent(r, true));
     code_durable_end(); // the run settled: answered, aborted or failed as pi records it
@@ -1463,6 +1501,12 @@ static Err run_agent(Run *r, bool started) {
             char *queued = r->deliver_queued ? take_queued(r, true, false) : NULL;
             if (r->deliver_queued && !queued) queued = take_queued(r, false, false);
             r->deliver_queued = false;
+            // the retry's or continue's first request declares tool changes too, before its messages
+            Err de = declare_tool_changes(r);
+            if (de) {
+                free(queued);
+                return de;
+            }
             if (queued) {
                 JValue *user = user_message(a, code_skill_expand(a, &r->env, queued, NULL));
                 free(queued);
@@ -1701,6 +1745,8 @@ static Err run_turns(Run *r, JValue **last_out, const char **last_id) {
         turn_started = false;
         ui_requests(r);
         if (code_mcp_turn_start()) mcp_tools(r); // turn_start: MCP sign-ins done elsewhere meanwhile (code_mcp.c)
+        if (!r->tools_declared) TRY(declare_tool_changes(r)); // one declaration per request
+        r->tools_declared = false;
         JValue *msg;
         if (r->resume_msg) { // a resumed run: its open round's answer is in the session already
             msg = r->resume_msg;
@@ -1733,6 +1779,11 @@ static Err run_turns(Run *r, JValue **last_out, const char **last_id) {
         code_autocompact_before_turn(&r->ac);
         if (queued) {
             emit(r, ev_new(a, "turn_start"));
+            Err de = declare_tool_changes(r); // the declaration goes before the queued messages
+            if (de) {
+                free(queued);
+                return de;
+            }
             // steering or follow-up mode "all": every queued message joins this turn
             for (; queued; queued = take_queued(r, steering, true)) {
                 JValue *user = user_message(a, code_skill_expand(a, &r->env, queued, NULL));

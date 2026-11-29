@@ -3,6 +3,17 @@
 All notable changes to saetta and Saetta Code (`saetta code`), newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions are saetta's.
 
+## [Unreleased]
+
+### Added
+
+- Saetta Code's MCP client opens a Streamable HTTP server's GET stream after initialize, as pi 1.5.2 does: the server's requests on it (`ping`, `roots/list`) are answered and its notifications (progress, log messages, `tools/list_changed`) handled. A 405 means the server has no stream; a stream that drops is reopened with `Last-Event-ID` after the server's `retry` delay or a backoff (1 s doubling to 30 s, 5 attempts in a row); an error not worth retrying (401, an expired session, another media type) leaves it closed. A POST's response stream that ends or breaks before the answer is resumed the same way when the server gave its events ids.
+- Tools an MCP server adds or removes during a prompt (`tools/list_changed`) are declared to the model before its next request, with a system message in the session, as pi does, instead of from the next prompt on.
+
+### Fixed
+
+- Saetta Code ends an HTTP MCP server's session with a DELETE when it closes the connection; the DELETE was never sent.
+
 ## [0.30.0] - 2026-11-28
 
 ### Changed

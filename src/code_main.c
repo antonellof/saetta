@@ -697,7 +697,47 @@ static JValue *edit_match_spec(Arena *a, const Run *r, const JValue *conv) {
 // The reasoning budget of the next request (src/server.h thinking_token_budget): after tool results
 // that all succeeded, SAETTA_EFFORT_BUDGET tokens (default 0: no reasoning); a turn the user starts
 // and one after a tool error (a failed edit, a malformed call, a failing command) reason in full.
+// A tool call the model repeats word for word since the user's last message also gets a turn in full:
+// a command that exits 0 but shows the same failure (a test printing mismatches) would otherwise be
+// called again and again with no reasoning in between, a loop greedy decoding never leaves.
 // On by default (user decision 2026-11-28); SAETTA_EFFORT=off or 0: every turn reasons in full (pi's behaviour).
+static void call_key(Buf *b, const JValue *call) {
+    b->len = 0;
+    buf_addstr(b, json_strs(json_get(call, "name")));
+    buf_addc(b, '\n');
+    const JValue *args = json_get(call, "arguments");
+    if (args) json_write(b, args);
+}
+
+// true when a tool call of the assistant message conv[at] occurs, same name and arguments, in an
+// earlier assistant message after the last user message
+static bool repeats_call(const JValue *conv, size_t at) {
+    const JValue *calls = json_get(conv->arr.items[at], "content");
+    if (!json_is(calls, J_ARRAY)) return false;
+    Buf k = {0}, o = {0};
+    bool rep = false;
+    for (size_t i = 0; i < calls->arr.len && !rep; i++) {
+        const JValue *c = calls->arr.items[i];
+        if (!str_eqz(json_strs(json_get(c, "type")), "toolCall")) continue;
+        call_key(&k, c);
+        for (size_t j = at; j > 0 && !rep; j--) {
+            const JValue *m = conv->arr.items[j - 1];
+            Str role = json_strs(json_get(m, "role"));
+            if (str_eqz(role, "user")) break;
+            const JValue *mc = json_get(m, "content");
+            if (!str_eqz(role, "assistant") || !json_is(mc, J_ARRAY)) continue;
+            for (size_t q = 0; q < mc->arr.len && !rep; q++) {
+                if (!str_eqz(json_strs(json_get(mc->arr.items[q], "type")), "toolCall")) continue;
+                call_key(&o, mc->arr.items[q]);
+                rep = o.len == k.len && memcmp(o.ptr, k.ptr, k.len) == 0;
+            }
+        }
+    }
+    buf_free(&k);
+    buf_free(&o);
+    return rep;
+}
+
 static bool effort_budget(const JValue *conv, size_t *budget) {
     const char *v = getenv("SAETTA_EFFORT");
     if ((v && (!strcmp(v, "off") || !strcmp(v, "0"))) || !json_is(conv, J_ARRAY) || conv->arr.len == 0) return false;
@@ -705,6 +745,7 @@ static bool effort_budget(const JValue *conv, size_t *budget) {
     if (!str_eqz(json_strs(json_get(conv->arr.items[k - 1], "role")), "toolResult")) return false;
     for (; k > 0 && str_eqz(json_strs(json_get(conv->arr.items[k - 1], "role")), "toolResult"); k--)
         if (jbool(json_get(conv->arr.items[k - 1], "isError"), false)) return false;
+    if (k > 0 && str_eqz(json_strs(json_get(conv->arr.items[k - 1], "role")), "assistant") && repeats_call(conv, k - 1)) return false;
     // digits only (anything else is 0: no reasoning), at most 1 << 20
     const char *b = getenv("SAETTA_EFFORT_BUDGET");
     size_t n = 0;

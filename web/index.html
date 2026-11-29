@@ -37,7 +37,7 @@
     "description": "Saetta is a local coding agent in C that runs Qwen3.8 and Inkling 2 Mini coding models in its own process on Apple Silicon Macs. Its open-source inference engine, in C and hand-written Metal, also serves Claude Code, pi and opencode.",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "macOS 26 or later, Apple Silicon (M1 or later), 32 GB of memory or more",
-    "softwareVersion": "0.30.0",
+    "softwareVersion": "0.31.0",
     "license": "https://opensource.org/licenses/MIT",
     "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
     "downloadUrl": "https://github.com/antonellof/saetta/releases/latest",
@@ -150,7 +150,7 @@
     <div class="wrap">
       <a class="brand" href="#top">
         <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><path d="M18.5 3 7 18h7.5L12 29l13-16h-7.8z" fill="currentColor"/></svg>
-        Saetta <span class="ver">v0.30.0</span>
+        Saetta <span class="ver">v0.31.0</span>
       </a>
       <nav class="links">
         <a href="#models">Models</a>
@@ -173,7 +173,7 @@
     <section class="hero">
       <canvas id="hero-bg" class="hero-bg" aria-hidden="true"></canvas>
       <div class="wrap">
-        <a class="pill" href="/docs/changelog/">New in Saetta 0.30.0: prompts read about 20% faster on Qwen3.8-Flash-Next <span aria-hidden="true">&rarr;</span></a>
+        <a class="pill" href="/docs/changelog/">New in Saetta 0.31.0: MCP server streams, and 30 coding tasks 1.6&times; faster than pi <span aria-hidden="true">&rarr;</span></a>
         <h1>Saetta: a local coding agent with built-in inference.</h1>
         <p class="lede">A fully native local coding agent in C, combining an inference engine and agent harness in a single runtime, with no Python, Node or server. A port of pi, built for Apple Silicon (M1 or later with 32 GB of memory or more), running Qwen3.8 and Inkling 2 Mini.</p>
         <div class="code hero-cmd install">
@@ -230,7 +230,7 @@ saetta serve coder       <span class="c"># http://127.0.0.1:8080/v1</span></pre>
         <div class="carousel" aria-roledescription="carousel" aria-label="Saetta tour">
           <figure class="slide on" aria-roledescription="slide" aria-label="1 of 6"><img src="/assets/tour/cover.jpg" alt="Saetta, the coding agent with the model inside: 1.6 times faster than pi, no servers, 3.5 times less memory than mlx-lm" width="1270" height="760"></figure>
           <figure class="slide" aria-roledescription="slide" aria-label="2 of 6"><img src="/assets/tour/slide-1.jpg" alt="Saetta: the agent and the model in one C binary; 1.6 times faster than pi on the same model, 1.8 times faster with the model inside the agent, 3.5 times less memory than mlx-lm" width="1270" height="760" loading="lazy"></figure>
-          <figure class="slide" aria-roledescription="slide" aria-label="3 of 6"><img src="/assets/tour/slide-2.jpg" alt="Same model, less waiting: 30 coding tasks in 489.6 s against 775.2 s for pi; a 15-turn session in 89.8 s with the model inside against 166.0 s over HTTP" width="1270" height="760" loading="lazy"></figure>
+          <figure class="slide" aria-roledescription="slide" aria-label="3 of 6"><img src="/assets/tour/slide-2.jpg" alt="Same model, less waiting: 30 coding tasks in 450.9 s against 741.7 s for pi; a 15-turn session in 89.8 s with the model inside against 166.0 s over HTTP" width="1270" height="760" loading="lazy"></figure>
           <figure class="slide" aria-roledescription="slide" aria-label="4 of 6"><img src="/assets/tour/slide-3.jpg" alt="The same agent session against other engines: Saetta 279.0 s against mlx-lm 289.9 s on Qwen3.8-27B, 617.2 s against llama.cpp 789.8 s on Inkling 2 Mini, 118.1 s against Strata 130.3 s on Flash-Next; first token 1.4 s sooner than Strata at 64K, Inkling prompts 2,707 against 2,602 tokens/s" width="1270" height="760" loading="lazy"></figure>
           <figure class="slide" aria-roledescription="slide" aria-label="5 of 6"><img src="/assets/tour/slide-4.jpg" alt="/monitor: speed, GPU load and memory live, prompt cache reuse, speculative decoding, sessions resumed in a fraction of a second" width="1270" height="760" loading="lazy"></figure>
           <figure class="slide" aria-roledescription="slide" aria-label="6 of 6"><img src="/assets/tour/slide-5.jpg" alt="Any Apple Silicon Mac with 32 GB or more: install in one line, Qwen3.8 and Inkling 2 Mini, open source under MIT" width="1270" height="760" loading="lazy"></figure>
@@ -514,9 +514,8 @@ saetta code --mode json -p "list the TODOs"</pre>
             <p class="cap">total seconds, greedy</p>
             <div class="legend"><span><i class="f-a"></i>Saetta Code</span><span><i class="f-g"></i>other setups</span></div>
             <div class="rows" style="--max: 900">
-              <div class="row win"><span class="name">Saetta Code 0.27</span><span class="track"><span class="fill f-a" style="--v: 489.6"></span>489.6 s <b class="best">best</b></span></div>
-              <div class="row"><span class="name">pi 1.5.2</span><span class="track"><span class="fill f-g" style="--v: 775.2"></span>775.2 s</span></div>
-              <div class="row"><span class="name">Saetta Code 0.26</span><span class="track"><span class="fill f-g" style="--v: 818.6"></span>818.6 s</span></div>
+              <div class="row win"><span class="name">Saetta Code</span><span class="track"><span class="fill f-a" style="--v: 450.9"></span>450.9 s <b class="best">best</b></span></div>
+              <div class="row"><span class="name">pi 1.5.2</span><span class="track"><span class="fill f-g" style="--v: 741.7"></span>741.7 s</span></div>
             </div>
           </figure>
           <figure class="chart">
@@ -558,7 +557,7 @@ saetta code --mode json -p "list the TODOs"</pre>
             </div>
           </figure>
         </div>
-        <p class="note" style="margin: -16px 0 28px">Since 0.27 Saetta Code reasons in full only on the turn you start and after a failed tool call: the same 29 of 30 tasks passed in 40% less time (<code>SAETTA_EFFORT=off</code> turns it off). On the 27B, mlx-lm used 96.6 GB of memory where Saetta used 27.5 GB. 27B: median of 2 to 3 runs; the others are single runs. Strata is still faster on a single edit. Details: <a href="/docs/integration-eval/">Integration evaluation</a>.</p>
+        <p class="note" style="margin: -16px 0 28px">Saetta Code 0.31 against pi 1.5.2 on the same engine and Coder pack: 30 of 30 tasks passed for both, in 450.9 s against 741.7 s (single greedy runs, 2026-11-29). Saetta Code reasons in full only on the turn you start, after a failed tool call and after a repeated one (<code>SAETTA_EFFORT=off</code> turns it off). On the 27B, mlx-lm used 96.6 GB of memory where Saetta used 27.5 GB. 27B: median of 2 to 3 runs; the others are single runs. Strata is still faster on a single edit. Details: <a href="/docs/integration-eval/">Integration evaluation</a>.</p>
         <h3 class="subhead">First token against Strata, Qwen3.8-Flash-Next</h3>
         <p class="sub">The full pack, Saetta 0.30 (mean of 2 runs, 2026-11-29) against Strata v0.2.23 on UD-Q4_K_XL (2026-11-28): the first token comes about 20% sooner in every scenario, and a follow-up turn in 0.14 s against 0.19.</p>
         <p style="margin: 0 0 28px"><img src="/assets/perf/ttft.svg" alt="Time to the first token, Qwen3.8-Flash-Next full pack, Saetta 0.30 against Strata v0.2.23: 4K 1.52 against 1.92 s, 16K 6.88 against 8.86, 64K 31.7 against 39.7, first agent turn 6.83 against 8.99, edit 7.94 against 10.20" style="width: 100%; height: auto; border-radius: 12px" loading="lazy"></p>

@@ -3,7 +3,7 @@
 All notable changes to saetta and Saetta Code (`saetta code`), newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions are saetta's.
 
-## [Unreleased]
+## [0.31.0] - 2026-11-29
 
 ### Added
 
@@ -13,6 +13,7 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 ### Fixed
 
 - Saetta Code ends an HTTP MCP server's session with a DELETE when it closes the connection; the DELETE was never sent.
+- Per-turn effort: a tool call the model repeats word for word since your last message gets a turn with full reasoning, as a failed one does. A command that exits 0 but shows the same failure (a test printing mismatches) was otherwise run again and again with no reasoning in between; on the 30-task set, one task looped 202 times to the timeout. With the fix Saetta Code passes 30 of 30 in 450.9 s, against 741.7 s for pi 1.5.2 on the same engine and Coder pack (greedy, single runs).
 
 ## [0.30.0] - 2026-11-28
 

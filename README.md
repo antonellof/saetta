@@ -37,11 +37,11 @@ By memory it picks `coder` (Qwen3.8-Flash-Next, 76 GB) from 96 GB, `27b-turbo` (
 
 All on an M5 Max with 128 GB; every number is a measured run.
 
-<p align="center"><img src="web/assets/perf/agent.svg" width="900" alt="Saetta Code as an agent on an M5 Max, Coder pack: 30 coding tasks in 489.6 s with 0.27, 775.2 s for pi on the same engine, 818.6 s with 0.26; a 15-turn session with restarts, a fork and a retry in 89.8 s in one process, 166.0 s over HTTP to a running server, 255.3 s to a restarted one"></p>
+<p align="center"><img src="web/assets/perf/agent.svg" width="900" alt="Saetta Code as an agent on an M5 Max, Coder pack: 30 coding tasks in 450.9 s with 0.31 against 741.7 s for pi on the same engine; a 15-turn session with restarts, a fork and a retry in 89.8 s in one process, 166.0 s over HTTP to a running server, 255.3 s to a restarted one"></p>
 
 <p align="center"><img src="web/assets/perf/engines.svg" width="900" alt="The same agent session against other engines: Qwen3.8-27B 279.0 s in Saetta Code, 289.9 s for pi on mlx-lm; Inkling 2 Mini 617.2 s, 789.8 s for pi on llama.cpp; Flash-Next full session 118.1 s against 130.3 s for pi on Strata, edit 86.4 s against 68.5 s"></p>
 
-Since 0.27 Saetta Code reasons in full only on the turn you start and after a failed tool call, which took 30 small coding tasks from 818.6 to 489.6 s at the same 29 of 30 passed (`SAETTA_EFFORT=off` turns it off). Running the model in the agent's process pays on restarts, forks and retries; Strata is still faster on a single edit (68.5 against 86.4 s). Engine speed:
+Saetta Code 0.31 finishes 30 small coding tasks in 450.9 s where pi 1.5.2 on the same engine takes 741.7 s, both passing 30 of 30: it reasons in full only on the turn you start, after a failed tool call and after a repeated one (`SAETTA_EFFORT=off` turns it off). Running the model in the agent's process pays on restarts, forks and retries; Strata is still faster on a single edit (68.5 against 86.4 s). Engine speed:
 
 <p align="center"><img src="web/assets/perf/qwen.svg" width="900" alt="Qwen3.8 on an M5 Max: prompt reading Coder 2,308 to 2,407 tokens/s, full 2,207 to 2,308, 27B 940 to 787; answering full 142 and Coder 139 tokens/s on a code edit, full 85 and Coder 66 at 16K, 27B TURBO 52, 27B 4-bit 32"></p>
 

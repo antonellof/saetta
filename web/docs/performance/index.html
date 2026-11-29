@@ -46,7 +46,7 @@
     <div class="wrap">
       <a class="brand" href="/">
         <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><path d="M18.5 3 7 18h7.5L12 29l13-16h-7.8z" fill="currentColor"/></svg>
-        Saetta <span class="ver">v0.30.0</span>
+        Saetta <span class="ver">v0.31.0</span>
       </a>
       <nav class="links">
         <a href="/#models">Models</a>
@@ -86,9 +86,12 @@
 <p><img src="/assets/perf/qwen.svg" alt="Qwen3.8 on an M5 Max: prompt reading and answering speed per pack" loading="lazy"></p>
 <p><img src="/assets/perf/resume.svg" alt="Time to the first token: cold 64K and 16K prompts against a follow-up turn" loading="lazy"></p>
 <h2 id="saetta-code-as-an-agent"><a class="anchor" href="#saetta-code-as-an-agent" aria-hidden="true" tabindex="-1">#</a>Saetta Code as an agent</h2>
-<p>Measured as seconds for whole tasks and sessions on the Coder pack, M5 Max 128 GB, single runs (2026-11-27 and 28):</p>
-<div class="doc-table"><table><thead><tr><th></th><th style="text-align:right">Saetta Code 0.27</th><th style="text-align:right">Saetta Code 0.26</th><th style="text-align:right">pi 1.5.2 on <code>saetta serve</code></th></tr></thead><tbody><tr><td>30 small coding tasks, greedy</td><td style="text-align:right">489.6 s, 29 passed</td><td style="text-align:right">818.6 s, 29 passed</td><td style="text-align:right">775.2 s, 30 passed</td></tr></tbody></table></div>
-<p>0.27 reasons in full only on the turn you start and after a failed tool call (<code>SAETTA_EFFORT=off</code> turns it off); the time goes down because the agent writes about half the tokens.</p>
+<p>Measured as seconds for whole tasks on the Coder pack, M5 Max 128 GB, single greedy runs on the same engine (2026-11-29):</p>
+<div class="doc-table"><table><thead><tr><th></th><th style="text-align:right">Saetta Code 0.31</th><th style="text-align:right">pi 1.5.2 on <code>saetta serve</code></th></tr></thead><tbody><tr><td>30 small coding tasks, greedy</td><td style="text-align:right">450.9 s, 30 passed</td><td style="text-align:right">741.7 s, 30 passed</td></tr>
+<tr><td>median per task</td><td style="text-align:right">11.1 s</td><td style="text-align:right">20.0 s</td></tr>
+<tr><td>requests</td><td style="text-align:right">214</td><td style="text-align:right">236</td></tr>
+<tr><td>generated tokens</td><td style="text-align:right">29,773</td><td style="text-align:right">57,180</td></tr></tbody></table></div>
+<p>Saetta Code reasons in full only on the turn you start, after a failed tool call and after a tool call it repeats word for word (<code>SAETTA_EFFORT=off</code> turns it off); it writes about half the tokens.</p>
 <p>Running the model in the agent&#39;s own process pays on restarts, forks and retries: a 15-turn Coder session takes 89.8 s in process, 166.0 s for the same agent over HTTP to a running <code>saetta serve</code> and 255.3 s to a restarted one. Against other engines on the same session: Qwen3.8-27B 279.0 s against 289.9 s for pi on mlx-lm (same weights), Inkling 617.2 s against 789.8 s for pi on llama.cpp, Flash-Next full 118.1 s against 130.3 s for pi on Strata; Strata is faster on a single edit (68.5 against 86.4 s). Every condition and its caveats: <a href="/docs/integration-eval/">Integration evaluation</a>.</p>
 <h2 id="flash-next-on-an-m5-max"><a class="anchor" href="#flash-next-on-an-m5-max" aria-hidden="true" tabindex="-1">#</a>Flash-Next on an M5 Max</h2>
 <p>A six-request coding-agent workload through the HTTP API, Saetta 0.30, seconds (first token / total, mean of 2 runs):</p>

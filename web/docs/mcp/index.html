@@ -46,7 +46,7 @@
     <div class="wrap">
       <a class="brand" href="/">
         <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><path d="M18.5 3 7 18h7.5L12 29l13-16h-7.8z" fill="currentColor"/></svg>
-        Saetta <span class="ver">v0.30.0</span>
+        Saetta <span class="ver">v0.31.0</span>
       </a>
       <nav class="links">
         <a href="/#models">Models</a>
@@ -111,6 +111,7 @@
 <tr><td><code>exposure</code>, <code>toolExposure</code></td><td>both</td><td><code>hidden</code> keeps a server&#39;s tools (or the named ones) from the model</td></tr>
 <tr><td><code>description</code></td><td>both</td><td>a note shown in <code>/mcp</code></td></tr></tbody></table></div>
 <p>Header values resolve <code>$VAR</code>, <code>${VAR}</code> and <code>!command</code> as API keys do (see <a href="/docs/models-and-providers/#api-keys">Models and providers</a>). The legacy SSE transport is not supported. A project <code>mcp.json</code> entry with only <code>enabled</code> or <code>exposure</code> overrides a global server of the same name for that project.</p>
+<p>Over HTTP, as in pi, the agent opens the server&#39;s GET stream once the session starts, so the server can send requests (such as <code>ping</code>) and notifications (such as a changed tool list) at any time. A server that answers the GET with 405 has no such stream. A dropped stream is reopened after the server&#39;s <code>retry</code> delay, or after 1 s doubling up to 30 s, at most 5 times in a row. A response stream that ends before the answer is resumed with <code>Last-Event-ID</code> when the server gave its events ids. Tools a server adds or removes are offered to the model from its next request on.</p>
 <h2 id="mcp"><a class="anchor" href="#mcp" aria-hidden="true" tabindex="-1">#</a>/mcp</h2>
 <p><code>/mcp</code> lists the servers with their state (connecting, connected, needs sign-in, failed) and tools. From it you can reconnect a server, enable or disable it, change its exposure, and sign in or out. The change is saved to the <code>mcp.json</code> the server came from, or as a project override.</p>
 <div class="code doc-code"><div class="code-head"><span>text</span><button class="copy" type="button">Copy</button></div><pre><code>/mcp login tracker

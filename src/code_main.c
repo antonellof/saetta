@@ -402,8 +402,9 @@ static JValue *declaration(Arena *a, const JValue *oai) {
 }
 
 // The system message to add before this prompt, or NULL when the transcript already has it
-// (diffSystemPromptSections and the tool declarations).
-static Err pending_system(Run *r, const JValue *messages, JValue **out) {
+// (diffSystemPromptSections and the tool declarations; with sections false, the tool
+// declarations only: the agent loop's declareToolChanges before a later turn's request).
+static Err pending_system(Run *r, const JValue *messages, bool sections, JValue **out) {
     Arena *a = r->a;
     *out = NULL;
     JValue *want;
@@ -412,12 +413,12 @@ static Err pending_system(Run *r, const JValue *messages, JValue **out) {
     const JValue *prev = cur ? json_get(cur, "sections") : NULL;
     const JValue *now = json_get(want, "sections");
     JValue *patch = json_new(a, J_OBJECT);
-    for (size_t i = 0; now && i < now->obj.len; i++) {
+    for (size_t i = 0; sections && now && i < now->obj.len; i++) {
         const JMember *m = &now->obj.items[i];
         const JValue *p = prev ? json_get(prev, str_z(a, m->key)) : NULL;
         if (!p || !str_eq(json_strs(p), json_strs(m->val))) json_put(a, patch, m->key, m->val);
     }
-    for (size_t i = 0; prev && i < prev->obj.len; i++)
+    for (size_t i = 0; sections && prev && i < prev->obj.len; i++)
         if (!now || !json_get(now, str_z(a, prev->obj.items[i].key))) json_put(a, patch, prev->obj.items[i].key, json_new(a, J_NULL));
     // tools (getToolStateChanges): the run's declarations the transcript lacks or holds
     // differently are added; the transcript's tools this run lacks or declares differently are
@@ -1367,6 +1368,18 @@ static void mcp_tools(Run *r) {
     r->ntools = r->nbase_tools + nm;
 }
 
+// declareToolChanges before a later turn's request: the MCP tools registered or dropped since the
+// prompt began (a server's tools/list_changed, a sign-in) become a system message with
+// toolsAdded / toolsRemoved, ahead of the turn's queued messages, as pi's agent loop declares the
+// difference between its executable tools and the transcript's.
+static Err declare_tool_changes(Run *r) {
+    mcp_tools(r);
+    JValue *sys;
+    TRY(pending_system(r, code_session_messages(r->session), false, &sys));
+    if (sys) TRY(add_message(r, sys));
+    return OK;
+}
+
 // The automatic compaction's view of the run (code_autocompact.c).
 static void ac_emit(void *ctx, JValue *ev) { emit(ctx, ev); }
 
@@ -1399,7 +1412,7 @@ static Err prompt(Run *r, const char *text) {
     emit(r, ev_new(a, "agent_start"));
     emit(r, ev_new(a, "turn_start"));
     JValue *sys;
-    TRY(pending_system(r, code_session_messages(r->session), &sys));
+    TRY(pending_system(r, code_session_messages(r->session), true, &sys));
     if (sys) TRY(add_message(r, sys));
     TRY(add_message(r, user_message(a, code_skill_expand(a, &r->env, text, NULL)))); // /skill:name
     TRY(run_agent(r, true));
@@ -1660,6 +1673,7 @@ static Err run_turns(Run *r, JValue **last_out, const char **last_id) {
         turn_started = false;
         ui_requests(r);
         if (code_mcp_turn_start()) mcp_tools(r); // turn_start: MCP sign-ins done elsewhere meanwhile (code_mcp.c)
+        if (!first) TRY(declare_tool_changes(r));
         JValue *msg;
         if (r->resume_msg) { // a resumed run: its open round's answer is in the session already
             msg = r->resume_msg;
@@ -1692,6 +1706,11 @@ static Err run_turns(Run *r, JValue **last_out, const char **last_id) {
         code_autocompact_before_turn(&r->ac);
         if (queued) {
             emit(r, ev_new(a, "turn_start"));
+            Err de = declare_tool_changes(r); // the declaration goes before the queued messages
+            if (de) {
+                free(queued);
+                return de;
+            }
             // steering or follow-up mode "all": every queued message joins this turn
             for (; queued; queued = take_queued(r, steering, true)) {
                 JValue *user = user_message(a, code_skill_expand(a, &r->env, queued, NULL));

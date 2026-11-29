@@ -41,9 +41,9 @@
 #define PT_MAX 16
 #define PT_GAP 1024
 #define PT_RECENT 4
-// Checkpoints an inactive conversation keeps (session_conv_trim_points: its most recent, its last
-// request's start, its oldest), so every conversation's checkpoints fit in what the context fit
-// reserves (session_points_reserve).
+// Checkpoints an inactive conversation keeps (session_conv_trim_points: the one the prompt that
+// made it inactive starts from, its most recent, its last request's start, its oldest), so every
+// conversation's checkpoints fit in what the context fit reserves (session_points_reserve).
 #define PT_HELD 3
 
 // Chunks of at most MODEL_SMALL tokens use the decode-style kernels.
@@ -374,11 +374,14 @@ size_t session_point_bytes(const Session *s);
 // each of the others (the context fit reserves them).
 uint64_t session_points_reserve(const Session *s, size_t convs);
 // Keeps keep valid checkpoints of held conversation cv and releases every other slot's buffers
-// (valid or not; its restore points stay), choosing in this order: the most recent (a retry), the
-// most recent saved at a request's start (where its last request's history ends: another caller
-// sharing that history starts there), the oldest (the system prompt's end, which subagents share),
-// then the most recent others. Returns the slots released.
-size_t session_conv_trim_points(Conv *cv, size_t keep);
+// (valid or not; its restore points stay), choosing in this order: the one at position prefer (0:
+// none; the start of the prompt that made it inactive, which copies its rows from there), the
+// most recent (a retry), the most recent saved at a request's start (where its last request's
+// history ends: another caller sharing that history starts there), the oldest (the system prompt's
+// end, which subagents share), then the most recent others. The roles are chosen as without
+// prefer, so when prefer's checkpoint is one of them it counts once and the next role stays.
+// Returns the slots released.
+size_t session_conv_trim_points(Conv *cv, size_t keep, size_t prefer);
 // The checkpoint usable for prompt: the highest valid point at a position pos < the prompt's common
 // prefix with ptoks (a valid point's state and every KV row below it are this conversation's for
 // those tokens, so the points below it need not be valid; the token at pos matches too, the one

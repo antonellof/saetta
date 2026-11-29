@@ -265,7 +265,7 @@ TEST(state_session_trim_points) {
     size_t n = 0;
     for (size_t k = 0; k < PT_MAX; k++) n += held.pts[k].gdn != NULL;
     EXPECT_EQ(n, PT_MAX);
-    EXPECT_EQ(session_conv_trim_points(&held, PT_HELD), PT_MAX - PT_HELD);
+    EXPECT_EQ(session_conv_trim_points(&held, PT_HELD, 0), PT_MAX - PT_HELD);
     size_t left = 0;
     bool has[3] = {false};
     for (size_t k = 0; k < PT_MAX; k++)
@@ -278,7 +278,64 @@ TEST(state_session_trim_points) {
         }
     EXPECT_EQ(left, PT_HELD);
     EXPECT(has[0] && has[1] && has[2]);
-    EXPECT_EQ(session_conv_trim_points(&held, 0), PT_HELD);
+    EXPECT_EQ(session_conv_trim_points(&held, 0, 0), PT_HELD);
+    free(X);
+    gpu_deinit(&g);
+    arena_reset(&arena);
+}
+
+// A trim that names a position keeps that checkpoint first (the start of a fork sent to another
+// conversation over HTTP), then the most recent and the last request's start; the oldest gives way.
+TEST(state_session_trim_points_prefer) {
+    if (!getenv("SAETTA_PACK")) SKIP("SAETTA_PACK not set (allocates session buffers)");
+    Arena arena = {0};
+    Pack empty = {0};
+    Gpu g;
+    EXPECT_OK(gpu_init(&arena, &empty, &g));
+    Session *s;
+    EXPECT_OK(dense_arch.s_create_cap(&g, true, 8192, 8192, &s));
+    uint32_t *X = ids_from(1000, 8000);
+    for (size_t p = 300; p <= 300 * 18; p += 300) {
+        s->pos = p;
+        EXPECT_OK(session_save_point(s, &g, X, p, true));
+        if (p == 3000 || p == 4500) s->pts[session_point_at(s->pts, p)].start = true;
+    }
+    Conv held;
+    EXPECT_OK(session_new_conv(s, &g, 8192, &held));
+    session_swap_conv(s, &held);
+    EXPECT_EQ(session_conv_trim_points(&held, PT_HELD, 2400), PT_MAX - PT_HELD);
+    bool has[4] = {false};
+    for (size_t k = 0; k < PT_MAX; k++)
+        if (held.pts[k].gdn) {
+            has[0] |= held.pts[k].pos == 2400; // the one asked for
+            has[1] |= held.pts[k].pos == 5400; // the most recent
+            has[2] |= held.pts[k].pos == 4500; // the last request's start
+            has[3] |= held.pts[k].pos == 300;  // the oldest
+        }
+    EXPECT(has[0] && has[1] && has[2] && !has[3]);
+    // a position with no checkpoint changes nothing in the order
+    EXPECT_EQ(session_conv_trim_points(&held, 2, 2500), 1);
+    for (size_t k = 0; k < PT_MAX; k++)
+        if (held.pts[k].gdn) EXPECT(held.pts[k].pos == 5400 || held.pts[k].pos == 4500);
+    EXPECT_EQ(session_conv_trim_points(&held, 0, 0), 2);
+    // prefer at a checkpoint that already fills a role (the last request's start) counts once:
+    // the oldest stays
+    for (size_t p = 300; p <= 300 * 18; p += 300) {
+        s->pos = p;
+        EXPECT_OK(session_save_point(s, &g, X, p, true));
+        if (p == 3000 || p == 4500) s->pts[session_point_at(s->pts, p)].start = true;
+    }
+    session_swap_conv(s, &held);
+    EXPECT_EQ(session_conv_trim_points(&held, PT_HELD, 4500), PT_MAX - PT_HELD);
+    bool has2[3] = {false};
+    for (size_t k = 0; k < PT_MAX; k++)
+        if (held.pts[k].gdn) {
+            has2[0] |= held.pts[k].pos == 5400;
+            has2[1] |= held.pts[k].pos == 4500;
+            has2[2] |= held.pts[k].pos == 300;
+        }
+    EXPECT(has2[0] && has2[1] && has2[2]);
+    EXPECT_EQ(session_conv_trim_points(&held, 0, 0), PT_HELD);
     free(X);
     gpu_deinit(&g);
     arena_reset(&arena);

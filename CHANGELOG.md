@@ -3,6 +3,12 @@
 All notable changes to saetta and Saetta Code (`saetta code`), newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions are saetta's.
 
+## [Unreleased]
+
+### Fixed
+
+- `saetta serve`: a fork or a retry of an earlier message over HTTP (pi, Saetta Code, opencode, Claude Code against the server) that goes to another conversation starts from the checkpoint where it leaves the history, copied from the conversation it leaves, which now keeps that checkpoint when it goes inactive. Before, it started from one of the three checkpoints kept by rule (the most recent, the last request's start, the oldest), often near the system prompt's end, and read the rest again.
+
 ## [0.31.0] - 2026-11-29
 
 ### Added

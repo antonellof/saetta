@@ -1,5 +1,5 @@
 // Checkpoints at message boundaries through the in-process engine (src/server.c), with a model (one
-// engine for all four tests, which run in this order):
+// engine for all five tests, which run in this order):
 // a request whose prompt leaves the conversation's history at a message start restarts at that
 // start's checkpoint, and what it generates equals the same request read on without a restart
 // (greedy, speculation as configured). Needs SAETTA_POINTS_TEST_PACK (a Qwen3.8 pack: the Coder or
@@ -29,8 +29,8 @@ static void words(Buf *b, uint32_t seed, size_t n) {
 }
 
 // [user u1], [user u1, assistant a1, user u2] or, with a2, [user u1, assistant a1, user u2,
-// assistant a2, user u3], greedy, no thinking
-static char *body5(uint32_t u1, const char *a1, uint32_t u2, const char *a2, uint32_t u3, size_t max_tokens) {
+// assistant a2, user u3] (u3 of n3 words; body5: 200), greedy, no thinking
+static char *body5n(uint32_t u1, const char *a1, uint32_t u2, const char *a2, uint32_t u3, size_t n3, size_t max_tokens) {
     Buf b = {0};
     buf_adds(&b, "{\"messages\":[{\"role\":\"user\",\"content\":\"");
     words(&b, u1, 2500);
@@ -46,13 +46,16 @@ static char *body5(uint32_t u1, const char *a1, uint32_t u2, const char *a2, uin
         buf_adds(&b, ",{\"role\":\"assistant\",\"content\":\"");
         buf_adds(&b, a2);
         buf_adds(&b, "\"},{\"role\":\"user\",\"content\":\"");
-        words(&b, u3, 200);
+        words(&b, u3, n3);
         buf_adds(&b, " Which topic numbers came up? One line.\"}");
     }
     buf_printf(&b, "],\"max_tokens\":%zu,\"temperature\":0,\"chat_template_kwargs\":{\"enable_thinking\":false}}", max_tokens);
     char *s = strdup(b.ptr);
     buf_free(&b);
     return s;
+}
+static char *body5(uint32_t u1, const char *a1, uint32_t u2, const char *a2, uint32_t u3, size_t max_tokens) {
+    return body5n(u1, a1, u2, a2, u3, 200, max_tokens);
 }
 static char *body(uint32_t u1, const char *a1, uint32_t u2, size_t max_tokens) { return body5(u1, a1, u2, NULL, 0, max_tokens); }
 
@@ -149,6 +152,14 @@ static char *http_chat(Engine *e, const char *b, size_t *reused) {
     arena_reset(&a);
     buf_free(&out);
     return content ? content : strdup("<error>");
+}
+
+// The conversation the last request ran in (the monitor's table)
+static size_t active_conv(Engine *e) {
+    const Stats *st = server_engine_stats(e);
+    for (size_t i = 0; i < st->conv_n; i++)
+        if (st->conv[i].active) return i;
+    return SIZE_MAX;
 }
 
 // One engine for the tests below (a second model would not fit beside the first): three
@@ -286,6 +297,44 @@ TEST(points_engine_route_retry_and_shared) {
     dbg("points_engine: own retry at %zu, shared start at %zu, other session at %zu, A again at %zu; answers %s | %s\n", r3,
         j.reused, r4, r5, cB, j.content);
     free(b1), free(bA), free(bB), free(bC), free(cB), free(j.content);
+}
+
+// A fork over HTTP (pi or Saetta Code against saetta serve: the agent sends the history up to an
+// earlier message, then something new): after three requests of one session, its conversation
+// holds checkpoints past the three an inactive one keeps (the most recent, here a cut inside P3's
+// long last message; the last request's start, P3's; the oldest, a cut inside P1). The fork goes
+// to another conversation, so P's conversation keeps the
+// checkpoint the fork starts from, and the fork copies its rows from there (the end of P1's
+// history), not from the oldest one.
+TEST(points_engine_http_fork_keeps_its_start) {
+    const char *pack = getenv("SAETTA_POINTS_TEST_PACK");
+    if (!pack) SKIP("SAETTA_POINTS_TEST_PACK not set (loads a model)");
+    Engine *e = engine_for(pack);
+    EXPECT(e != NULL);
+    if (!e) return;
+    size_t r;
+    char *p1 = body(40, NULL, 0, 8);
+    free(http_chat(e, p1, &r));
+    size_t n1 = atomic_load(&server_engine_stats(e)->prompt_total);
+    const char *a1 = "The topic is number forty.", *a2 = "Topic forty-one was about lamps.";
+    char *p2 = body(40, a1, 41, 16), *p3 = body5n(40, a1, 41, a2, 42, 1500, 16), *f = body(40, a1, 43, 16);
+    free(http_chat(e, p2, &r));
+    free(http_chat(e, p3, &r));
+    size_t r3 = r, act = 0;
+    // P's conversation holds more checkpoints than an inactive one keeps
+    (void)server_engine_point_slots(e, &act, NULL);
+    EXPECT(act > PT_HELD);
+    size_t conv_p = active_conv(e);
+    free(http_chat(e, f, &r));
+    // the fork ran in another conversation (P's was trimmed, not read in place)
+    EXPECT(active_conv(e) != conv_p);
+    // the fork shares P1 and its answer (P2's start, past n1 - 1), and P2's start is neither the
+    // most recent checkpoint, P3's start, nor the oldest, below n1
+    EXPECT(r3 > n1 + PT_GAP);
+    EXPECT(r >= n1 - 1);
+    EXPECT(r < r3);
+    dbg("points_engine: http fork, P1 %zu tokens, P3 started at %zu, the fork at %zu\n", n1, r3, r);
+    free(p1), free(p2), free(p3), free(f);
 }
 
 // Two HTTP sessions on one thread (one saetta serve, two pi sessions): Q's prompt shares P's first

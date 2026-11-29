@@ -242,14 +242,15 @@ static void feed_index(Feed *f) {
 }
 
 // Makes conversation i the active one.
-// The conversation going inactive keeps PT_HELD checkpoints (inside the fit's reserve).
-static void activate(Engine *e, size_t i) {
+// The conversation going inactive keeps PT_HELD checkpoints (inside the fit's reserve), first the
+// one at position prefer (0: none).
+static void activate(Engine *e, size_t i, size_t prefer) {
     if (i == e->active) return;
     e->live = false;
     session_swap_conv(e->s, &e->held[i]);
     e->held[e->active] = e->held[i];
     e->has[e->active] = true;
-    (void)session_conv_trim_points(&e->held[e->active], PT_HELD);
+    (void)session_conv_trim_points(&e->held[e->active], PT_HELD, prefer);
     memset(&e->held[i], 0, sizeof(Conv));
     e->has[i] = false;
     e->active = i;
@@ -270,7 +271,7 @@ static bool drop_held_points(Engine *e) {
                 found = true;
             }
         }
-    if (found) (void)session_conv_trim_points(&e->held[pick], 0);
+    if (found) (void)session_conv_trim_points(&e->held[pick], 0, 0);
     return found;
 }
 
@@ -387,7 +388,9 @@ static void route(Engine *e, const uint32_t *ids, size_t nids, int lora, bool in
         best = lru;
     }
 picked:
-    activate(e, best);
+    // the conversation going inactive keeps the checkpoint this prompt starts from in it (a fork or
+    // a retry over HTTP, sent to another conversation, copies its rows from there: plan)
+    activate(e, best, best == e->active || e->conv_lora[e->active] != lora ? 0 : start_point(&e->s->ptoks, e->s->pts, ids, nids));
     if (e->conv_lora[best] != lora) {
         // its state was built with another adapter: start it over
         e->live = false;
@@ -1970,7 +1973,7 @@ void server_engine_state_save(Engine *e) {
     uint64_t t = turn_take(e);
     while (!turn_wait(e, t, 1000)) {}
     if (last_conv.conv < e->n_conv && e->conv_gen[last_conv.conv] == last_conv.gen) {
-        activate(e, last_conv.conv);
+        activate(e, last_conv.conv, 0);
         state_save_active(e);
     }
     turn_done(e);

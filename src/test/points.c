@@ -361,6 +361,6 @@ TEST(points_trim_and_reserve) {
     // here and the release path is covered by the GPU test (state_session)
     size_t pos[] = {3000, 9000, 6000, 12000};
     for (size_t i = 0; i < 4; i++) cv.pts[i] = (Point){.gdn = (sx_buffer *)(uintptr_t)0x1000, .pos = pos[i], .valid = true};
-    EXPECT_EQ(session_conv_trim_points(&cv, 4), 0);
+    EXPECT_EQ(session_conv_trim_points(&cv, 4, 0), 0);
     EXPECT_EQ(PT_HELD, 3);
 }

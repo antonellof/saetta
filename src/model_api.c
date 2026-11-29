@@ -306,22 +306,36 @@ uint64_t session_points_reserve(const Session *s, size_t convs) {
     return (uint64_t)(PT_MAX + (convs > 1 ? convs - 1 : 0) * PT_HELD) * session_point_bytes(s);
 }
 
-size_t session_conv_trim_points(Conv *cv, size_t keep) {
-    bool stay[PT_MAX] = {false};
-    size_t kept = 0;
-    // pass 0: the most recent; 1: the most recent request start; 2: the oldest; 3+: the most recent
-    for (size_t pass = 0; kept < keep; pass++) {
-        int best = -1;
+size_t session_conv_trim_points(Conv *cv, size_t keep, size_t prefer) {
+    // the roles, chosen as without prefer: [1] the most recent, [2] the most recent request start
+    // other than [1], [3] the oldest other than both; [0] the one at prefer, which may be one of them
+    int role[4] = {-1, -1, -1, -1};
+    bool taken[PT_MAX] = {false};
+    for (size_t r = 1; r < 4; r++) {
         for (int i = 0; i < PT_MAX; i++) {
             const Point *p = &cv->pts[i];
-            if (stay[i] || !point_ok(p) || (pass == 1 && !p->start)) continue;
-            bool better = best < 0 || (pass == 2 ? p->pos < cv->pts[best].pos : p->pos > cv->pts[best].pos);
-            if (better) best = i;
+            if (taken[i] || !point_ok(p) || (r == 2 && !p->start)) continue;
+            if (role[r] < 0 || (r == 3 ? p->pos < cv->pts[role[r]].pos : p->pos > cv->pts[role[r]].pos)) role[r] = i;
         }
-        if (best >= 0) {
-            stay[best] = true;
+        if (role[r] >= 0) taken[role[r]] = true;
+    }
+    role[0] = prefer > 0 ? session_point_at(cv->pts, prefer) : -1;
+    bool stay[PT_MAX] = {false};
+    size_t kept = 0;
+    // the one at prefer, then the roles in order (one that prefer already fills counts once), then
+    // the most recent others
+    for (size_t r = 0; r < 4 && kept < keep; r++)
+        if (role[r] >= 0 && !stay[role[r]]) {
+            stay[role[r]] = true;
             kept++;
-        } else if (pass >= 3) break;
+        }
+    while (kept < keep) {
+        int best = -1;
+        for (int i = 0; i < PT_MAX; i++)
+            if (!stay[i] && point_ok(&cv->pts[i]) && (best < 0 || cv->pts[i].pos > cv->pts[best].pos)) best = i;
+        if (best < 0) break;
+        stay[best] = true;
+        kept++;
     }
     size_t released = 0;
     for (int i = 0; i < PT_MAX; i++) {

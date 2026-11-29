@@ -5,6 +5,10 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+### Measured
+
+- Over HTTP to `saetta serve`, these fixes together on an M5 Max (greedy, 2 runs each): a 15-turn Coder session with restarts, a fork and a retry 109.6 s before, 82.8 s after (the same session token for token; the fork reads 10,411 prompt tokens instead of 59,222); the same session on the full pack 201.0 s before, 104.0 s after; Inkling 2 Mini driven by pi on an editing session 181.7 s before, 124.1 s after, with 1 request of 28 reading its prompt from 0 instead of 10 of 25. On the full pack and Inkling the answers differ between the two builds, so those sessions are not the same work.
+
 ### Fixed
 
 - `saetta serve`: a fork or a retry of an earlier message over HTTP (pi, Saetta Code, opencode, Claude Code against the server) that goes to another conversation starts from the checkpoint where it leaves the history, copied from the conversation it leaves, which now keeps that checkpoint when it goes inactive. Before, it started from one of the three checkpoints kept by rule (the most recent, the last request's start, the oldest), often near the system prompt's end, and read the rest again.

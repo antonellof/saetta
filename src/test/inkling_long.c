@@ -380,3 +380,70 @@ TEST(ink_spec_exact) {
     EXPECT(st.wrap_verify > 0 && st.wrap_rollback > 0 && st.lookup > 0);
     if (model_has_mtp(m)) EXPECT(st.drafter > 0);
 }
+
+// A restore point at the prompt's end (ck[0], saved as the server saves it, before the reply)
+// survives the reply: after 1100 generated tokens (past a ring wrap) and the reply's restore point
+// (ck[1]), a prompt that shares the first prompt but not the reply restarts at ck[0], and the
+// logits it reads equal, bit for bit, those of a fresh session reading the same tokens split at
+// the same position. Needs SAETTA_PACK (an Inkling pack).
+TEST(ink_restore_prompt_end_exact) {
+    const char *dir = getenv("SAETTA_PACK");
+    if (!dir) SKIP("SAETTA_PACK not set");
+    Arena a = {0};
+    Pack pack;
+    EXPECT_OK(pack_open(&a, dir, &pack));
+    Gpu g;
+    EXPECT_OK(gpu_init(&a, &pack, &g));
+    Model *m;
+    EXPECT_OK(model_load(&a, &pack, &g, &m));
+    if (model_info(m)->chat != CHAT_INKLING) SKIP("not an Inkling pack");
+    const size_t V = model_info(m)->vocab;
+    enum { NA = 3000, NX = 600, NG = 1100 };
+    static uint32_t p[NA + NX], all[NA + NG];
+    uint64_t lcg = 777;
+    for (size_t i = 0; i < NA + NX; i++) {
+        lcg = lcg * 6364136223846793005ull + 1442695040888963407ull;
+        p[i] = 1000 + (uint32_t)((lcg >> 33) % 90000);
+    }
+    Session *A, *F;
+    EXPECT_OK(session_create_cap(m, &g, true, 8192, 8192, &A));
+    EXPECT_OK(session_create_cap(m, &g, true, 8192, 8192, &F));
+    float *lg;
+    // the first request: its prompt to NA - 1, ck[0], its last token, the reply, ck[1]
+    EXPECT_OK(model_prefill(m, A, p, NA - 1, NULL, &lg));
+    EXPECT_OK(session_save_checkpoint(A, p, NA - 1));
+    A->ck[0].next = p[NA - 1];
+    A->ck[0].has_next = true;
+    EXPECT_OK(model_prefill(m, A, p + NA - 1, 1, NULL, &lg));
+    memcpy(all, p, NA * sizeof(uint32_t));
+    for (size_t i = 0; i < NG; i++) {
+        all[NA + i] = model_argmax(lg, V);
+        if (i + 1 < NG) EXPECT_OK(model_step(m, A, all[NA + i], &lg));
+    }
+    EXPECT_EQ(A->pos, (size_t)NA + NG - 1);
+    EXPECT_OK(session_save_checkpoint_at(A, 1, all, NA + NG - 1));
+    EXPECT_EQ(A->ck[0].tokens.len, (size_t)NA - 1);
+    // a prompt that extends the reply continues the live state
+    EXPECT_EQ(session_reusable(A, all, NA + NG), (size_t)NA + NG - 1);
+    // the next prompt: the first one, then other tokens (the reply sent back otherwise)
+    EXPECT_EQ(session_reusable(A, p, NA + NX), (size_t)NA - 1);
+    session_restore(A);
+    EXPECT_EQ(A->pos, (size_t)NA - 1);
+    EXPECT_EQ(A->ck[1].tokens.len, 0);
+    float *la, *lf;
+    EXPECT_OK(model_prefill(m, A, p + NA - 1, NX, NULL, &la));
+    const uint64_t ha = row_hash(la, V);
+    EXPECT_OK(model_prefill(m, F, p, NA - 1, NULL, &lf));
+    EXPECT_OK(model_prefill(m, F, p + NA - 1, NX, NULL, &lf));
+    EXPECT_EQ(row_hash(lf, V), ha);
+    // and decoding on from there agrees too
+    uint32_t t = model_argmax(la, V);
+    EXPECT_EQ(model_argmax(lf, V), t);
+    for (int i = 0; i < 64; i++) {
+        EXPECT_OK(model_step(m, A, t, &la));
+        const uint64_t h = row_hash(la, V);
+        EXPECT_OK(model_step(m, F, t, &lf));
+        EXPECT_EQ(row_hash(lf, V), h);
+        t = model_argmax(la, V);
+    }
+}

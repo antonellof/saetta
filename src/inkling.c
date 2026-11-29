@@ -258,9 +258,12 @@ static void enc_ds_ctx(Model *m, Session *d, struct Enc_ *c, uint32_t T, uint32_
 //   kv   the full visits' keys and values [n_full_vis][2][cap][KVD] f32;
 //   ixk  the sliding visits' rings [n_swa_vis][2][WIN][KVD] f32 (row: position % WIN);
 //   bk   the conv states per visit: k [3][KVD], v [3][KVD], attention out [3][H], MLP out [3][H].
-// The rings and conv states hold only the latest positions, so a conversation can continue only
-// from where it stands: its one restore point is its live state (ck[0] or ck[1], whichever has
-// s->pos tokens), and a prompt that extends those tokens reuses them; anything else starts over.
+// The rings and conv states hold only the latest positions, so a restore point needs their copy:
+// ck[0] (the prompt's end, saved before the reply is generated) keeps one in ck[0].gdn (the rings)
+// and ck[0].conv (the conv states), allocated with the conversation; the full visits' rows below
+// it are positional and stay. ck[1] (the reply's end) is the live state and needs none. A prompt
+// that extends either reuses it (a client that sends the reply back otherwise than it was
+// generated, e.g. without its reasoning, restarts at the prompt's end); anything else starts over.
 typedef Session InkSession;
 #define CONV_VIS (6 * KVD + 6 * H) // floats per visit
 // With the DSpark drafter loaded the sessions hold its context keys and values too: its global
@@ -1204,6 +1207,15 @@ static void enc_embed(Model *m, Enc *c, uint32_t T) {
     DISP(c, m->p.embed, T, 1, 1, 256, w, s, b, B(m->toks), B(m->stage), gpu_bytes_arg(p, 8), gpu_bytes_arg(sh, 12));
 }
 
+// After the live state moved on: a restore point stays usable while it is the live state, and ck[0]
+// with its copy of the rings and conv states while it lies below it (the rows under it stay).
+static void keep_points(Session *s) {
+    for (int k = 0; k < 2; k++) {
+        const size_t n = s->ck[k].tokens.len;
+        if (n != s->pos && !(k == 0 && s->ck[0].gdn && n < s->pos)) s->ck[k].tokens.len = 0;
+    }
+}
+
 // One chunk of T <= PCH tokens, one command buffer.
 static Err run_chunk(Model *m, Session *s, const uint32_t *toks, uint32_t T, sx_buffer *trace, size_t trow, size_t tstride,
                      bool all_logits) {
@@ -1230,9 +1242,7 @@ static Err run_chunk(Model *m, Session *s, const uint32_t *toks, uint32_t T, sx_
     if (m->spec_chunk) return OK; // model_spec_verify commits
     s->pos += T;
     s->chunk_t = 0; // no verification chunk to roll back into
-    // a restore point is usable only while it is the live state
-    for (int k = 0; k < 2; k++)
-        if (s->ck[k].tokens.len != s->pos) s->ck[k].tokens.len = 0;
+    keep_points(s);
     return OK;
 }
 
@@ -1762,7 +1772,10 @@ Err session_create_cap(Gpu *g, bool kv_half, size_t cap, size_t max_cap, Session
     TRY(gpu_new_buffer(g, kvf_bytes(cap, elem), &s->kv));
     TRY(gpu_new_buffer(g, RING_BYTES(elem), &s->ixk));
     TRY(gpu_new_buffer(g, CONV_BYTES, &s->bk));
+    TRY(gpu_new_buffer(g, RING_BYTES(elem), &s->ck[0].gdn));
+    TRY(gpu_new_buffer(g, CONV_BYTES, &s->ck[0].conv));
     TRY(gpu_new_buffer(g, (size_t)NVIS * H * 4, &s->trace_buf));
+    s->dev = g->dev;
     *out = s;
     return OK;
 }
@@ -1787,8 +1800,9 @@ size_t session_kv_elem(const Session *s) { return s->kv_half ? 2 : 4; }
 size_t session_kv_bytes(const Session *s, size_t cap) {
     return kvf_bytes(cap, session_kv_elem(s));
 }
+// (the rings and conv states, and their copy at ck[0])
 size_t session_conv_bytes(const Session *s, size_t cap) {
-    return session_kv_bytes(s, cap) + RING_BYTES(session_kv_elem(s)) + CONV_BYTES;
+    return session_kv_bytes(s, cap) + 2 * (RING_BYTES(session_kv_elem(s)) + CONV_BYTES);
 }
 
 // The full visits' rows below s->pos copied into new buffers of capacity cap.
@@ -1813,7 +1827,20 @@ Err session_grow(Session *s, Gpu *g, size_t cap) {
     return OK;
 }
 
-// Restore points: only the live state (the tokens consumed so far) is kept, in slot `slot`.
+// The rings and conv states copied between the live session and ck[0]'s copy (save: true copies the live ones into it).
+static void snap_copy(Session *s, bool save) {
+    Ckpt *k = &s->ck[0];
+    const size_t len[2] = {RING_BYTES(session_kv_elem(s)), CONV_BYTES};
+    sx_buffer *live[2] = {s->ixk, s->bk}, *copy[2] = {k->gdn, k->conv};
+    sx_copy ops[2];
+    for (int i = 0; i < 2; i++) ops[i] = save ? (sx_copy){live[i], 0, copy[i], 0, len[i]} : (sx_copy){copy[i], 0, live[i], 0, len[i]};
+    char err[256];
+    if (s->dev && sx_copy_sync(s->dev, ops, 2, err, sizeof err) == 0) return;
+    for (int i = 0; i < 2; i++) memcpy(sx_buffer_contents(ops[i].dst), sx_buffer_contents(ops[i].src), len[i]);
+}
+
+// Restore points at the live state, in slot `slot`: ck[0] with its copy of the rings and conv
+// states (ck[1] cleared: it lies past it); ck[1], the reply's end, keeps ck[0] below it.
 Err session_save_checkpoint(Session *s, const uint32_t *toks, size_t n) { return session_save_checkpoint_at(s, 0, toks, n); }
 Err session_save_checkpoint_at(Session *s, size_t slot, const uint32_t *toks, size_t n) {
     if (n != s->pos) die("session_save_checkpoint_at: %zu tokens at position %zu\n", n, s->pos);
@@ -1822,18 +1849,36 @@ Err session_save_checkpoint_at(Session *s, size_t slot, const uint32_t *toks, si
     vec_reserve(v, n);
     if (n) memcpy(v->ptr, toks, n * sizeof(uint32_t));
     v->len = n;
-    s->ck[1 - slot].tokens.len = 0;
+    s->ck[slot].has_next = false;
+    if (slot == 0) {
+        s->ck[1].tokens.len = 0;
+        if (s->ck[0].gdn) snap_copy(s, true);
+    } else if (!s->ck[0].gdn || s->ck[0].tokens.len > n) {
+        s->ck[0].tokens.len = 0;
+    }
     return OK;
 }
+// The restore point a prompt extends: the live state, or ck[0] through its copy.
 size_t session_reusable(Session *s, const uint32_t *prompt, size_t n) {
     Reusable r = session_reusable_in(s->ck, prompt, n);
-    if (s->ck[r.pick].tokens.len != s->pos) return 0;
+    if (s->ck[r.pick].tokens.len != s->pos && !(r.pick == 0 && s->ck[0].gdn)) return 0;
     s->ck_pick = r.pick;
     return r.n;
 }
-// Continues the live state (session_reusable checked it extends the prompt).
+// Continues the live state, or goes back to ck[0]: its copy of the rings and conv states back in
+// place, ck[1] dropped (the prompt read from here replaces the rows it covered).
 void session_restore(Session *s) {
-    if (s->ck[s->ck_pick].tokens.len != s->pos) die("session_restore: restore point is not the live state\n");
+    Ckpt *k = &s->ck[s->ck_pick];
+    if (k->tokens.len == s->pos && s->ck_pick == 1) return;
+    if (s->ck_pick == 0 && s->ck[0].gdn) {
+        snap_copy(s, false);
+        s->ck[1].tokens.len = 0;
+        s->pos = k->tokens.len;
+        s->roll = SESSION_NO_ROLL;
+        s->chunk_t = 0;
+        return;
+    }
+    if (k->tokens.len != s->pos) die("session_restore: restore point is not the live state\n");
 }
 
 Err session_new_conv(const Session *s, Gpu *g, size_t cap, Conv *out) {
@@ -1842,6 +1887,8 @@ Err session_new_conv(const Session *s, Gpu *g, size_t cap, Conv *out) {
     TRY(gpu_new_buffer(g, kvf_bytes(cap, session_kv_elem(s)), &cv.kv));
     TRY(gpu_new_buffer(g, RING_BYTES(session_kv_elem(s)), &cv.ixk));
     TRY(gpu_new_buffer(g, CONV_BYTES, &cv.bk));
+    TRY(gpu_new_buffer(g, RING_BYTES(session_kv_elem(s)), &cv.ck[0].gdn));
+    TRY(gpu_new_buffer(g, CONV_BYTES, &cv.ck[0].conv));
     *out = cv;
     return OK;
 }
@@ -1856,8 +1903,9 @@ Err session_conv_shrink(const Session *s, Gpu *g, Conv *cv, size_t cap) {
     return OK;
 }
 #define SWAP(T, a, b) do { T t_ = (a); (a) = (b); (b) = t_; } while (0)
-// The held conversation's live position is its restore point's length (session_restore keeps
-// it; a conversation without one starts over).
+// The held conversation's position is its longest restore point's length: ck[1] when it is
+// there (the live state), else ck[0], whose restore copies its rings and conv states back (the
+// live ones may lie past it); a conversation without one starts over.
 void session_swap_conv(Session *s, Conv *cv) {
     SWAP(size_t, s->cap, cv->cap);
     SWAP(sx_buffer *, s->kv, cv->kv);
@@ -1938,8 +1986,7 @@ Err model_spec_verify(Model *m, Session *s, uint32_t x, const uint32_t *drafts, 
     s->pos = pos0 + n;
     s->chunk_pos0 = pos0;
     s->chunk_t = n;
-    for (int k = 0; k < 2; k++)
-        if (s->ck[k].tokens.len != s->pos) s->ck[k].tokens.len = 0;
+    keep_points(s);
     *out = (SpecResult){j, next};
     return OK;
 }
@@ -1987,8 +2034,9 @@ Err session_start_from(Session *s, Gpu *g, const Conv *src, size_t n, size_t all
     return NI;
 }
 void session_push_history(Session *s, uint32_t token) { (void)s, (void)token; }
-// Not yet: its restore point is the live state (full-attention KV, the sliding rings, the conv
-// states), which needs its own layout; the state store reports StateUnsupported for it.
+// Not yet: a restore point is the full-attention KV with the sliding rings and conv states (the
+// live ones, or ck[0]'s copy), which needs its own layout; the state store reports
+// StateUnsupported for it.
 bool session_state_layout(const Session *s, size_t slot, size_t n, StLayout *out) { (void)s, (void)slot, (void)n, (void)out; return false; }
 
 const ModelArch inkling_arch = MODEL_ARCH_TABLE({

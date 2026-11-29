@@ -1861,12 +1861,13 @@ static void sse_line(HttpX *h, Str line) {
         h->has_event = true;
     } else if (str_eqz(field, "id") && !memchr(value.ptr, 0, value.len)) set_str(&h->last_id, strndup(value.ptr, value.len));
     else if (str_eqz(field, "retry") && value.len) {
-        // digits only (/^\d+$/); a longer run than any delay saturates
+        // digits only (/^\d+$/); past 2^31 - 1 ms Node's setTimeout fires after 1 ms, so pi
+        // reconnects at once: the same here
         long long ms = 0;
         size_t i = 0;
         for (; i < value.len && value.ptr[i] >= '0' && value.ptr[i] <= '9'; i++)
             if (ms < 1000000000000LL) ms = ms * 10 + (value.ptr[i] - '0');
-        if (i == value.len) h->retry_ms = ms;
+        if (i == value.len) h->retry_ms = ms > 2147483647LL ? 1 : ms;
     }
 }
 
@@ -2823,6 +2824,25 @@ static char *conn_reconnect(Conn *c) {
     return err;
 }
 
+// The clients left detached (a session the server forgot) that still hold a GET stream, of one
+// connection (or all with NULL): closed, as pi's connectOnce ties each client it made to its
+// connection's shutdown signal.
+static void close_detached(const Conn *only) {
+    VEC(Client *) detached = {0};
+    pthread_mutex_lock(&g_mu);
+    for (HttpX *g = g_gets; g; g = g->next_get)
+        if (!g->c->closing && (!only || g->c->conn == only)) {
+            client_ref_l(g->c);
+            vec_push(&detached, g->c);
+        }
+    pthread_mutex_unlock(&g_mu);
+    for (size_t i = 0; i < detached.len; i++) {
+        client_close(detached.ptr[i]);
+        client_unref(detached.ptr[i]);
+    }
+    vec_free(&detached);
+}
+
 // close(): shut down, no transport left open
 static void conn_close(Conn *c) {
     pthread_mutex_lock(&g_mu);
@@ -2841,6 +2861,7 @@ static void conn_close(Conn *c) {
         client_close(pend); // fails its initialize or tools/list
         client_unref(pend);
     }
+    close_detached(c);
     pthread_mutex_lock(&g_mu);
     conn_wait_opening_l(c);
     pthread_mutex_unlock(&g_mu);
@@ -3567,19 +3588,7 @@ void code_mcp_shutdown(void) {
     vec_free(&conns);
     // a client left detached (its session expired) that still holds a GET stream: closed too, as
     // pi's shutdown closes every client it made
-    VEC(Client *) detached = {0};
-    pthread_mutex_lock(&g_mu);
-    for (HttpX *g = g_gets; g; g = g->next_get)
-        if (!g->c->closing) {
-            client_ref_l(g->c);
-            vec_push(&detached, g->c);
-        }
-    pthread_mutex_unlock(&g_mu);
-    for (size_t i = 0; i < detached.len; i++) {
-        client_close(detached.ptr[i]);
-        client_unref(detached.ptr[i]);
-    }
-    vec_free(&detached);
+    close_detached(NULL);
     // the background work (connects, reconnects, refreshes), at most 5 s more
     pthread_mutex_lock(&g_mu);
     uint64_t until = now_ns() + 5000000000ull;

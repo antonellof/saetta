@@ -103,6 +103,10 @@ typedef struct {
     // the interrupted run to resume when the interactive screen starts (Resume in its prompt)
     DurRecovery *pending;
     bool recovered; // the session is an interrupted run's, opened at start: drawn as a continued one
+    // declareToolChanges: a declaration already precedes the next request (one per request), and
+    // the tool names last declared (the system message is rebuilt only when they change)
+    bool tools_declared;
+    Buf tools_key;
 } Run;
 
 static double wall_ms(void) { return (double)(wall_ns() / 1000000); }
@@ -1372,8 +1376,27 @@ static void mcp_tools(Run *r) {
 // prompt began (a server's tools/list_changed, a sign-in) become a system message with
 // toolsAdded / toolsRemoved, ahead of the turn's queued messages, as pi's agent loop declares the
 // difference between its executable tools and the transcript's.
+// true when r->tools differ from the names last declared (and records them)
+static bool tools_changed(Run *r) {
+    Buf k = {0};
+    for (size_t i = 0; i < r->ntools; i++) {
+        buf_adds(&k, r->tools[i]);
+        buf_addc(&k, '\n');
+    }
+    bool same = k.len == r->tools_key.len && (k.len == 0 || memcmp(k.ptr, r->tools_key.ptr, k.len) == 0) && r->tools_key.ptr;
+    if (!same) {
+        buf_free(&r->tools_key);
+        r->tools_key = k;
+        if (!r->tools_key.ptr) buf_adds(&r->tools_key, "");
+    } else
+        buf_free(&k);
+    return !same;
+}
+
 static Err declare_tool_changes(Run *r) {
     mcp_tools(r);
+    r->tools_declared = true;
+    if (!tools_changed(r)) return OK; // what was declared last is still the set: no delta
     JValue *sys;
     TRY(pending_system(r, code_session_messages(r->session), false, &sys));
     if (sys) TRY(add_message(r, sys));
@@ -1414,6 +1437,8 @@ static Err prompt(Run *r, const char *text) {
     JValue *sys;
     TRY(pending_system(r, code_session_messages(r->session), true, &sys));
     if (sys) TRY(add_message(r, sys));
+    tools_changed(r); // the prompt's system message declared this set
+    r->tools_declared = true;
     TRY(add_message(r, user_message(a, code_skill_expand(a, &r->env, text, NULL)))); // /skill:name
     TRY(run_agent(r, true));
     code_durable_end(); // the run settled: answered, aborted or failed as pi records it
@@ -1435,6 +1460,12 @@ static Err run_agent(Run *r, bool started) {
             char *queued = r->deliver_queued ? take_queued(r, true, false) : NULL;
             if (r->deliver_queued && !queued) queued = take_queued(r, false, false);
             r->deliver_queued = false;
+            // the retry's or continue's first request declares tool changes too, before its messages
+            Err de = declare_tool_changes(r);
+            if (de) {
+                free(queued);
+                return de;
+            }
             if (queued) {
                 JValue *user = user_message(a, code_skill_expand(a, &r->env, queued, NULL));
                 free(queued);
@@ -1673,7 +1704,8 @@ static Err run_turns(Run *r, JValue **last_out, const char **last_id) {
         turn_started = false;
         ui_requests(r);
         if (code_mcp_turn_start()) mcp_tools(r); // turn_start: MCP sign-ins done elsewhere meanwhile (code_mcp.c)
-        if (!first) TRY(declare_tool_changes(r));
+        if (!r->tools_declared) TRY(declare_tool_changes(r)); // one declaration per request
+        r->tools_declared = false;
         JValue *msg;
         if (r->resume_msg) { // a resumed run: its open round's answer is in the session already
             msg = r->resume_msg;

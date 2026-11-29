@@ -8,6 +8,7 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 ### Fixed
 
 - `saetta serve`: a fork or a retry of an earlier message over HTTP (pi, Saetta Code, opencode, Claude Code against the server) that goes to another conversation starts from the checkpoint where it leaves the history, copied from the conversation it leaves, which now keeps that checkpoint when it goes inactive. Before, it started from one of the three checkpoints kept by rule (the most recent, the last request's start, the oldest), often near the system prompt's end, and read the rest again.
+- `saetta serve` with a pack that fills most of memory (the full Flash-Next pack on 128 GB): conversations get checkpoints again, inside the memory the context fit sets aside for them. The free-memory check they used never passed there, so a fork or a retry read its whole prompt again.
 
 ## [0.31.0] - 2026-11-29
 

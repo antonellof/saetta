@@ -174,6 +174,10 @@ typedef struct Engine {
     uint64_t feed_clock;
     size_t last_fed; // the last request's passes that drafted from fed texts (for tests)
     size_t last_replaced; // the last request's tokens the tool-call grammar replaced (for tests)
+    // the context fit set aside memory for the checkpoints (session_points_reserve; the context
+    // that fits leaves room for them): point_room allocates within it without asking the GPU or
+    // the free pages
+    bool pts_fit;
 } Engine;
 
 static uint64_t turn_take(Engine *e) { return turns_take(&e->turns); }
@@ -448,7 +452,7 @@ static Start plan(Engine *e, const uint32_t *ids, size_t nids, bool share) {
     return best;
 }
 
-// How many more checkpoints' buffers memory allows now (point_room's rule), at most PT_MAX.
+// How many more checkpoints' buffers memory allows now (point_room's live rule), at most PT_MAX.
 static size_t point_budget(Engine *e) {
     size_t k = 0, pb = session_point_bytes(e->s);
     while (k < PT_MAX && room_for(e, (uint64_t)(k + 1) * pb, 2ull << 30)) k++;
@@ -541,9 +545,15 @@ static void publish_convs(Engine *e) {
     stats_set_convs(e->st, info, e->n_conv);
 }
 
-// Room for one more checkpoint's buffers (2 GB kept free under the GPU working-set limit), after
-// dropping inactive conversations' checkpoints when short.
+// Room for one more checkpoint's buffers: inside the context fit's reserve (PT_MAX for the active
+// conversation, PT_HELD for each other one) while every conversation's slots together leave one
+// free there; else (no fit: SAETTA_IGNORE_MEMORY, RAM unknown, a context at its floor or memory
+// short even for it; or the reserve's slots taken) 2 GB kept free under the GPU
+// working-set limit, after dropping inactive conversations' checkpoints when short. (With the full
+// pack the weights alone pass the working-set limit and the mapped weights fill RAM, so the live
+// check never passed and its conversations had no checkpoint at all.)
 static bool point_room(Engine *e) {
+    if (e->pts_fit && server_engine_point_slots(e, NULL, NULL) < PT_MAX + (e->max_conv > 1 ? e->max_conv - 1 : 0) * PT_HELD) return true;
     while (!room_for(e, session_point_bytes(e->s), 2ull << 30))
         if (!drop_held_points(e)) return false;
     return true;
@@ -2522,6 +2532,9 @@ static Err engine_open(Arena *arena, const char *dir, const char *const *loras, 
             const uint64_t pts = model_info(m)->chat == CHAT_QWEN ? session_points_reserve(e->s, e->max_conv) : 0;
             size_t fit = max_cap;
             while (fit > c0 && 2 * session_conv_bytes(e->s, fit) - have + pts > budget) fit -= SESSION_CTX_ALIGN;
+            // the checkpoints are set aside only when the context that fits leaves room for them (not
+            // when it stopped at its floor, or memory is short even for that)
+            e->pts_fit = pts > 0 && 2 * session_conv_bytes(e->s, fit) - have + pts <= budget;
             if (budget == 0)
                 dbg("saetta: warning: this Mac's memory (%llu GB) is short even for a %zu-token context; expect swapping\n",
                     (unsigned long long)(ram / gib), c0);

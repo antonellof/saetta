@@ -360,6 +360,13 @@ td.num { font-family: var(--mono); font-size: 13px; white-space: nowrap; }
 .rows .group { font: 500 10px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--dim); margin-top: 4px; }
 
 /* tour: the launch slides as a carousel */
+.yt { margin: 0 0 28px; }
+.yt-play, .yt iframe { display: block; width: 100%; aspect-ratio: 16 / 9; border: 1px solid var(--border); border-radius: 14px; overflow: hidden; background: #0d0b12; }
+.yt-play { position: relative; padding: 0; cursor: pointer; }
+.yt-play img { width: 100%; height: 100%; display: block; object-fit: cover; }
+.yt-icon { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); opacity: .9; transition: opacity .15s, transform .15s; }
+.yt-play:hover .yt-icon, .yt-play:focus-visible .yt-icon { opacity: 1; transform: translate(-50%, -50%) scale(1.08); }
+.yt figcaption { margin-top: 10px; font-size: 14px; color: var(--muted); }
 .carousel { position: relative; border-radius: 14px; overflow: hidden; border: 1px solid var(--border); background: #0d0b12; aspect-ratio: 1270 / 760; }
 .carousel .slide { position: absolute; inset: 0; margin: 0; opacity: 0; transition: opacity .6s ease; }
 .carousel .slide.on { opacity: 1; }

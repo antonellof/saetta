@@ -164,3 +164,15 @@ for (const c of document.querySelectorAll(".carousel")) {
   if ("IntersectionObserver" in window) new IntersectionObserver((es) => es.forEach((en) => en.isIntersecting ? start() : stop())).observe(c);
   else start();
 }
+
+// the launch video: the YouTube player loads only when it is asked for (no third-party request before)
+for (const b of document.querySelectorAll(".yt-play")) {
+  b.addEventListener("click", () => {
+    const f = document.createElement("iframe");
+    f.src = `https://www.youtube-nocookie.com/embed/${b.dataset.yt}?autoplay=1&rel=0`;
+    f.title = "Saetta video";
+    f.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen";
+    f.allowFullscreen = true;
+    b.replaceWith(f);
+  });
+}

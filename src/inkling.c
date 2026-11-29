@@ -76,6 +76,11 @@ static_assert(CONFIG_N_SHARED_EXPERTS == 0 && CONFIG_USE_GATE_BIAS && NE % 32 ==
 // once per visit (29 GB a chunk), so chunks are long: 4K prompt 3.79 s at 1024, 3.60 s at 2048
 // and at 4096 (scratch about 1 GB at 2048).
 #define PCH 2048
+// Prompt chunks that end only at multiples of INK_ALIGN (absolute positions) compute the same
+// bits however the prompt is split (measured: src/test/inkling_long.c ink_chunk_boundaries; a
+// boundary off them changes the rounding, last-token KL up to 7e-3); PCH is one of them.
+#define INK_ALIGN 256
+static_assert(PCH % INK_ALIGN == 0);
 // Attention splits of decode and verification chunks (T <= KMAX): up to NSPLIT_DEC per query;
 // prompt chunks use the tiled kernel, no splits.
 #define NSPLIT_DEC 256
@@ -263,7 +268,8 @@ static void enc_ds_ctx(Model *m, Session *d, struct Enc_ *c, uint32_t T, uint32_
 // and ck[0].conv (the conv states), allocated with the conversation; the full visits' rows below
 // it are positional and stay. ck[1] (the reply's end) is the live state and needs none. A prompt
 // that extends either reuses it (a client that sends the reply back otherwise than it was
-// generated, e.g. without its reasoning, restarts at the prompt's end); anything else starts over.
+// generated, e.g. without its reasoning, restarts at the prompt's end); a prompt that leaves them
+// earlier restarts at a checkpoint (pts, at message boundaries, with their own copies), else from 0.
 typedef Session InkSession;
 #define CONV_VIS (6 * KVD + 6 * H) // floats per visit
 // With the DSpark drafter loaded the sessions hold its context keys and values too: its global
@@ -1253,15 +1259,30 @@ Err model_step(Model *m, Session *s, uint32_t token, float **logits) {
     return OK;
 }
 
-// Prompt chunks of PCH tokens (SAETTA_INK_PCH: smaller chunks, a diagnostic); trace
-// [visits][n][H]. The hook's chunk_done runs after each chunk.
+// Prompt chunks of at most PCH tokens (SAETTA_INK_PCH: smaller chunks, a diagnostic): PCH each
+// without a hook, the hook's split with one (below); trace [visits][n][H]. The hook's chunk_done
+// runs after each chunk.
 static Err prefill(Model *m, Session *s, const uint32_t *tokens, size_t n, sx_buffer *trace, const PrefillHook *hook) {
     size_t ch = m->fast_prefill ? PCH : 1;
     const char *e = getenv("SAETTA_INK_PCH");
     if (e && atoi(e) > 0) ch = MIN((size_t)atoi(e), (size_t)PCH);
-    for (size_t t0 = 0; t0 < n; t0 += ch) {
-        const uint32_t T = (uint32_t)MIN(ch, n - t0);
-        TRY(run_chunk(m, s, tokens + t0, T, trace, t0, n, false));
+    // with a hook (the server), a chunk ends at each cut (its checkpoints, at multiples of
+    // INK_ALIGN) and else at the last multiple of INK_ALIGN within ch tokens: every boundary but
+    // the read's own ends lies at a multiple of INK_ALIGN, where the chunks compute the same bits
+    // however the read is split (a checkpoint made by a read from 0 then holds what any read from
+    // 0 computes there; one made after an unaligned start, the conversation's own state)
+    const size_t pos0 = s->pos;
+    if (hook && ch > 1) ch = MAX((size_t)INK_ALIGN, ch - ch % INK_ALIGN);
+    for (size_t t0 = 0; t0 < n;) {
+        size_t T = MIN(ch, n - t0);
+        if (hook && ch > 1) {
+            const size_t at = pos0 + t0, end = (at + ch) - (at + ch) % INK_ALIGN;
+            T = MIN(n - t0, end - at);
+            for (size_t k = 0; k < hook->ncuts; k++)
+                if (hook->cuts[k] > at && hook->cuts[k] - at < T) T = hook->cuts[k] - at;
+        }
+        TRY(run_chunk(m, s, tokens + t0, (uint32_t)T, trace, t0, n, false));
+        t0 += T;
         if (hook && hook->chunk_done && ch > 1) TRY(hook->chunk_done(hook->ctx, s->pos));
     }
     return OK;
@@ -1827,11 +1848,11 @@ Err session_grow(Session *s, Gpu *g, size_t cap) {
     return OK;
 }
 
-// The rings and conv states copied between the live session and ck[0]'s copy (save: true copies the live ones into it).
-static void snap_copy(Session *s, bool save) {
-    Ckpt *k = &s->ck[0];
+// The rings and conv states copied between the live session and a copy of them (rings, convs: a
+// restore point's or a checkpoint's buffers; save: true copies the live ones into it).
+static void state_copy_bufs(Session *s, sx_buffer *rings, sx_buffer *convs, bool save) {
     const size_t len[2] = {RING_BYTES(session_kv_elem(s)), CONV_BYTES};
-    sx_buffer *live[2] = {s->ixk, s->bk}, *copy[2] = {k->gdn, k->conv};
+    sx_buffer *live[2] = {s->ixk, s->bk}, *copy[2] = {rings, convs};
     sx_copy ops[2];
     for (int i = 0; i < 2; i++) ops[i] = save ? (sx_copy){live[i], 0, copy[i], 0, len[i]} : (sx_copy){copy[i], 0, live[i], 0, len[i]};
     char err[256];
@@ -1852,7 +1873,7 @@ Err session_save_checkpoint_at(Session *s, size_t slot, const uint32_t *toks, si
     s->ck[slot].has_next = false;
     if (slot == 0) {
         s->ck[1].tokens.len = 0;
-        if (s->ck[0].gdn) snap_copy(s, true);
+        if (s->ck[0].gdn) state_copy_bufs(s, s->ck[0].gdn, s->ck[0].conv, true);
     } else if (!s->ck[0].gdn || s->ck[0].tokens.len > n) {
         s->ck[0].tokens.len = 0;
     }
@@ -1871,7 +1892,7 @@ void session_restore(Session *s) {
     Ckpt *k = &s->ck[s->ck_pick];
     if (k->tokens.len == s->pos && s->ck_pick == 1) return;
     if (s->ck_pick == 0 && s->ck[0].gdn) {
-        snap_copy(s, false);
+        state_copy_bufs(s, s->ck[0].gdn, s->ck[0].conv, false);
         s->ck[1].tokens.len = 0;
         s->pos = k->tokens.len;
         s->roll = SESSION_NO_ROLL;
@@ -1900,6 +1921,14 @@ Err session_conv_shrink(const Session *s, Gpu *g, Conv *cv, size_t cap) {
     cv->cap = cap;
     for (int k = 0; k < 2; k++) cv->ck[k].tokens.len = 0;
     cv->ptoks.len = 0;
+    // an emptied conversation gives its checkpoints' memory back too
+    for (int k = 0; k < PT_MAX; k++) {
+        if (cv->pts[k].gdn) {
+            sx_buffer_release(cv->pts[k].gdn);
+            sx_buffer_release(cv->pts[k].conv);
+        }
+        cv->pts[k] = (Point){0};
+    }
     return OK;
 }
 #define SWAP(T, a, b) do { T t_ = (a); (a) = (b); (b) = t_; } while (0)
@@ -1912,12 +1941,13 @@ void session_swap_conv(Session *s, Conv *cv) {
     SWAP(sx_buffer *, s->ixk, cv->ixk);
     SWAP(sx_buffer *, s->bk, cv->bk);
     for (int i = 0; i < 2; i++) SWAP(Ckpt, s->ck[i], cv->ck[i]);
+    for (int i = 0; i < PT_MAX; i++) SWAP(Point, s->pts[i], cv->pts[i]);
     SWAP(VecU32, s->ptoks, cv->ptoks);
     s->pos = MAX(s->ck[0].tokens.len, s->ck[1].tokens.len);
     s->roll = SESSION_NO_ROLL;
 }
 
-// ---- not implemented yet -------------------------------------------------------------------
+// ---- the rest: profiling, speculation, checkpoints, not implemented yet ---------------------
 
 #define NI "NotImplemented"
 static const char *pipe_name(const sx_pipeline *p) {
@@ -2024,14 +2054,98 @@ bool session_roll_to(Session *s, size_t p, const uint32_t *toks) {
     s->chunk_t = n;
     return true;
 }
-Err session_save_point(Session *s, Gpu *g, const uint32_t *toks, size_t n, bool may_alloc) {
-    (void)s, (void)g, (void)toks, (void)n, (void)may_alloc;
+// Checkpoints at message boundaries (the server's cuts): the rings and conv states at a position,
+// in a point's gdn (rings) and conv (conv states) buffers; the full visits' rows below it are
+// positional, as for ck[0].
+static Err new_point_bufs(const Session *s, Gpu *g, Point *pt) {
+    Point np = {0};
+    TRY(gpu_new_buffer(g, RING_BYTES(session_kv_elem(s)), &np.gdn));
+    Err err = gpu_new_buffer(g, CONV_BYTES, &np.conv);
+    if (err) {
+        sx_buffer_release(np.gdn);
+        return err;
+    }
+    *pt = np;
     return OK;
 }
-void session_start_at_own_point(Session *s, size_t n) { (void)s, (void)n; }
+static void vec_put(VecU32 *v, const uint32_t *p, size_t n) {
+    v->len = 0;
+    vec_reserve(v, n);
+    if (n) memcpy(v->ptr, p, n * sizeof(uint32_t));
+    v->len = n;
+}
+Err session_save_point(Session *s, Gpu *g, const uint32_t *toks, size_t n, bool may_alloc) {
+    if (!(n == s->pos && n > 0)) die("session_save_point: %zu tokens at position %zu\n", n, s->pos);
+    session_keep_points(s, n);
+    int k = session_point_slot(s->pts, n, may_alloc);
+    if (k < 0) return OK;
+    Point *pt = &s->pts[k];
+    if (pt->gdn == NULL) TRY(new_point_bufs(s, g, pt));
+    pt->valid = false;
+    state_copy_bufs(s, pt->gdn, pt->conv, true);
+    pt->pos = n;
+    pt->start = false;
+    pt->valid = true;
+    vec_put(&s->ptoks, toks, n + 1);
+    return OK;
+}
+// The live state at point pt's position n; a restore point that is neither there nor ck[0] with its
+// copy below n no longer holds (ck[1], a shorter prefix, has no copy of its own).
+static void start_at(Session *s, const Point *pt, size_t n) {
+    state_copy_bufs(s, pt->gdn, pt->conv, false);
+    s->pos = n;
+    s->roll = SESSION_NO_ROLL;
+    s->chunk_t = 0;
+    keep_points(s);
+}
+void session_start_at_own_point(Session *s, size_t n) {
+    int k = session_point_at(s->pts, n);
+    if (k < 0) die("session_start_at_own_point: no checkpoint at %zu\n", n);
+    start_at(s, &s->pts[k], n);
+    session_keep_points(s, n);
+}
 Err session_start_from(Session *s, Gpu *g, const Conv *src, size_t n, size_t alloc_max) {
-    (void)s, (void)g, (void)src, (void)n, (void)alloc_max;
-    return NI;
+    int k = session_point_at(src->pts, n);
+    if (k < 0) die("session_start_from: no checkpoint at %zu\n", n);
+    // its rows below n become src's: no restore point of its own holds for them any more
+    for (int i = 0; i < 2; i++) s->ck[i].tokens.len = 0;
+    if (!(n <= s->cap && n <= src->cap)) die("session_start_from: position %zu past capacity\n", n);
+    // the full visits' rows below n (and the drafter's global plane), in every plane
+    const size_t row = KVD * session_kv_elem(s), rows = MIN(n + 1, MIN(s->cap, src->cap));
+    uint8_t *dkv = sx_buffer_contents(s->kv);
+    const uint8_t *skv = sx_buffer_contents(src->kv);
+    for (size_t plane = 0; plane < n_kvf_planes * 2; plane++)
+        memcpy(dkv + plane * s->cap * row, skv + plane * src->cap * row, rows * row);
+    start_at(s, &src->pts[k], n);
+    // src's valid points up to n, so this one can be shared from in turn (at most alloc_max in new
+    // buffers; an allocation that fails leaves none valid)
+    for (size_t i = 0; i < PT_MAX; i++) s->pts[i].valid = false;
+    s->ptoks.len = 0;
+    size_t allocs = 0;
+    for (size_t i = 0; i < PT_MAX; i++) {
+        const Point *sp = &src->pts[i];
+        if (sp->gdn == NULL || !sp->valid || sp->pos > n) continue;
+        Point *d = &s->pts[i];
+        if (d->gdn == NULL) {
+            if (allocs >= alloc_max) continue;
+            Err err = new_point_bufs(s, g, d);
+            if (err) {
+                for (size_t j = 0; j < PT_MAX; j++) s->pts[j].valid = false;
+                return err;
+            }
+            allocs++;
+        }
+        const size_t len[2] = {RING_BYTES(session_kv_elem(s)), CONV_BYTES};
+        sx_copy ops[2] = {{sp->gdn, 0, d->gdn, 0, len[0]}, {sp->conv, 0, d->conv, 0, len[1]}};
+        char err[256];
+        if (!(s->dev && sx_copy_sync(s->dev, ops, 2, err, sizeof err) == 0))
+            for (int j = 0; j < 2; j++) memcpy(sx_buffer_contents(ops[j].dst), sx_buffer_contents(ops[j].src), len[j]);
+        d->pos = sp->pos;
+        d->start = sp->start;
+        d->valid = true;
+    }
+    vec_put(&s->ptoks, src->ptoks.ptr, MIN(src->ptoks.len, n + 1));
+    return OK;
 }
 void session_push_history(Session *s, uint32_t token) { (void)s, (void)token; }
 // Not yet: a restore point is the full-attention KV with the sliding rings and conv states (the
@@ -2051,6 +2165,7 @@ const ModelArch inkling_arch = MODEL_ARCH_TABLE({
     .n_eos = CONFIG_N_EOS_TOKEN_IDS,
     .max_positions = CONFIG_MODEL_MAX_LENGTH,
     .chat = CHAT_INKLING,
+    .point_align = INK_ALIGN,
 });
 
 // ---- verification hooks (src/inkling.h) ---------------------------------------------------

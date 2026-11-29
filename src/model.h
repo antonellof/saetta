@@ -81,6 +81,10 @@ typedef struct {
     uint8_t mtp_kmax;
     const float *depth_ms;
     ChatFormat chat; // the chat template the model was trained with
+    // checkpoints at multiples of point_align only (0: anywhere): the positions at which a prompt
+    // chunk may end without changing what the chunks compute (Inkling 2: 256; the Qwen models
+    // compute the same bits for chunks of PT_TAIL or more wherever they end)
+    uint16_t point_align;
 } ModelInfo;
 
 // Per-conversation restore point. next: the token after tokens (its MTP row at tokens.len pairs
@@ -397,6 +401,9 @@ size_t session_shared_point(const uint32_t *ptoks, size_t nptoks, const Point pt
 // server keeps one at each request's start, which needs no cut). Returns the count. Depends on ids
 // and pos0 alone, so a prompt read from the same start is cut the same way in any process.
 size_t session_point_cuts(const uint32_t *ids, size_t n, size_t pos0, uint32_t im_start, size_t *out, size_t cap);
+// The same with several message-start ids (Inkling 2 starts each message with its role's token).
+size_t session_point_cuts_any(const uint32_t *ids, size_t n, size_t pos0, const uint32_t *starts, size_t nstarts, size_t *out,
+                              size_t cap);
 // Adds a checkpoint position x to the cuts session_point_cuts gave (increasing, ncuts of room cap),
 // for a prompt that later prompts are expected to leave there: where it leaves another
 // conversation's tokens (its siblings, e.g. other sessions with the same system prompt and tools,

@@ -364,3 +364,26 @@ TEST(points_trim_and_reserve) {
     EXPECT_EQ(session_conv_trim_points(&cv, 4, 0), 0);
     EXPECT_EQ(PT_HELD, 3);
 }
+
+// Several message-start ids (Inkling 2's role tokens) cut where any of them starts a message, as
+// one id does for its own.
+TEST(points_cuts_any) {
+    enum { N = 6000 };
+    static uint32_t ids[N];
+    for (size_t i = 0; i < N; i++) ids[i] = 5;
+    ids[1500] = 7, ids[3000] = 9, ids[3100] = 7, ids[4600] = 9;
+    const uint32_t starts[2] = {7, 9};
+    size_t out[8];
+    size_t k = session_point_cuts_any(ids, N, 0, starts, 2, out, 8);
+    // 1500, 3000 (3100 is under PT_GAP after it), 4096 (a multiple of PT_EVERY), then 4600 is too close
+    EXPECT_EQ(k, 3);
+    EXPECT_EQ(out[0], 1500);
+    EXPECT_EQ(out[1], 3000);
+    EXPECT_EQ(out[2], 4096);
+    // one id: only its own message starts
+    k = session_point_cuts(ids, N, 0, 9, out, 8);
+    EXPECT_EQ(k, 2);
+    EXPECT_EQ(out[0], 3000);
+    EXPECT_EQ(out[1], 4096);
+    EXPECT_EQ(session_point_cuts_any(ids, N, 0, starts, 0, out, 8), 1); // PT_EVERY only
+}

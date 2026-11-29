@@ -13,6 +13,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -163,8 +164,10 @@ static size_t active_conv(Engine *e) {
 }
 
 // One engine for the tests below (a second model would not fit beside the first): three
-// conversations, the state store in a temporary folder.
+// conversations, the state store in a temporary folder (none for a model without a saved-state
+// layout: Inkling 2; the store's test skips then).
 static Engine *shared_engine;
+static bool has_store;
 static char store_root[64];
 static Engine *engine_for(const char *pack) {
     if (shared_engine) return shared_engine;
@@ -174,7 +177,7 @@ static Engine *engine_for(const char *pack) {
     snprintf(store_root, sizeof store_root, "/tmp/saetta-points-store-XXXXXX");
     if (!mkdtemp(store_root)) return NULL;
     if (server_engine_open(&a, pack, NULL, 0, NULL, &shared_engine)) return NULL;
-    if (server_engine_state_enable(shared_engine, store_root, "test")) shared_engine = NULL;
+    has_store = server_engine_state_enable(shared_engine, store_root, "test") == OK;
     return shared_engine;
 }
 
@@ -219,6 +222,10 @@ TEST(points_engine_store_second_snapshot) {
     Engine *e = engine_for(pack);
     EXPECT(e != NULL);
     if (!e) return;
+    // Inkling 2 has no saved-state layout; for any other model the store must open
+    if (!has_store && strstr(server_engine_model(e), "inkling")) SKIP("Inkling 2 has no saved-state layout");
+    EXPECT(has_store);
+    if (!has_store) return;
     size_t r1, r2, r3, r4;
     char *b1 = body(5, NULL, 0, 16);
     free(chat(e, b1, &r1));

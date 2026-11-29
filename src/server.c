@@ -100,6 +100,10 @@ typedef struct Engine {
     // the id that marks message starts, where prompts get their checkpoints (session_point_cuts;
     // UINT32_MAX: none, for a chat format other than Qwen's)
     uint32_t im_start;
+    // the ids that start a message, the checkpoints' cut candidates: im_start (Qwen), the four role
+    // tokens (Inkling 2: src/chat.c ink_roles); none for other templates
+    uint32_t msg_start[4];
+    size_t n_msg_start;
     // Speculation statistics kept across requests: a short reply then starts from what the
     // session has learned instead of the optimistic defaults (deep drafts with poor
     // acceptance cost most on short replies).
@@ -1205,6 +1209,18 @@ typedef struct {
     size_t ncuts, ci;
 } Hook;
 
+// Models whose prompts get checkpoints at message boundaries: Qwen3.8 (Flash-Next, 27B; every
+// PT_EVERY tokens too) and Inkling 2 with its role tokens found (msg_start).
+static bool points_model(const Engine *e) {
+    const ChatFormat f = model_info(e->m)->chat;
+    return f == CHAT_QWEN || (f == CHAT_INKLING && e->n_msg_start > 0);
+}
+static bool msg_start_id(const Engine *e, uint32_t id) {
+    for (size_t i = 0; i < e->n_msg_start; i++)
+        if (e->msg_start[i] == id) return true;
+    return false;
+}
+
 static Err hook_chunk_done(void *ctx, size_t pos) {
     Hook *h = ctx;
     while (h->ci < h->ncuts && h->cuts[h->ci] < pos) h->ci++;
@@ -1262,7 +1278,7 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
         // conversation's tokens or, when asked, its generation prompt: chunks of PT_TAIL or more
         // either way, so where they end does not change what is computed)
         size_t *cuts = NULL, ncuts = 0;
-        if (points_on && model_info(e->m)->chat == CHAT_QWEN) {
+        if (points_on && points_model(e)) {
             if (reused > 0) {
                 TRY(session_save_point(e->s, e->g, ids, reused, point_room(e)));
                 int k = session_point_at(e->s->pts, reused);
@@ -1270,7 +1286,7 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
             }
             size_t cap = (n - 1 - reused) / PT_GAP + 6;
             cuts = ARENA_ARRAY(a, size_t, cap);
-            ncuts = session_point_cuts(ids, n, reused, e->im_start, cuts, cap);
+            ncuts = session_point_cuts_any(ids, n, reused, e->msg_start, e->n_msg_start, cuts, cap);
             // where the prompt leaves another conversation's tokens (its siblings' start: other
             // sessions sharing its system prompt and tools, other subagents of its parent), and,
             // when the caller asks (saetta_fork_point: Saetta Code's agent with subagents, whose
@@ -1280,17 +1296,28 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
                 size_t k0 = ncuts;
                 ncuts = session_point_cuts_add(cuts, ncuts, cap, reused, n, left - 1);
                 if (ncuts != k0 || has_cut(cuts, ncuts, left - 1))
-                    dbg("saetta: conversation %zu leaves conversation %zu's tokens at %zu: a checkpoint there\n", e->active + 1,
+                    dbg("saetta: conversation %zu leaves conversation %zu's tokens at %zu: a checkpoint there (or below, at a multiple of the model's point_align)\n", e->active + 1,
                         src + 1, left - 1);
             }
             if (fork_point_asked(r)) {
                 // at the generation prompt's <|im_start|>, at most n - 1 - PT_TAIL (a later one: the
                 // few tokens of the last message between are read again by the children)
                 size_t x = n - 1 - MIN(n - 1, PT_TAIL), im = n;
-                while (im > reused && ids[im - 1] != e->im_start) im--;
+                while (im > reused && !msg_start_id(e, ids[im - 1])) im--;
                 if (im > reused && im - 1 < x) x = im - 1;
                 ncuts = session_point_cuts_add(cuts, ncuts, cap, reused, n, x);
             }
+        }
+        // a model whose chunks may end only at multiples of point_align (Inkling 2): each cut moves
+        // down to one (past the request's start, once each)
+        const size_t al = model_info(e->m)->point_align;
+        if (al > 1) {
+            size_t k = 0;
+            for (size_t i = 0; i < ncuts; i++) {
+                const size_t c = cuts[i] - cuts[i] % al;
+                if (c > reused && (k == 0 || c > cuts[k - 1])) cuts[k++] = c;
+            }
+            ncuts = k;
         }
         Hook hk = {e, out, c, ids, cuts, ncuts, 0};
         PrefillHook ph = {&hk, cuts, ncuts, hook_chunk_done};
@@ -2528,8 +2555,11 @@ static Err engine_open(Arena *arena, const char *dir, const char *const *loras, 
             // growing a conversation allocates the new buffers before it frees the old ones
             // (session_grow), so the last step holds about twice the final size; the checkpoints
             // (PT_MAX for it, PT_HELD for each other conversation; 118 MB each on Flash-Next, 157 MB
-            // on the 27B) come out of the budget
-            const uint64_t pts = model_info(m)->chat == CHAT_QWEN ? session_points_reserve(e->s, e->max_conv) : 0;
+            // on the 27B, 172 MB on Inkling 2) come out of the budget, unless memory is too short to
+            // hold them even beside the smallest context: then the context is fitted without them and
+            // checkpoints are made while live memory allows (point_room)
+            uint64_t pts = model_info(m)->chat == CHAT_QWEN || model_info(m)->chat == CHAT_INKLING ? session_points_reserve(e->s, e->max_conv) : 0;
+            if (pts && 2 * session_conv_bytes(e->s, c0) - have + pts > budget) pts = 0;
             size_t fit = max_cap;
             while (fit > c0 && 2 * session_conv_bytes(e->s, fit) - have + pts > budget) fit -= SESSION_CTX_ALIGN;
             // the checkpoints are set aside only when the context that fits leaves room for them (not
@@ -2551,6 +2581,15 @@ static Err engine_open(Arena *arena, const char *dir, const char *const *loras, 
     // message starts (src/chat.c writes "<|im_start|>" before each message): the checkpoints' candidates
     e->im_start = UINT32_MAX;
     if (chat_is_qwen(model_info(m)->chat) && !tokenizer_token_id(tok, S("<|im_start|>"), &e->im_start)) e->im_start = UINT32_MAX;
+    e->n_msg_start = 0;
+    if (model_info(m)->chat == CHAT_QWEN && e->im_start != UINT32_MAX) e->msg_start[e->n_msg_start++] = e->im_start;
+    if (model_info(m)->chat == CHAT_INKLING) {
+        static const char *const roles[] = {"<|message_user|>", "<|message_model|>", "<|message_system|>", "<|message_tool|>"};
+        for (size_t i = 0; i < 4; i++) {
+            uint32_t id;
+            if (tokenizer_token_id(tok, str(roles[i]), &id)) e->msg_start[e->n_msg_start++] = id;
+        }
+    }
     for (size_t i = 0; i < MAX_CONV; i++) {
         e->gate[i] = GATE_INIT;
         e->depth[i] = DEPTH_INIT;

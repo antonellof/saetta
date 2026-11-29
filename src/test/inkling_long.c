@@ -9,6 +9,7 @@
 // and the last token's distributions must agree: KL(A||B), KL(A||C) at most TOL_PREFILL_FAST_KL
 // and the same argmax. Times per path go to stderr. Skipped without the variables.
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 #include "../gpu.h"
@@ -446,4 +447,188 @@ TEST(ink_restore_prompt_end_exact) {
         EXPECT_EQ(row_hash(lf, V), h);
         t = model_argmax(la, V);
     }
+}
+
+// Checkpoints at message boundaries: a prompt read with cuts at 1536 and 3072 (multiples of 256,
+// as the server snaps them) saves a checkpoint at each, as the server's hook does; a fork that
+// leaves it after 3072 restarts at the own checkpoint, and another conversation starts from the
+// checkpoint at 1536 copied from the first (session_start_from). Each then reads its new tokens,
+// and the logits and 32 decode steps equal, bit for bit, those of a fresh session reading the same
+// prompt from 0 in plain 2048-token chunks (model_prefill: no cut there at all).
+typedef struct {
+    Session *s;
+    Gpu *g;
+    const uint32_t *ids;
+    const size_t *cuts;
+    size_t ncuts;
+} PtHook;
+static Err pt_hook_done(void *ctx, size_t pos) {
+    PtHook *h = ctx;
+    for (size_t i = 0; i < h->ncuts; i++)
+        if (h->cuts[i] == pos) return session_save_point(h->s, h->g, h->ids, pos, true);
+    return OK;
+}
+static Err pt_read(Model *m, Session *s, Gpu *g, const uint32_t *ids, size_t from, size_t to, const size_t *cuts, size_t ncuts,
+                   float **lg) {
+    PtHook h = {s, g, ids, cuts, ncuts};
+    PrefillHook ph = {&h, cuts, ncuts, pt_hook_done};
+    return model_prefill_with(m, s, ids + from, to - from, NULL, &ph, lg);
+}
+static void pt_same_on(Model *m, Session *a, Session *b, const float *la, const float *lb, size_t V, int *failed_) {
+    EXPECT_EQ(row_hash(lb, V), row_hash(la, V));
+    uint32_t t = model_argmax(la, V);
+    float *xa, *xb;
+    for (int i = 0; i < 32; i++) {
+        EXPECT_OK(model_step(m, a, t, &xa));
+        EXPECT_OK(model_step(m, b, t, &xb));
+        EXPECT_EQ(row_hash(xb, V), row_hash(xa, V));
+        t = model_argmax(xa, V);
+    }
+}
+TEST(ink_points_restart_exact) {
+    const char *dir = getenv("SAETTA_PACK");
+    if (!dir) SKIP("SAETTA_PACK not set");
+    Arena a = {0};
+    Pack pack;
+    EXPECT_OK(pack_open(&a, dir, &pack));
+    Gpu g;
+    EXPECT_OK(gpu_init(&a, &pack, &g));
+    Model *m;
+    EXPECT_OK(model_load(&a, &pack, &g, &m));
+    if (model_info(m)->chat != CHAT_INKLING) SKIP("not an Inkling pack");
+    const size_t V = model_info(m)->vocab;
+    enum { NP = 5000, NX = 800, C1 = 1536, C2 = 3072 };
+    static uint32_t p[NP], q[C2 + NX], r[C1 + NX];
+    uint64_t lcg = 4242;
+    for (size_t i = 0; i < NP; i++) {
+        lcg = lcg * 6364136223846793005ull + 1442695040888963407ull;
+        p[i] = 1000 + (uint32_t)((lcg >> 33) % 90000);
+    }
+    memcpy(q, p, C2 * sizeof(uint32_t));
+    memcpy(r, p, C1 * sizeof(uint32_t));
+    for (size_t i = 0; i < NX; i++) q[C2 + i] = 2000 + (uint32_t)i, r[C1 + i] = 3000 + (uint32_t)i;
+    const size_t cuts[2] = {C1, C2};
+    Session *A, *F, *B, *G;
+    EXPECT_OK(session_create_cap(m, &g, true, 8192, 8192, &A));
+    EXPECT_OK(session_create_cap(m, &g, true, 8192, 8192, &F));
+    float *lg, *la, *lf;
+    EXPECT_OK(pt_read(m, A, &g, p, 0, NP, cuts, 2, &lg));
+    EXPECT(session_point_at(A->pts, C1) >= 0 && session_point_at(A->pts, C2) >= 0);
+    if (session_point_at(A->pts, C1) < 0 || session_point_at(A->pts, C2) < 0) return;
+    // the fork after C2, in A at its own checkpoint
+    session_start_at_own_point(A, C2);
+    session_invalidate_from(A, C2);
+    EXPECT_EQ(A->pos, C2);
+    EXPECT_OK(pt_read(m, A, &g, q, C2, C2 + NX, cuts, 2, &la));
+    EXPECT_OK(model_prefill(m, F, q, C2 + NX, NULL, &lf));
+    pt_same_on(m, A, F, la, lf, V, failed_);
+    if (*failed_) return;
+    // another conversation from A's checkpoint at C1 (A's buffers held in a Conv, as the server
+    // holds an inactive conversation)
+    Conv held;
+    EXPECT_OK(session_new_conv(A, &g, 8192, &held));
+    session_swap_conv(A, &held);
+    EXPECT(session_point_at(held.pts, C1) >= 0);
+    if (session_point_at(held.pts, C1) < 0) return;
+    EXPECT_OK(session_create_cap(m, &g, true, 8192, 8192, &B));
+    EXPECT_OK(session_create_cap(m, &g, true, 8192, 8192, &G));
+    EXPECT_OK(session_start_from(B, &g, &held, C1, PT_MAX));
+    EXPECT_EQ(B->pos, C1);
+    EXPECT_OK(pt_read(m, B, &g, r, C1, C1 + NX, cuts, 2, &la));
+    EXPECT_OK(model_prefill(m, G, r, C1 + NX, NULL, &lf));
+    pt_same_on(m, B, G, la, lf, V, failed_);
+}
+
+// Inkling's prompt chunks compute the same bits wherever they end, as long as every end lies at a
+// multiple of INK_ALIGN (256) in absolute positions; an end off them changes the rounding. One
+// prompt of 2300 tokens (SAETTA_INK_LONG_IDS: its first ids; else random ids), on f16 and f32 KV:
+// chunks of 512, 1024 and 2048 and uneven aligned cuts equal 256-token chunks bit for bit; chunks
+// of 200, 1000, 1150 and 1500 and cuts at 100 + 256 k and 1100 are reported (KL of the last token),
+// not gated; a read in two calls split at 1100 equals one read with a cut there.
+TEST(ink_chunk_boundaries) {
+    const char *dir = getenv("SAETTA_PACK");
+    if (!dir) SKIP("SAETTA_PACK not set");
+    Arena a = {0};
+    Pack pack;
+    EXPECT_OK(pack_open(&a, dir, &pack));
+    Gpu g;
+    EXPECT_OK(gpu_init(&a, &pack, &g));
+    Model *m;
+    EXPECT_OK(model_load(&a, &pack, &g, &m));
+    if (model_info(m)->chat != CHAT_INKLING) SKIP("not an Inkling pack");
+    const size_t V = model_info(m)->vocab;
+    enum { N = 2300 };
+    static uint32_t p[N];
+    uint64_t lcg = 99;
+    for (size_t i = 0; i < N; i++) {
+        lcg = lcg * 6364136223846793005ull + 1442695040888963407ull;
+        p[i] = 1000 + (uint32_t)((lcg >> 33) % 90000);
+    }
+    const char *idf = getenv("SAETTA_INK_LONG_IDS");
+    FILE *fp = idf ? fopen(idf, "r") : NULL;
+    if (fp) {
+        unsigned v;
+        for (size_t i = 0; i < N && fscanf(fp, "%u", &v) == 1; i++) p[i] = v;
+        fclose(fp);
+    }
+    typedef struct {
+        size_t every; // cuts at its multiples (0: the listed ones)
+        size_t at[4];
+        bool aligned;
+    } Split;
+    static const Split splits[] = {{512, {0}, true},           {1024, {0}, true},          {2048, {0}, true},
+                                   {0, {512, 1536}, true},     {0, {768, 1280, 2048}, true}, {200, {0}, false},
+                                   {1000, {0}, false},         {1150, {0}, false},         {1500, {0}, false},
+                                   {0, {100, 356, 612, 868}, false}, {0, {1100}, false}};
+    float *l0 = malloc(V * 4), *lg;
+    for (int half = 1; half >= 0; half--) {
+        Session *s, *t;
+        EXPECT_OK(session_create_cap(m, &g, half, 4096, 4096, &s));
+        EXPECT_OK(session_create_cap(m, &g, half, 4096, 4096, &t));
+        size_t cuts[16], nc = 0;
+        for (size_t c = 256; c < N; c += 256) cuts[nc++] = c;
+        PrefillHook h0 = {NULL, cuts, nc, NULL};
+        EXPECT_OK(model_prefill_with(m, s, p, N, NULL, &h0, &lg));
+        memcpy(l0, lg, V * 4);
+        for (size_t k = 0; k < COUNT(splits); k++) {
+            const Split *sp = &splits[k];
+            nc = 0;
+            if (sp->every)
+                for (size_t c = sp->every; c < N && nc < 16; c += sp->every) cuts[nc++] = c;
+            else
+                while (nc < 4 && sp->at[nc]) cuts[nc] = sp->at[nc], nc++;
+            session_reset(s);
+            PrefillHook h = {NULL, cuts, nc, NULL};
+            EXPECT_OK(model_prefill_with(m, s, p, N, NULL, &h, &lg));
+            const bool same = memcmp(l0, lg, V * 4) == 0;
+            dbg("ink_chunk_boundaries: %s ids, %s KV, %s ends from %zu (every %zu): %s, KL %.3e\n", fp ? "text" : "random",
+                half ? "f16" : "f32", sp->aligned ? "aligned" : "unaligned", cuts[0], sp->every, same ? "bit for bit" : "different bits",
+                kl_last(l0, lg, V));
+            if (sp->aligned) EXPECT(same);
+        }
+        // after an unaligned start (a read from 1100, as from a request-start point), where the
+        // first aligned end falls (1280, 1536, 2048: it moves with the cuts) is reported
+        for (int w = 0; w < 3; w++) {
+            static const size_t first[3] = {1280, 1536, 2048};
+            session_reset(t);
+            PrefillHook hn0 = {NULL, NULL, 0, NULL};
+            EXPECT_OK(model_prefill_with(m, t, p, 1100, NULL, &hn0, &lg));
+            PrefillHook hw = {NULL, &first[w], 1, NULL};
+            EXPECT_OK(model_prefill_with(m, t, p + 1100, N - 1100, NULL, &hw, &lg));
+            if (w == 0) memcpy(l0, lg, V * 4);
+            else
+                dbg("ink_chunk_boundaries: %s KV, from 1100, first end %zu against 1280: %s, KL %.3e\n", half ? "f16" : "f32",
+                    first[w], memcmp(l0, lg, V * 4) == 0 ? "bit for bit" : "different bits", kl_last(l0, lg, V));
+        }
+        // a read in two calls split at 1100 against one read with a cut there
+        session_reset(s);
+        PrefillHook hc = {NULL, (const size_t[]){1100}, 1, NULL}, hn = {NULL, NULL, 0, NULL};
+        EXPECT_OK(model_prefill_with(m, s, p, N, NULL, &hc, &lg));
+        memcpy(l0, lg, V * 4);
+        session_reset(t);
+        EXPECT_OK(model_prefill_with(m, t, p, 1100, NULL, &hn, &lg));
+        EXPECT_OK(model_prefill_with(m, t, p + 1100, N - 1100, NULL, &hn, &lg));
+        EXPECT(memcmp(l0, lg, V * 4) == 0);
+    }
+    free(l0);
 }

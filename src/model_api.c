@@ -353,12 +353,18 @@ size_t session_conv_trim_points(Conv *cv, size_t keep, size_t prefer) {
 size_t session_point_bytes(const Session *s) { return (session_conv_bytes(s, s->cap) - session_kv_bytes(s, s->cap)) / 2; }
 
 size_t session_point_cuts(const uint32_t *ids, size_t n, size_t pos0, uint32_t im_start, size_t *out, size_t cap) {
+    return session_point_cuts_any(ids, n, pos0, &im_start, im_start == UINT32_MAX ? 0 : 1, out, cap);
+}
+size_t session_point_cuts_any(const uint32_t *ids, size_t n, size_t pos0, const uint32_t *starts, size_t nstarts, size_t *out,
+                              size_t cap) {
     if (n < 2 || pos0 + 1 >= n - 1) return 0;
     size_t end = n - 1, k = 0, last = pos0;
     // each one PT_GAP after the previous one taken and PT_GAP before the end: no chunk shorter than
     // PT_GAP for a checkpoint (the request's own start keeps one without a cut, server.c)
     for (size_t p = pos0 + 1; p < end && k < cap; p++) {
-        if (!(p % PT_EVERY == 0 || (im_start != UINT32_MAX && ids[p] == im_start))) continue;
+        bool start = false;
+        for (size_t j = 0; j < nstarts && !start; j++) start = ids[p] == starts[j];
+        if (!(p % PT_EVERY == 0 || start)) continue;
         if (p - last >= PT_GAP && end - p >= PT_GAP) {
             out[k++] = p;
             last = p;

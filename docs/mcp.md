@@ -44,6 +44,8 @@ A server with `command` runs over stdio; one with `url` over Streamable HTTP:
 
 Header values resolve `$VAR`, `${VAR}` and `!command` as API keys do (see [Models and providers](models-and-providers.md#api-keys)). The legacy SSE transport is not supported. A project `mcp.json` entry with only `enabled` or `exposure` overrides a global server of the same name for that project.
 
+Over HTTP, as in pi, the agent opens the server's GET stream once the session starts, so the server can send requests (such as `ping`) and notifications (such as a changed tool list) at any time. A server that answers the GET with 405 has no such stream. A dropped stream is reopened after the server's `retry` delay, or after 1 s doubling up to 30 s, at most 5 times in a row. A response stream that ends before the answer is resumed with `Last-Event-ID` when the server gave its events ids. Tools a server adds or removes are offered to the model from its next request on.
+
 ## /mcp
 
 `/mcp` lists the servers with their state (connecting, connected, needs sign-in, failed) and tools. From it you can reconnect a server, enable or disable it, change its exposure, and sign in or out. The change is saved to the `mcp.json` the server came from, or as a project override.

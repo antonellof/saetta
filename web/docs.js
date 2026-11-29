@@ -7,6 +7,17 @@ document.getElementById("theme")?.addEventListener("click", () => {
   root.dataset.theme = t;
   try { localStorage.setItem("theme", t); } catch (e) {}
 });
+// phone width: the page links open from the menu button
+const navBar = document.querySelector(".nav");
+const navBtn = navBar?.querySelector(".nav-menu");
+if (navBtn) {
+  const setNav = (open) => { navBar.classList.toggle("open", open); navBtn.setAttribute("aria-expanded", String(open)); };
+  navBtn.addEventListener("click", () => setNav(!navBar.classList.contains("open")));
+  for (const a of navBar.querySelectorAll(".nav-pages a")) a.addEventListener("click", () => setNav(false));
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") setNav(false); });
+  document.addEventListener("click", (e) => { if (!navBar.contains(e.target)) setNav(false); });
+}
+
 
 for (const b of document.querySelectorAll(".doc-code .copy")) {
   b.addEventListener("click", async () => {

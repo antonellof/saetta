@@ -74,21 +74,29 @@ $(OBJ)/metal/shim.o: src/metal/shim.m
 test: $(BUILD)/bin/saetta-test
 	$(BUILD)/bin/saetta-test $(T)
 
+# The pack a golden was made from, as a folder under MODELS: its manifest's pack_path, else
+# */<pack>. Used to skip goldens whose pack is not on disk (user decision 2026-11-30: only the
+# packs in use stay downloaded); a golden naming no pack always runs.
+GOLDEN_PACK = gp() { m="$$1/manifest.json"; p=$$(sed -n 's/.*"pack_path": *"\([^"]*\)".*/\1/p' "$$m" | head -1); \
+  [ -n "$$p" ] || { n=$$(sed -n 's/.*"pack": *"\([^"]*\)".*/\1/p' "$$m" | head -1); [ -n "$$n" ] && p="*/$$n"; }; \
+  [ -z "$$p" ] && return 0; for x in $(MODELS)/$$p; do [ -d "$$x" ] && return 0; done; echo "$(MODELS)/$$p"; return 1; }
+
 # Flash-Next against GOLDEN, the Coder variant against golden-coder, Qwen3.8-27B against the
 # goldens beside it that exist, then Inkling 2 Mini
 verify: $(BIN)
-	$(BIN) verify $(GOLDEN)
+	@$(GOLDEN_PACK); if miss=$$(gp "$(abspath $(GOLDEN))"); then echo "verify: $(abspath $(GOLDEN))"; $(BIN) verify $(GOLDEN) || exit 1; \
+	  else echo "verify: no pack at $$miss, $(notdir $(GOLDEN)) skipped"; fi
 	@d="$(dir $(abspath $(GOLDEN)))golden-coder"; \
 	  if [ -d "$$d" ] && [ -d "$(CODER_PACK)" ]; then echo "verify: $$d"; SAETTA_PACK="$(CODER_PACK)" $(BIN) verify "$$d" || exit 1; \
 	  elif [ -d "$$d" ]; then echo "verify: no Coder pack at $(CODER_PACK), golden-coder skipped"; fi
-	@for g in $(GOLDENS_27B); do d="$(dir $(abspath $(GOLDEN)))$$g"; \
-	  if [ -d "$$d" ]; then echo "verify: $$d"; env -u SAETTA_PACK $(BIN) verify "$$d" || exit 1; fi; done
+	@$(GOLDEN_PACK); for g in $(GOLDENS_27B); do d="$(dir $(abspath $(GOLDEN)))$$g"; [ -d "$$d" ] || continue; \
+	  if ! miss=$$(gp "$$d"); then echo "verify: no pack at $$miss, $$g skipped"; continue; fi; \
+	  echo "verify: $$d"; env -u SAETTA_PACK $(BIN) verify "$$d" || exit 1; done
 	@for g in $(GOLDENS_INKLING); do d="$(dir $(abspath $(GOLDEN)))$$g"; \
 	  if [ -d "$$d" ] && [ -d "$(INKLING_PACK)" ]; then echo "verify: $$d"; SAETTA_PACK="$(INKLING_PACK)" $(BIN) verify "$$d" || exit 1; \
 	  elif [ -d "$$d" ]; then echo "verify: no Inkling pack at $(INKLING_PACK), $$g skipped"; fi; done
-	@for g in $(GOLDENS_ORNITH); do d="$(dir $(abspath $(GOLDEN)))$$g"; [ -d "$$d" ] || continue; \
-	  p=$$(sed -n 's/.*"pack_path": *"\([^"]*\)".*/\1/p' "$$d/manifest.json" | head -1); \
-	  if [ -n "$$p" ] && [ ! -d "$(MODELS)/$$p" ]; then echo "verify: no pack at $(MODELS)/$$p, $$g skipped"; continue; fi; \
+	@$(GOLDEN_PACK); for g in $(GOLDENS_ORNITH); do d="$(dir $(abspath $(GOLDEN)))$$g"; [ -d "$$d" ] || continue; \
+	  if ! miss=$$(gp "$$d"); then echo "verify: no pack at $$miss, $$g skipped"; continue; fi; \
 	  echo "verify: $$d"; env -u SAETTA_PACK $(BIN) verify "$$d" || exit 1; done
 
 # The commit hook's check: one golden per model family in QUICK (flash, 27b, inkling, ornith;
@@ -97,7 +105,7 @@ verify: $(BIN)
 # runs before each release.
 QUICK ?= flash 27b inkling ornith
 verify-quick: $(BIN)
-	@b="$(dir $(abspath $(GOLDEN)))"; for f in $(QUICK); do \
+	@$(GOLDEN_PACK); b="$(dir $(abspath $(GOLDEN)))"; for f in $(QUICK); do \
 	  case $$f in \
 	    flash) if [ -d "$(CODER_PACK)" ] && [ -d "$${b}golden-coder" ]; then d="$${b}golden-coder"; p="$(CODER_PACK)"; else d="$(abspath $(GOLDEN))"; p=; fi;; \
 	    27b) d="$${b}golden-27b-4bit"; p=;; \
@@ -106,6 +114,7 @@ verify-quick: $(BIN)
 	    *) echo "verify-quick: unknown family $$f"; exit 1;; \
 	  esac; \
 	  if [ ! -d "$$d" ] || { [ -n "$$p" ] && [ ! -d "$$p" ]; }; then echo "verify-quick: $$f skipped (no golden or pack)"; continue; fi; \
+	  if [ -z "$$p" ] && ! miss=$$(gp "$$d"); then echo "verify-quick: $$f skipped (no pack at $$miss)"; continue; fi; \
 	  echo "verify-quick: $$d"; \
 	  if [ -n "$$p" ]; then SAETTA_PACK="$$p" $(BIN) verify "$$d" || exit 1; else env -u SAETTA_PACK $(BIN) verify "$$d" || exit 1; fi; \
 	done

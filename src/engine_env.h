@@ -40,6 +40,9 @@ static const char *const engine_env_other[] = {
     "SAETTA_MTP_FULL",
     "SAETTA_QGEN_EXPERTS",
     "SAETTA_DSV41_PACK", // qgen-bench: the DeepSeek-V4.1 pack its dense-linear rows read
+    "SAETTA_DSV41_GGUF", // tests and qgen-bench: the DeepSeek-V4.1 shards the expert rows read
+    "SAETTA_DSV41_FORCE", // verify: the oracle's layer inputs and experts (src/dsv41.h)
+    "SAETTA_DSV41_DEBUG", // diagnostic: one layer's intermediates at one position to a file
 };
 
 #endif

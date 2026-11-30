@@ -179,6 +179,25 @@
 #define TOL_DSV4_ARGMAX_AGREE 0.95 // f64
 #define TOL_DSV4_AGREE_MIN_POSITIONS 1000
 
+// DeepSeek-V4.1-Flash `saetta verify` (src/verify.c, verify_dsv41), engine (f32, f32 KV rows)
+// against the float64 oracle (tools/ref_dsv41.py in saetta_private). PROVISIONAL: from the first
+// measurement (2026-11-30, branch dsv41-fwd), to revisit with the chunked prefill and the golden
+// past 16,384 tokens.
+// - forced (24-token golden, every layer on the oracle's input streams, lagged pre-mix and
+//   experts): worst relative L2 of a layer's output streams 5.3e-7 at layers 0-38 and 5.8e-6 at
+//   layer 39 (position 9: its FFN turns an input difference of 5e-7 into 6e-6, measured with the
+//   oracle's own f64 FFN; conditioning, not a defect), so 5e-5; logits KL worst 1.1e-12, so 1e-9;
+//   every argmax outside near ties equal. A wiring error moves a layer by 1e-2 or more.
+#define TOL_DSV41_FORCE_LAYER_REL 5e-5f // f32
+#define TOL_DSV41_FORCE_KL 1e-9         // f64
+// - functional (free run on the engine's own experts): greedy argmax agreement outside near ties
+//   (TOL_ARGMAX_MARGIN), gated from TOL_DSV41_AGREE_MIN_POSITIONS such positions. Measured 1459 of
+//   1459 on the 1,500-token golden (and 41 of 41 near ties; KL worst 9.2e-12), with 8 of 60,000
+//   router sets different from the oracle's, all at margins under 1e-3; such a flip can move the
+//   tokens after it, so 0.99 rather than 1.
+#define TOL_DSV41_ARGMAX_AGREE 0.99 // f64
+#define TOL_DSV41_AGREE_MIN_POSITIONS 1000
+
 // Qwen3.8-27B prompt attention on the accelerators (src/kernels/dense_attn.metal attn_fl_6_q8),
 // GPU against attn27_ref with the kernel's roundings mirrored (half q, each probability
 // rounded to half after the running max of its key step; f64 otherwise), on

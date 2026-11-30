@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <unistd.h>
 
+#include "dsv41.h"
 #include "gpu.h"
 #include "inkling.h"
 #include "json.h"
@@ -303,6 +304,243 @@ static Err verify_dsv4(Arena *a, FILE *out, const Pack *pack, const char *pack_d
         else
             fprintf(out, "verify: %s (functional; %zu positions outside near ties, under %d: agreement and KL not gated)\n",
                     ok ? "PASS" : "FAIL", nontie, TOL_DSV4_AGREE_MIN_POSITIONS);
+    }
+    gpu_deinit(&g);
+    if (err) return err;
+    *okp = ok;
+    return OK;
+}
+
+// ---- DeepSeek-V4.1-Flash -------------------------------------------------------------------
+//
+// The engine is f32 against the oracle's f64 (llama.cpp's graph, tools/ref_dsv41.py), and the
+// routed experts are 1- and 2-bit: router margins (6th minus 7th biased score) are 1e-3 or less at
+// about 7% of a layer's tokens, so an f32 sum can pick another expert than the oracle and move a
+// layer by 1e-1 or more at that token, from where it reaches every later layer and token. Gates:
+// - forced, on a golden that dumps every position (SAETTA_DSV41_FORCE): each layer from the
+//   oracle's own input streams and lagged pre-mix, with the oracle's experts; per layer the worst
+//   relative L2 error of its output streams over the positions (TOL_DSV41_FORCE_LAYER_REL), the
+//   worst logits KL (TOL_DSV41_FORCE_KL), every greedy argmax outside near ties equal; prefill
+//   (successive decode steps) bit-identical to decode;
+// - functional, on every golden (free run, the engine's own streams and experts): greedy argmax
+//   agreement outside near ties (TOL_DSV41_ARGMAX_AGREE, gated from TOL_DSV41_AGREE_MIN_POSITIONS
+//   such positions), KL at the dumped positions, per-layer drift and the routers' differences
+//   from the oracle's choices printed.
+
+// ||a - b|| / ||b|| over n values, f64 sums.
+static double rel_l2(const float *a, const float *b, size_t n) {
+    double d = 0, r = 0;
+    for (size_t i = 0; i < n; i++) {
+        const double e = (double)a[i] - (double)b[i];
+        d += e * e;
+        r += (double)b[i] * (double)b[i];
+    }
+    return sqrt(d / fmax(r, 1e-300));
+}
+
+typedef struct {
+    double *worst, *sum;  // per layer: worst and summed rel L2 over the dumped positions
+    size_t *worst_pos;    // where the worst is
+    double worst_kl, sum_kl;
+    size_t nontie, agree, ties, tie_agree, npos_seen;
+    size_t route_diff, route_diff_near; // free run: layer-token sets differing from the oracle's (near: margin < 1e-3)
+} D41Run;
+
+static Err d41_pass(Arena *a, FILE *out, Model *m, Session *s, const DsGolden *G, const uint8_t *routes, const float *margins,
+                    bool forced, D41Run *r) {
+    const size_t L = G->layers, W = G->width, V = G->vocab;
+    float *trace = ARENA_ARRAY(a, float, L * W);
+    r->worst = ARENA_ARRAY(a, double, L);
+    r->sum = ARENA_ARRAY(a, double, L);
+    r->worst_pos = ARENA_ARRAY(a, size_t, L);
+    for (size_t li = 0; li < L; li++) r->worst[li] = r->sum[li] = 0, r->worst_pos[li] = 0;
+    session_reset(s);
+    dsv41_set_force(m, forced);
+    char b1[64];
+    uint32_t own[40 * 6];
+    // diagnostic: the streams at the dumped positions, in x_layers.f32's layout (forced pass only)
+    const char *dump_path = forced ? getenv("SAETTA_VERIFY_DUMP") : NULL;
+    FILE *df = dump_path ? fopen(dump_path, "wb") : NULL;
+    for (size_t t = 0; t < G->ntok; t++) {
+        size_t pi = G->npos;
+        for (size_t i = 0; i < G->npos; i++)
+            if ((size_t)G->poss->arr.items[i]->i == t) pi = i;
+        s->trace = pi < G->npos ? trace : NULL;
+        s->trace_len = pi < G->npos ? L * W : 0;
+        float *logits;
+        Err e = model_step(m, s, (uint32_t)G->toks->arr.items[t]->i, &logits);
+        s->trace = NULL;
+        s->trace_len = 0;
+        if (e) return e;
+        if (!forced && routes && L == 40) {
+            dsv41_last_routes(m, own);
+            for (size_t li = 0; li < L; li++) {
+                const uint8_t *ref = routes + (li * G->ntok + t) * 6;
+                size_t same = 0;
+                for (size_t k = 0; k < 6; k++)
+                    for (size_t j = 0; j < 6; j++) same += own[li * 6 + k] == ref[j];
+                if (same != 6) {
+                    r->route_diff++;
+                    r->route_diff_near += margins && margins[li * G->ntok + t] < 1e-3f;
+                }
+            }
+        }
+        if (pi < G->npos) {
+            r->npos_seen++;
+            for (size_t li = 0; li < L; li++) {
+                const double v = rel_l2(trace + li * W, G->xs + (pi * L + li) * W, W);
+                r->sum[li] += v;
+                if (v > r->worst[li]) r->worst[li] = v, r->worst_pos[li] = t;
+            }
+            const double k = kl(G->ls + pi * V, logits, V);
+            r->worst_kl = fmax(r->worst_kl, k);
+            r->sum_kl += k;
+            if (df) fwrite(trace, sizeof(float), L * W, df);
+        }
+        const JValue *ref = G->top2->arr.items[t];
+        const size_t best = argmax_scan(logits, V), want = (size_t)json_get(ref, "argmax")->i;
+        const double margin = jf(json_get(ref, "top1")) - jf(json_get(ref, "top2"));
+        if (margin < TOL_ARGMAX_MARGIN) {
+            r->ties++;
+            r->tie_agree += best == want;
+        } else {
+            r->nontie++;
+            r->agree += best == want;
+            if (best != want) {
+                fmt_fixed(b1, sizeof b1, margin, 4);
+                fprintf(out, "argmax differs at position %zu: engine %zu, reference %zu (margin %s)\n", t, best, want, b1);
+            }
+        }
+    }
+    if (df) fclose(df);
+    return OK;
+}
+
+static void d41_report(FILE *out, const DsGolden *G, const D41Run *r, bool forced) {
+    char b1[64], b2[64], b3[64];
+    fprintf(out, "layer  rel L2 of the output streams: worst (position), mean over %zu positions%s\n", r->npos_seen,
+            forced ? "" : "; drift, not gated");
+    for (size_t li = 0; li < G->layers; li++) {
+        const bool bad = forced && r->worst[li] > TOL_DSV41_FORCE_LAYER_REL;
+        fprintf(out, "%5zu  %s (%zu)  %s%s\n", li, e3d(b1, r->worst[li]), r->worst_pos[li],
+                e3d(b2, r->npos_seen ? r->sum[li] / (double)r->npos_seen : 0), bad ? "  FAIL" : "");
+    }
+    fprintf(out, "logits KL(ref||engine) at the dumped positions: worst %s, mean %s\n", e3d(b1, r->worst_kl),
+            e3d(b2, r->npos_seen ? r->sum_kl / (double)r->npos_seen : 0));
+    fmt_fixed(b3, sizeof b3, r->nontie ? 100.0 * (double)r->agree / (double)r->nontie : 100.0, 2);
+    fprintf(out, "greedy argmax: %zu of %zu equal outside near ties (%s%%), near ties (margin below %g) %zu of %zu equal\n",
+            r->agree, r->nontie, b3, TOL_ARGMAX_MARGIN, r->tie_agree, r->ties);
+    if (!forced)
+        fprintf(out, "routers: %zu of %zu layer-token expert sets differ from the oracle's (%zu of them at margins under 1e-3)\n",
+                r->route_diff, G->layers * G->ntok, r->route_diff_near);
+}
+
+static Err read_u8(Arena *a, const char *dir, const char *name, size_t n, const uint8_t **out) {
+    char *bytes;
+    size_t len;
+    TRY(read_file(path_join(a, dir, name), (size_t)1 << 30, &bytes, &len));
+    if (len != n) {
+        free(bytes);
+        return "GoldenSizeMismatch";
+    }
+    uint8_t *u = ARENA_ARRAY(a, uint8_t, n);
+    memcpy(u, bytes, n);
+    free(bytes);
+    *out = u;
+    return OK;
+}
+
+static Err verify_dsv41(Arena *a, FILE *out, const Pack *pack, const char *pack_dir, const DsGolden *G, bool *okp) {
+    const bool all = G->npos == G->ntok;
+    const bool forced = all && !getenv("SAETTA_VERIFY_FREE_RUN");
+    const uint8_t *routes = NULL;
+    const float *margins = NULL;
+    TRY(read_u8(a, G->dir, "routes.u8", G->layers * G->ntok * 6, &routes));
+    TRY(read_f32(a, G->dir, "margins.f32", G->layers * G->ntok, &margins));
+    if (forced) setenv("SAETTA_DSV41_FORCE", G->dir, 1);
+    else unsetenv("SAETTA_DSV41_FORCE");
+    Gpu g;
+    TRY(gpu_init(a, pack, &g));
+    Model *m;
+    Session *s;
+    Err err = model_load(a, pack, &g, &m);
+    unsetenv("SAETTA_DSV41_FORCE");
+    const ModelInfo *mi = err ? NULL : model_info(m);
+    if (!err && (G->layers != mi->layers || G->width != mi->width || G->vocab != mi->vocab)) err = "GoldenShapeMismatch";
+    if (!err && forced && dsv41_force_positions(m) != G->ntok) err = "GoldenSizeMismatch";
+    if (!err) err = session_create_kv(m, &g, false, &s);
+    if (err) {
+        gpu_deinit(&g);
+        return err;
+    }
+    fprintf(out, "model: %s, pack %s\n", mi->name, pack_dir);
+    char b1[64], b2[64], b3[64];
+    bool ok = true;
+    const size_t L = G->layers, W = G->width;
+    if (forced) {
+        fprintf(out, "mode: forced (every layer on the oracle's input streams and experts)\n");
+        D41Run r = {0};
+        err = d41_pass(a, out, m, s, G, routes, margins, true, &r);
+        if (!err) {
+            d41_report(out, G, &r, true);
+            for (size_t li = 0; li < L; li++) ok = ok && r.worst[li] <= TOL_DSV41_FORCE_LAYER_REL;
+            const bool kbad = r.worst_kl > TOL_DSV41_FORCE_KL, abad = r.agree != r.nontie;
+            ok = ok && !kbad && !abad;
+            if (kbad || abad) fprintf(out, "forced: %s%s  FAIL\n", kbad ? "KL above its bound " : "", abad ? "argmax differs" : "");
+        }
+        // prefill (successive decode steps writing the trace): the same streams as decode, bit for bit
+        if (!err) {
+            float *dec = ARENA_ARRAY(a, float, L * W);
+            uint32_t *tokens = ARENA_ARRAY(a, uint32_t, G->ntok);
+            for (size_t t = 0; t < G->ntok; t++) tokens[t] = (uint32_t)G->toks->arr.items[t]->i;
+            sx_buffer *tb = NULL;
+            float *plog;
+            err = gpu_new_buffer(&g, L * G->ntok * W * 4, &tb);
+            session_reset(s);
+            if (!err) err = model_prefill(m, s, tokens, G->ntok, tb, &plog);
+            if (!err) {
+                // decode again for the last position's streams, then compare every layer row there
+                session_reset(s);
+                s->trace = NULL;
+                for (size_t t = 0; t + 1 < G->ntok && !err; t++) err = model_step(m, s, tokens[t], &plog);
+                s->trace = dec;
+                s->trace_len = L * W;
+                if (!err) err = model_step(m, s, tokens[G->ntok - 1], &plog);
+                s->trace = NULL;
+                s->trace_len = 0;
+                size_t ndiff = 0;
+                const float *tr = gpu_floats(tb);
+                for (size_t li = 0; li < L && !err; li++)
+                    ndiff += memcmp(tr + (li * G->ntok + G->ntok - 1) * W, dec + li * W, W * sizeof(float)) != 0;
+                ok = ok && ndiff == 0;
+                fprintf(out, "prefill: last position's streams %s decode's (%zu of %zu layers differ)%s\n",
+                        ndiff ? "differ from" : "identical to", ndiff, L, ndiff ? "  FAIL" : "");
+            }
+            if (tb) sx_buffer_release(tb);
+        }
+    }
+    if (!err) {
+        fprintf(out, "mode: functional (free run on the engine's own streams and experts)\n");
+        D41Run r = {0};
+        err = d41_pass(a, out, m, s, G, routes, margins, false, &r);
+        if (!err) {
+            d41_report(out, G, &r, false);
+            const double frac = r.nontie ? (double)r.agree / (double)r.nontie : 1.0;
+            const bool gated = r.nontie >= TOL_DSV41_AGREE_MIN_POSITIONS;
+            const bool abad = gated && frac < TOL_DSV41_ARGMAX_AGREE;
+            ok = ok && !abad;
+            fmt_fixed(b3, sizeof b3, TOL_DSV41_ARGMAX_AGREE * 100, 1);
+            if (gated) fprintf(out, "functional: argmax agreement outside near ties at least %s%%%s\n", b3, abad ? "  FAIL" : "");
+            else
+                fprintf(out, "functional: %zu positions outside near ties, under %d: agreement not gated\n", r.nontie,
+                        TOL_DSV41_AGREE_MIN_POSITIONS);
+        }
+    }
+    if (!err) {
+        verify_fmt_e(b1, sizeof b1, TOL_DSV41_FORCE_LAYER_REL, true, -1);
+        verify_fmt_e(b2, sizeof b2, TOL_DSV41_FORCE_KL, false, -1);
+        fprintf(out, "verify: %s (%s; forced bounds: layer rel L2 %s, KL %s, argmax all outside ties)\n", ok ? "PASS" : "FAIL",
+                forced ? "forced and functional" : "functional", b1, b2);
     }
     gpu_deinit(&g);
     if (err) return err;
@@ -709,6 +947,12 @@ Err verify_run(Arena *a, FILE *out, const char *pack_dir, const char *golden, bo
     if (pre && strcmp(pre->model_type, "deepseek_v4") == 0) {
         DsGolden dg = {golden, toks, poss, top2, xs, ls, ntok, npos, layers, width, vocab};
         Err e = verify_dsv4(a, out, &pack, pack_dir, &dg, okp);
+        pack_close(&pack);
+        return e;
+    }
+    if (pre && strcmp(pre->model_type, "deepseek41") == 0) {
+        DsGolden dg = {golden, toks, poss, top2, xs, ls, ntok, npos, layers, width, vocab};
+        Err e = verify_dsv41(a, out, &pack, pack_dir, &dg, okp);
         pack_close(&pack);
         return e;
     }

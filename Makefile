@@ -35,7 +35,7 @@ TEST_SRCS := $(wildcard src/test/*.c)
 TEST_OBJS := $(TEST_SRCS:src/test/%.c=$(OBJ)/test/%.o)
 LIB_OBJS  := $(filter-out $(OBJ)/main.o,$(OBJS))
 
-.PHONY: all test verify verify-quick verify-dsv4 bench clean FORCE
+.PHONY: all test verify verify-quick verify-dsv4 verify-dsv41 bench clean FORCE
 .DELETE_ON_ERROR:
 
 all: $(BIN)
@@ -130,6 +130,17 @@ verify-dsv4: $(BIN)
 	  if [ -d "$$d" ]; then echo "verify: $$d"; \
 	    SAETTA_PACK="$(DSV4_PACK)" SAETTA_EXPERT_CACHE_GB=$${SAETTA_EXPERT_CACHE_GB:-40} $(BIN) verify "$$d" || exit 1; \
 	  else echo "verify-dsv4: $$d absent, skipped"; fi; done
+
+# DeepSeek-V4.1-Flash (the GGUF pack, resident) against its goldens next to GOLDEN: the forced
+# per-layer check and the functional one on the 24-token golden, the functional one on the
+# 1,500-token golden. Skipped when the pack is absent. Not part of verify for now.
+DSV41_PACK ?= $(MODELS)/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF
+GOLDENS_DSV41 := golden-dsv41-short golden-dsv41-long
+verify-dsv41: $(BIN)
+	@if [ ! -d "$(DSV41_PACK)" ]; then echo "verify-dsv41: no DeepSeek-V4.1-Flash pack at $(DSV41_PACK), skipped"; exit 0; fi; \
+	for g in $(GOLDENS_DSV41); do d="$(dir $(abspath $(GOLDEN)))$$g"; \
+	  if [ -d "$$d" ]; then echo "verify: $$d"; SAETTA_PACK="$(DSV41_PACK)" $(BIN) verify "$$d" || exit 1; \
+	  else echo "verify-dsv41: $$d absent, skipped"; fi; done
 
 bench: $(BIN)
 	$(BIN) qgen-bench

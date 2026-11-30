@@ -78,6 +78,13 @@
 #define TOL_DSV4_STAGE_REL 0.015625 // f64
 #define TOL_DSV4_DIFF_FRAC 1e-2     // f64
 #define TOL_DSV4_E2E_REL 3e-2       // f64
+// DeepSeek-V4.1-Flash routed experts (src/kernels/dsv41_moe.metal, IQ1_M / IQ2_XXS / IQ2_XS blocks),
+// GPU against src/dsv41_ref_iq.c (f64 dot products): max |error| relative to the largest |value|
+// of h and of the summed down output y (on the GPU's h, and end to end). f32 summation order only;
+// the dequantization itself is bit-exact (no tolerance). Measured 2026-11-30 (src/test/dsv41_moe.c,
+// T = 1, 3, 8): random blocks 1.7e-6 (h), 2.2e-7 (y), 3.9e-7 (end to end); the pack's experts of
+// layers 0, 7, 10, 11, 17, 23, 38, 39 (all eight type combinations) at most 3.5e-7. About 6x headroom.
+#define TOL_DSV41_MOE_REL 1e-5 // f64
 // DeepSeek-V4-Flash FP8 linears (src/kernels/dsv4_fp8.metal), GPU against the scalar
 // reference on the same activation codes (act_quant is bit-exact), max error relative to the
 // largest output. Products of e4m3 codes are exact in f32 and the scales are powers of two, so

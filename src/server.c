@@ -1292,7 +1292,7 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
         // of PT_EVERY, a function of the prompt and its start; and where it leaves another
         // conversation's tokens or, when asked, its generation prompt: chunks of PT_TAIL or more
         // either way, so where they end does not change what is computed)
-        size_t *cuts = NULL, ncuts = 0;
+        size_t *cuts = NULL, ncuts = 0, shared_x = 0, shared_src = 0;
         if (points_on && points_model(e)) {
             if (reused > 0) {
                 TRY(session_save_point(e->s, e->g, ids, reused, point_room(e)));
@@ -1308,11 +1308,9 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
             // prompts are this one less its generation prompt), just before its generation prompt
             size_t src = 0, left = shared_elsewhere(e, ids, n, &src);
             if (left > 0) {
-                size_t k0 = ncuts;
                 ncuts = session_point_cuts_add(cuts, ncuts, cap, reused, n, left - 1);
-                if (ncuts != k0 || has_cut(cuts, ncuts, left - 1))
-                    dbg("saetta: conversation %zu leaves conversation %zu's tokens at %zu: a checkpoint there (or below, at a multiple of the model's point_align)\n", e->active + 1,
-                        src + 1, left - 1);
+                shared_x = left - 1;
+                shared_src = src;
             }
             if (fork_point_asked(r)) {
                 // at the generation prompt's <|im_start|>, at most n - 1 - point_tail (a later one: the
@@ -1343,6 +1341,13 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
             for (size_t i = 0; i < ncuts; i++)
                 if (cuts[i] >= prev + tail && cuts[i] + tail <= n - 1) cuts[k++] = prev = cuts[i];
             ncuts = k;
+        }
+        // logged once the cuts are final (the rules above may move or drop it)
+        if (shared_x > 0) {
+            const size_t al2 = al > 1 ? al : 1, x = shared_x - shared_x % al2;
+            if (has_cut(cuts, ncuts, x))
+                dbg("saetta: conversation %zu leaves conversation %zu's tokens at %zu: a checkpoint at %zu\n", e->active + 1, shared_src + 1,
+                    shared_x, x);
         }
         Hook hk = {e, out, c, ids, cuts, ncuts, 0};
         PrefillHook ph = {&hk, cuts, ncuts, hook_chunk_done};
@@ -2102,6 +2107,18 @@ static void state_save_active(Engine *e) {
 
 void server_engine_state_flush(Engine *e) {
     if (e->store) state_store_wait(e->store);
+}
+
+size_t server_engine_points(const Engine *e, size_t *pos, size_t cap) {
+    size_t k = 0;
+    for (size_t i = 0; i < PT_MAX; i++) {
+        const Point *p = &e->s->pts[i];
+        if (!p->gdn || !p->valid || k >= cap) continue;
+        size_t j = k++;
+        while (j > 0 && pos[j - 1] > p->pos) pos[j] = pos[j - 1], j--;
+        pos[j] = p->pos;
+    }
+    return k;
 }
 
 size_t server_engine_point_slots(const Engine *e, size_t *active, uint64_t *reserved) {

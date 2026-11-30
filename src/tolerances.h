@@ -130,6 +130,29 @@
 // the reference's operations in its order and are checked bit for bit.
 #define TOL_DSV4_IDX_SCORE_REL 0.0078125 // f64
 #define TOL_DSV4_IDX_SCORE_FRAC 1e-3     // f64
+// DeepSeek-V4.1-Flash attention side (src/kernels/dsv41_attn.metal), f32 GPU against the
+// float64 references (src/dsv41_ref_attn.c) on random data, 2026-11-30 (src/test/dsv41_attn.c).
+// Each is the largest |GPU - reference| relative to the largest |reference| of its row or head;
+// the references take the kernels' own f32 inputs, so this is the kernels' f32 arithmetic only.
+// Window KV row (RMSNorm, RoPE) and the roped q and iq heads: measured 1.6e-7 (positions up to
+// 1,048,007, rows of magnitude 1e-3 to 1e3).
+#define TOL_DSV41_ROW_REL 1e-6f // f32
+// Compressed rows [latent | index key] (gated pair softmax, two RMSNorms, the 512-wide BF16
+// index-key matvec, RoPE), each part against its own largest value: measured 2.3e-7.
+#define TOL_DSV41_CMP_REL 1e-6f // f32
+// Indexer scores (q . k on 8x8 f32 simdgroup matrices, 32 relu terms), per query against the
+// largest |score| of its unmasked rows: measured 1.15e-6.
+#define TOL_DSV41_IDX_REL 5e-6f // f32
+// Sparse attention output per head (512-wide f32 dots, softmax with the sink, values, inverse
+// RoPE): measured 3.3e-6 over window-only, partial-window, ring-wrap, 8- and 130-row chunks and
+// 0 to 512 selected rows.
+#define TOL_DSV41_ATTN_REL 1.5e-5f // f32
+// One layer that is its own kv and index source, ratio 1 and 2, 1,100 positions as prompt chunks
+// and decode steps, against the float64 chain from the same projection outputs: measured 2.1e-6.
+// A top-512 selection may differ from the reference's only by rows whose reference score is
+// within TIE_REL x (largest |score|) of the 512th largest (an f32 near tie); measured: none.
+#define TOL_DSV41_CHAIN_REL 1.5e-5f // f32
+#define TOL_DSV41_TIE_REL 1e-5f     // f32
 // DeepSeek-V4-Flash `saetta verify` (src/verify.c, verify_dsv4), engine against the numpy oracle
 // (f64 except where the reference rounds). The model rounds to BF16 after nearly every op and
 // quantizes every linear's input to FP8 (3 mantissa bits): an input one BF16 step off flips e4m3

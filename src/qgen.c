@@ -18,6 +18,7 @@ static const char *fx(char *buf, size_t cap, double x, int prec) {
 #include "dsv41_dense.h"
 #include "dsv41_moe.h"
 #include "dsv41_ref_iq.h"
+#include "dsv41_attn.h"
 #include "ops.h"
 #include <sys/stat.h>
 
@@ -1073,7 +1074,7 @@ static Err dsv41_bench(QgenCtx *x, FILE *out, const char *which) {
     bool all = strcmp(which, "dsv41") == 0;
     if (all || strcmp(which, "dsv41-moe") == 0) TRY(dsv41_moe_bench(x, out));
     if (all || strcmp(which, "dsv41-dense") == 0) TRY(dsv41_dense_bench(x, out));
-    /*DSV41_ATTN_BENCH*/
+    if (all || strcmp(which, "dsv41-attn") == 0) TRY(dsv41_attn_bench(x, out));
     return OK;
 }
 

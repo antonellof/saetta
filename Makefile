@@ -76,8 +76,12 @@ test: $(BUILD)/bin/saetta-test
 
 # The pack a golden was made from, as a folder under MODELS: its manifest's pack_path, else
 # */<pack>. Used to skip goldens whose pack is not on disk (user decision 2026-11-30: only the
-# packs in use stay downloaded); a golden naming no pack always runs.
-GOLDEN_PACK = gp() { m="$$1/manifest.json"; p=$$(sed -n 's/.*"pack_path": *"\([^"]*\)".*/\1/p' "$$m" | head -1); \
+# packs in use stay downloaded); a golden naming no pack always runs. A LoRA golden whose adapter
+# folder (its manifest's lora.path) is absent is skipped the same way.
+GOLDEN_PACK = gp() { m="$$1/manifest.json"; \
+  l=$$(sed -n '/"lora": *{/,/}/s/.*"path": *"\([^"]*\)".*/\1/p' "$$m" | head -1); \
+  if [ -n "$$l" ] && [ ! -d "$$l" ]; then echo "$$l"; return 1; fi; \
+  p=$$(sed -n 's/.*"pack_path": *"\([^"]*\)".*/\1/p' "$$m" | head -1); \
   [ -n "$$p" ] || { n=$$(sed -n 's/.*"pack": *"\([^"]*\)".*/\1/p' "$$m" | head -1); [ -n "$$n" ] && p="*/$$n"; }; \
   [ -z "$$p" ] && return 0; for x in $(MODELS)/$$p; do [ -d "$$x" ] && return 0; done; echo "$(MODELS)/$$p"; return 1; }
 
@@ -92,9 +96,10 @@ verify: $(BIN)
 	@$(GOLDEN_PACK); for g in $(GOLDENS_27B); do d="$(dir $(abspath $(GOLDEN)))$$g"; [ -d "$$d" ] || continue; \
 	  if ! miss=$$(gp "$$d"); then echo "verify: no pack at $$miss, $$g skipped"; continue; fi; \
 	  echo "verify: $$d"; env -u SAETTA_PACK $(BIN) verify "$$d" || exit 1; done
-	@for g in $(GOLDENS_INKLING); do d="$(dir $(abspath $(GOLDEN)))$$g"; \
-	  if [ -d "$$d" ] && [ -d "$(INKLING_PACK)" ]; then echo "verify: $$d"; SAETTA_PACK="$(INKLING_PACK)" $(BIN) verify "$$d" || exit 1; \
-	  elif [ -d "$$d" ]; then echo "verify: no Inkling pack at $(INKLING_PACK), $$g skipped"; fi; done
+	@$(GOLDEN_PACK); for g in $(GOLDENS_INKLING); do d="$(dir $(abspath $(GOLDEN)))$$g"; [ -d "$$d" ] || continue; \
+	  if [ ! -d "$(INKLING_PACK)" ]; then echo "verify: no Inkling pack at $(INKLING_PACK), $$g skipped"; continue; fi; \
+	  if ! miss=$$(gp "$$d"); then echo "verify: no pack or adapter at $$miss, $$g skipped"; continue; fi; \
+	  echo "verify: $$d"; SAETTA_PACK="$(INKLING_PACK)" $(BIN) verify "$$d" || exit 1; done
 	@$(GOLDEN_PACK); for g in $(GOLDENS_ORNITH); do d="$(dir $(abspath $(GOLDEN)))$$g"; [ -d "$$d" ] || continue; \
 	  if ! miss=$$(gp "$$d"); then echo "verify: no pack at $$miss, $$g skipped"; continue; fi; \
 	  echo "verify: $$d"; env -u SAETTA_PACK $(BIN) verify "$$d" || exit 1; done

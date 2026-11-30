@@ -406,7 +406,7 @@ static Err pi_setup(Arena *a, Env *env, Argv *argv, const char *base, uint32_t c
         "\"maxTokensField\":\"max_tokens\",\"thinkingFormat\":\"qwen-chat-template\"},"
         "\"models\":[{\"id\":%s,\"name\":%s,\"reasoning\":%s,\"input\":[\"text\"],\"contextWindow\":%u,"
         "\"maxTokens\":32768,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0}}]}",
-        q[0].ptr, q[1].ptr, q[2].ptr, loras.n ? "false" : "true", ctx);
+        q[0].ptr, q[1].ptr, q[2].ptr, loras.n && lora_kwargs ? "false" : "true", ctx); // thinking off only with the 27B adapters
     for (int k = 0; k < 3; k++) buf_free(&q[k]);
     JValue *ev;
     TRY(json_parse(a, str(entry), false, &ev));

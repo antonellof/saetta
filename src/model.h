@@ -81,6 +81,9 @@ typedef struct {
     uint8_t mtp_kmax;
     const float *depth_ms;
     ChatFormat chat; // the chat template the model was trained with
+    // template kwargs the server fills in when neither --default-chat-template-kwargs nor the request
+    // sets them (a JSON object; NULL: none). DeepSeek-V4.1: {"reasoning_effort": 50}
+    const char *chat_kwargs;
     // checkpoints at multiples of point_align only (0: anywhere): the positions at which a prompt
     // chunk may end without changing what the chunks compute (Inkling 2: 256; the Qwen models
     // compute the same bits for chunks of PT_TAIL or more wherever they end)

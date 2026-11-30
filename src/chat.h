@@ -14,8 +14,10 @@
 // template: the same tokens and XML tool calls, see render_q in src/chat.c; _PY the 122B's, with
 // Python str() for scalar tool arguments) and Inkling 2's
 // (HF thinkingmachines/Inkling-2-Mini b85c3cf; role and content special tokens, no
-// generation prompt: the model writes its own <|message_model|>).
-typedef enum { CHAT_QWEN, CHAT_INKLING, CHAT_QWEN35, CHAT_QWEN35_PY } ChatFormat;
+// generation prompt: the model writes its own <|message_model|>) and DeepSeek-V4.1's (the
+// chat_template.jinja of ISTA-DASLab's GGUF pack: <｜User｜> / <｜Assistant｜> turns, <think> blocks,
+// tool calls in DSML, render_dsv41 in src/chat.c).
+typedef enum { CHAT_QWEN, CHAT_INKLING, CHAT_QWEN35, CHAT_QWEN35_PY, CHAT_DSV41 } ChatFormat;
 // The Qwen family (Qwen3.8 and Ornith-1.5's Qwen3.5 templates): ChatML turns, <think> blocks and
 // XML tool calls.
 static inline bool chat_is_qwen(ChatFormat f) { return f == CHAT_QWEN || f == CHAT_QWEN35 || f == CHAT_QWEN35_PY; }
@@ -23,7 +25,8 @@ static inline bool chat_is_qwen(ChatFormat f) { return f == CHAT_QWEN || f == CH
 // Renders the prompt for req (an OpenAI chat completion request, parsed with
 // parse_numbers false so numbers keep their spelling) with the generation prompt.
 // *out lives in the arena. Errors: "NoMessages", "NoUserQuery", "SystemNotFirst",
-// "BadRole", "BadContent", "VisionUnsupported", "BadReasoningEffort", "BadToolCall".
+// "BadRole", "BadContent", "VisionUnsupported", "BadReasoningEffort", "BadToolCall"
+// (DeepSeek-V4.1 also "BadThinkingMode", "BadTool", "BadTask").
 Err chat_render(Arena *a, const JValue *req, Str *out);
 // Same in template f. Inkling also: "BadTool", and "VisionUnsupported" for image parts
 // (the template has them; this engine reads no images).

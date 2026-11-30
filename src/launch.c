@@ -111,10 +111,8 @@ static const char *install_hint(Agent agent) {
     return b;
 }
 
-static bool has_config(Arena *a, const char *dir) {
-    struct stat st;
-    return stat(path_join(a, dir, "config.json"), &st) == 0;
-}
+// A model pack in dir: an MLX pack's config.json or a GGUF pack's shards.
+static bool has_config(Arena *a, const char *dir) { return download_dir_has_pack(a, dir); }
 
 // The pack folder: --pack (name or path), else the first downloaded pack that fits this Mac's
 // memory, in download table order (coder, full, then the 27B packs).
@@ -135,7 +133,7 @@ static Err pack_for(Arena *a, const char *arg, const char **out) {
     // the first downloaded pack that fits this Mac, in table order: coder, full, then the 27B packs
     const uint64_t ram = fit_ram_bytes();
     bool any = false;
-    for (size_t i = 0; i < DOWNLOAD_NPACKS; i++) {
+    for (size_t i = 0; i < download_npacks(); i++) {
         const DownloadPack *p = &download_packs[i];
         if (p->min_ram_gb == 0) continue; // adapters
         char *dir;
@@ -158,7 +156,7 @@ static Err pack_for(Arena *a, const char *arg, const char **out) {
 // Whether any model pack that fits this Mac is downloaded.
 static bool any_pack(Arena *a) {
     const uint64_t ram = fit_ram_bytes();
-    for (size_t i = 0; i < DOWNLOAD_NPACKS; i++) {
+    for (size_t i = 0; i < download_npacks(); i++) {
         const DownloadPack *p = &download_packs[i];
         char *dir;
         if (!p->min_ram_gb || (ram && ((uint64_t)p->min_ram_gb << 30) > ram)) continue;

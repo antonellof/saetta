@@ -19,7 +19,8 @@ uint64_t fit_ram_bytes(void) {
 
 uint64_t fit_pack_bytes(const Pack *pack) {
     uint64_t n = 0;
-    for (size_t i = 0; i < pack->nfiles; i++) n += pack->files[i].len;
+    for (size_t i = 0; i < pack->nfiles; i++)
+        if (!pack->files[i].host) n += pack->files[i].len;
     return n;
 }
 
@@ -39,7 +40,7 @@ static bool ignore_memory(void) {
 
 void fit_suggest(uint64_t ram) {
     Buf b = {0};
-    for (size_t i = 0; i < DOWNLOAD_NPACKS; i++) {
+    for (size_t i = 0; i < download_npacks(); i++) {
         const DownloadPack *p = &download_packs[i];
         if (p->min_ram_gb == 0 || ((uint64_t)p->min_ram_gb << 30) > ram) continue;
         buf_printf(&b, "%s%s", b.len ? ", " : "", p->name);

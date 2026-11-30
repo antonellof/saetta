@@ -32,18 +32,25 @@ typedef struct {
     // a LoRA adapter (min_ram_gb 0): the name it is served under, and the base model it was
     // trained on (as its adapter_config.json base_model_name_or_path names it)
     const char *lora_name, *lora_base;
+    // listed and found only with SAETTA_EXPERIMENTAL=1 (a port in progress); these come last
+    bool experimental;
 } DownloadPack;
 
-#define DOWNLOAD_NPACKS 18
+#define DOWNLOAD_NPACKS 19
 // The first DOWNLOAD_NFLASH are the Flash-Next packs ("all"); saetta start's default is the
 // first downloaded pack that fits this Mac (launch.c pack_for).
 #define DOWNLOAD_NFLASH 2
 extern const DownloadPack download_packs[DOWNLOAD_NPACKS]; // coder, full, 27b-8bit, 27b-4bit, 27b-pi, 27b-turbo, 27b-turbo-8bit,
 // 27b-coder390, 27b-coder390-8bit, 27b-fable5, 27b-fable5-8bit, 27b-qwopus, 27b-qwopus-8bit, inkling, inkling-dspark, inkling-pi,
-// ornith-35b, ornith-122b
+// ornith-35b, ornith-122b, then the experimental deepseek-v41-coder
 
-// The pack named `name`, or NULL.
+// The packs listed now: download_packs[0, download_npacks()), every one with SAETTA_EXPERIMENTAL=1,
+// else the experimental ones left out. Loops over the table stop there.
+size_t download_npacks(void);
+// The pack named `name` among those listed, or NULL.
 const DownloadPack *download_find(const char *name);
+// Whether dir holds a model pack: an MLX pack's config.json, or a GGUF pack's shards (gguf_pack.h).
+bool download_dir_has_pack(Arena *a, const char *dir);
 // Models folder: $SAETTA_MODELS, else ~/Models (error "NoHome").
 Err download_models_dir(Arena *a, char **out);
 // Local folder of a pack.

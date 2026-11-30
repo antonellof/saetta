@@ -117,3 +117,54 @@ TEST(inkling_plain_text_raw_kinds_and_bad_calls) {
     EXPECT_STR(r.calls[0].arguments, S("{}"));
     arena_reset(&a);
 }
+
+// ---- DeepSeek-V4.1 DSML ------------------------------------------------------------------
+
+#define DSML "\xef\xbd\x9c" "DSML\xef\xbd\x9c"
+
+// The official encoding's tool-call output (encoding/tests/test_encoding.py V41_TOOL_CALL_OUTPUT,
+// deepseek-ai DeepSeek-V4.1-Flash-1017 08c8657), and a second call with JSON values, a raw value
+// with markup and newlines, a mislabeled number and a repeated parameter.
+TEST(dsml_tool_calls_typed_by_the_string_attribute) {
+    Arena a = {0};
+    JValue *tools;
+    EXPECT_OK(json_parse(&a, S("[{\"type\":\"function\",\"function\":{\"name\":\"edit\",\"parameters\":{\"type\":\"object\",\"properties\":"
+                               "{\"n\":{\"type\":\"integer\"},\"s\":{\"type\":\"string\"}}}}}]"),
+                         true, &tools));
+    Str text = S("summary\n\n<" DSML " calls>\n<" DSML " invoke name=\"lookup\">\n<" DSML
+                 " parameter name=\"query\" string=\"true\">value</" DSML " parameter>\n<" DSML
+                 " parameter name=\"limit\" string=\"false\">2</" DSML " parameter>\n</" DSML " invoke>\n<" DSML
+                 " invoke name=\"edit\">\n<" DSML " parameter name=\"obj\" string=\"false\">{\"a\": [1, true, null]}</" DSML
+                 " parameter>\n<" DSML " parameter name=\"text\" string=\"true\">  <p>\"x\"</p>\n\tend\n</" DSML " parameter>\n<" DSML
+                 " parameter name=\"n\" string=\"true\">7</" DSML " parameter>\n<" DSML " parameter name=\"s\" string=\"true\">7</" DSML
+                 " parameter>\n<" DSML " parameter name=\"bad\" string=\"false\">not json</" DSML " parameter>\n<" DSML
+                 " parameter name=\"n\" string=\"false\">8</" DSML " parameter>\n</" DSML " invoke>\n</" DSML " calls>");
+    Parsed r = toolcall_parse_dsml(&a, text, tools);
+    EXPECT_STR(r.content, S("summary"));
+    EXPECT_EQ(r.n_calls, 2);
+    EXPECT_STR(r.calls[0].name, S("lookup"));
+    EXPECT_STR(r.calls[0].arguments, S("{\"query\":\"value\",\"limit\":2}"));
+    EXPECT_STR(r.calls[1].name, S("edit"));
+    EXPECT_STR(r.calls[1].arguments,
+               S("{\"obj\":{\"a\": [1, true, null]},\"text\":\"  <p>\\\"x\\\"</p>\\n\\tend\\n\",\"n\":7,\"s\":\"7\",\"bad\":\"not json\"}"));
+    arena_reset(&a);
+}
+
+// A reply cut short (max_tokens): the calls that parsed are kept, a value without its closer ends at
+// the text's end; no calls block leaves the text as content.
+TEST(dsml_tool_calls_cut_short_and_absent) {
+    Arena a = {0};
+    Parsed r = toolcall_parse_dsml(&a, S("<" DSML " calls>\n<" DSML " invoke name=\"ls\">\n</" DSML " invoke>\n<" DSML
+                                         " invoke name=\"cat\">\n<" DSML " parameter name=\"path\" string=\"true\">a.c"),
+                                   NULL);
+    EXPECT_STR(r.content, S(""));
+    EXPECT_EQ(r.n_calls, 2);
+    EXPECT_STR(r.calls[0].name, S("ls"));
+    EXPECT_STR(r.calls[0].arguments, S("{}"));
+    EXPECT_STR(r.calls[1].name, S("cat"));
+    EXPECT_STR(r.calls[1].arguments, S("{\"path\":\"a.c\"}"));
+    r = toolcall_parse_dsml(&a, S("no calls here <" DSML " invoke"), NULL);
+    EXPECT_STR(r.content, S("no calls here <" DSML " invoke"));
+    EXPECT_EQ(r.n_calls, 0);
+    arena_reset(&a);
+}

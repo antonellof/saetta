@@ -400,7 +400,10 @@ static Err info(Arena *arena, FILE *out, const char *dir) {
             (unsigned long long)sx_device_recommended_working_set(dev));
     size_t page = sx_page_size();
     uint64_t wrapped = 0;
+    size_t nwrapped = 0;
     for (size_t i = 0; i < pack.nfiles; i++) {
+        if (pack.files[i].host) continue; // read by the CPU only (weights.h), as gpu_init
+        nwrapped++;
         size_t len = ALIGN_UP(pack.files[i].len, page);
         sx_buffer *b = sx_buffer_wrap(dev, pack.files[i].bytes, len);
         if (!b) {
@@ -410,7 +413,7 @@ static Err info(Arena *arena, FILE *out, const char *dir) {
         wrapped += len;
         sx_buffer_release(b);
     }
-    fprintf(out, "gpu: wrapped %zu files, %llu bytes, no copy\n", pack.nfiles, (unsigned long long)wrapped);
+    fprintf(out, "gpu: wrapped %zu files, %llu bytes, no copy\n", nwrapped, (unsigned long long)wrapped);
     ret = gpu_self_test(dev, out);
     if (!ret && bad != 0) ret = "PackCheckFailed";
 done:

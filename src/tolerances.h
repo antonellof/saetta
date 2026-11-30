@@ -78,6 +78,30 @@
 #define TOL_DSV4_STAGE_REL 0.015625 // f64
 #define TOL_DSV4_DIFF_FRAC 1e-2     // f64
 #define TOL_DSV4_E2E_REL 3e-2       // f64
+// DeepSeek-V4.1-Flash routed experts (src/kernels/dsv41_moe.metal, IQ1_M / IQ2_XXS / IQ2_XS blocks),
+// GPU against src/dsv41_ref_iq.c (f64 dot products): max |error| relative to the largest |value|
+// of h and of the summed down output y (on the GPU's h, and end to end). f32 summation order only;
+// the dequantization itself is bit-exact (no tolerance). Measured 2026-11-30 (src/test/dsv41_moe.c,
+// T = 1, 3, 8): random blocks 1.7e-6 (h), 2.2e-7 (y), 3.9e-7 (end to end); the pack's experts of
+// layers 0, 7, 10, 11, 17, 23, 38, 39 (all eight type combinations) at most 3.5e-7. About 6x headroom.
+#define TOL_DSV41_MOE_REL 1e-5 // f64
+// The same kernels' chunks of 2 to 32 tokens (f32 throughout) are held to TOL_DSV41_MOE_REL as well:
+// measured 2026-11-30 at most 2.1e-6 (h, random blocks) and 3.8e-7 (the pack's eight combinations).
+// The routed-expert prompt matmul (T > 32; src/kernels/dsv41_moe_mpp.metal on tensor ops and
+// dsv41_moe.metal dsv41_pf_* on simdgroup matrices): weights decoded exactly and rounded once to
+// half, half x, h stored in half, f32 sums. Measured 2026-11-30 (src/test/dsv41_moe.c, T = 33 and
+// 200, random blocks and the pack's eight type combinations, both paths), max error relative to
+// the largest |value| of each pair or token:
+// h against the half products (f64 sums of half(w) half(x)): the rounding of h to half, at most
+// 2^-11 = 4.9e-4; measured 4.7e-4. About 2x headroom.
+#define TOL_DSV41_MOE_MM_H_REL 1e-3 // f64
+// Per-pair down outputs and y on the GPU's own h against the same half products: f32 summation
+// order only; tensor ops 1.5e-6, simdgroup 2.6e-6. The same bound as TOL_DSV41_DENSE_MM_REL (19x).
+#define TOL_DSV41_MOE_MM_REL 5e-5 // f64
+// y end to end against the exact f64 FFN (f32 x, ggml's f32 weights, f32 h): 9.0e-4 on random
+// blocks, 7.4e-4 on the pack (h alone: 5.5e-3 random, 1.2e-3 pack). The same bound as
+// TOL_DSV41_DENSE_MM_HALF_REL (about 5.5x headroom).
+#define TOL_DSV41_MOE_MM_HALF_REL 5e-3 // f64
 // DeepSeek-V4-Flash FP8 linears (src/kernels/dsv4_fp8.metal), GPU against the scalar
 // reference on the same activation codes (act_quant is bit-exact), max error relative to the
 // largest output. Products of e4m3 codes are exact in f32 and the scales are powers of two, so
@@ -123,6 +147,29 @@
 // the reference's operations in its order and are checked bit for bit.
 #define TOL_DSV4_IDX_SCORE_REL 0.0078125 // f64
 #define TOL_DSV4_IDX_SCORE_FRAC 1e-3     // f64
+// DeepSeek-V4.1-Flash attention side (src/kernels/dsv41_attn.metal), f32 GPU against the
+// float64 references (src/dsv41_ref_attn.c) on random data, 2026-11-30 (src/test/dsv41_attn.c).
+// Each is the largest |GPU - reference| relative to the largest |reference| of its row or head;
+// the references take the kernels' own f32 inputs, so this is the kernels' f32 arithmetic only.
+// Window KV row (RMSNorm, RoPE) and the roped q and iq heads: measured 1.6e-7 (positions up to
+// 1,048,007, rows of magnitude 1e-3 to 1e3).
+#define TOL_DSV41_ROW_REL 1e-6f // f32
+// Compressed rows [latent | index key] (gated pair softmax, two RMSNorms, the 512-wide BF16
+// index-key matvec, RoPE), each part against its own largest value: measured 2.3e-7.
+#define TOL_DSV41_CMP_REL 1e-6f // f32
+// Indexer scores (q . k on 8x8 f32 simdgroup matrices, 32 relu terms), per query against the
+// largest |score| of its unmasked rows: measured 1.15e-6.
+#define TOL_DSV41_IDX_REL 5e-6f // f32
+// Sparse attention output per head (512-wide f32 dots, softmax with the sink, values, inverse
+// RoPE): measured 3.3e-6 over window-only, partial-window, ring-wrap, 8- and 130-row chunks and
+// 0 to 512 selected rows.
+#define TOL_DSV41_ATTN_REL 1.5e-5f // f32
+// One layer that is its own kv and index source, ratio 1 and 2, 1,100 positions as prompt chunks
+// and decode steps, against the float64 chain from the same projection outputs: measured 2.1e-6.
+// A top-512 selection may differ from the reference's only by rows whose reference score is
+// within TIE_REL x (largest |score|) of the 512th largest (an f32 near tie); measured: none.
+#define TOL_DSV41_CHAIN_REL 1.5e-5f // f32
+#define TOL_DSV41_TIE_REL 1e-5f     // f32
 // DeepSeek-V4-Flash `saetta verify` (src/verify.c, verify_dsv4), engine against the numpy oracle
 // (f64 except where the reference rounds). The model rounds to BF16 after nearly every op and
 // quantizes every linear's input to FP8 (3 mantissa bits): an input one BF16 step off flips e4m3
@@ -148,6 +195,59 @@
 //   100%.
 #define TOL_DSV4_ARGMAX_AGREE 0.95 // f64
 #define TOL_DSV4_AGREE_MIN_POSITIONS 1000
+
+// DeepSeek-V4.1-Flash `saetta verify` (src/verify.c, verify_dsv41), engine (f32, f32 KV rows)
+// against the float64 oracle (tools/ref_dsv41.py in saetta_private). PROVISIONAL: from the first
+// measurement (2026-11-30, branch dsv41-fwd), to revisit with the chunked prefill and the golden
+// past 16,384 tokens.
+// - forced (24-token golden, every layer on the oracle's input streams, lagged pre-mix and
+//   experts): worst relative L2 of a layer's output streams 5.3e-7 at layers 0-38 and 5.8e-6 at
+//   layer 39 (position 9: its FFN turns an input difference of 5e-7 into 6e-6, measured with the
+//   oracle's own f64 FFN; conditioning, not a defect), so 5e-5; logits KL worst 1.1e-12, so 1e-9;
+//   every argmax outside near ties equal. A wiring error moves a layer by 1e-2 or more.
+#define TOL_DSV41_FORCE_LAYER_REL 5e-5f // f32
+#define TOL_DSV41_FORCE_KL 1e-9         // f64
+// - replay (every golden: the engine's own streams through every layer and token, on the oracle's
+//   experts, so no router flips): worst relative L2 of a layer's streams at the dumped positions
+//   and worst logits KL. Measured 1.8e-5 (24 tokens, layer 39 at position 9, as above) and 8.5e-6
+//   (1,500 tokens), KL 9.2e-12 on both, so 1e-4 and 1e-9; every argmax outside near ties equal.
+//   On the long golden this is the gate of the indexer's scores, the top-512 selection and the
+//   window's wrap: injected faults (2026-11-30) fail it with 38 to 40 layers above the bound and KL
+//   above 1e-9 (visible rows off by one either way: KL 5.8e-3 and 9.8e-1; 127 window keys instead
+//   of 128: KL 2.5e-3). Top-512 ties taken from the higher index pass both goldens (no tie at the
+//   512th score in them); the unit tests dsv41_attn_topk and dsv41_attn_cand catch that one.
+#define TOL_DSV41_REPLAY_LAYER_REL 1e-4f // f32
+#define TOL_DSV41_REPLAY_KL 1e-9         // f64
+// - functional (free run on the engine's own experts, as served): greedy argmax agreement outside
+//   near ties (TOL_ARGMAX_MARGIN), gated from TOL_DSV41_AGREE_MIN_POSITIONS such positions, and a
+//   loose worst KL. Measured 1459 of 1459 on the 1,500-token golden (41 of 41 near ties; KL worst
+//   9.2e-12), with 8 of 60,000 router sets different from the oracle's, all at margins under 1e-3
+//   and none moving a dumped position. What one flip costs (injected, 2026-11-30): the 6th expert
+//   swapped for the 7th at layer 15 of a dumped token (margin 8e-5) moves that token's layers
+//   15-39 by 5e-3 to 1.4e-2 (KL 3.2e-9); at layer 1 of token 20 (margin 9e-4) it changes the
+//   trajectory: 3,024 router sets differ after it, drift up to 9e-2 at later dumped positions,
+//   KL 2.3e-2, argmax 1455 of 1459. So no drift gate here, KL at most 5e-2 (one early flip, with
+//   2x), argmax 0.99.
+#define TOL_DSV41_ARGMAX_AGREE 0.99 // f64
+#define TOL_DSV41_AGREE_MIN_POSITIONS 1000
+#define TOL_DSV41_FREE_KL 5e-2 // f64
+// DeepSeek-V4.1 chunked prefill (src/dsv41.c prefill_chunks, verify_dsv41's chunk passes at
+// 7, 100, 333 tokens and the model's chunk size): the prompt matmuls round inputs and weight
+// tiles to half (TOL_DSV41_DENSE_MM_HALF_REL, TOL_DSV41_MOE_MM_HALF_REL), so a chunk agrees with
+// decode steps within these bounds, not bit for bit. Measured (golden-dsv41-short / -long):
+// forced, each layer on the oracle's inputs: layers 0-38 at most 3.6e-4, layer 39 6.8e-3 at
+// position 9 (the position where the oracle's own FFN amplifies a small input difference 12x,
+// TOL_DSV41_FORCE_LAYER_REL), logits KL 4.1e-8; replay (own streams, the oracle's experts):
+// worst layer 7.1e-3 short (layer 39), 4.1e-3 long (layer 21 at position 1498), KL 4.9e-6 /
+// 6.0e-6; against decode steps on the same experts: 7.1e-3 / 4.1e-3, KL 6.0e-6. Every chunk size
+// gave the same numbers (rows are computed independently of the chunking). Bounds about 2x the
+// worst layer and 3-5x the worst KL.
+#define TOL_DSV41_PREFILL_FORCE_LAYER_REL 1.5e-2f  // f32
+#define TOL_DSV41_PREFILL_FORCE_KL 2e-7            // f64
+#define TOL_DSV41_PREFILL_REPLAY_LAYER_REL 1.5e-2f // f32
+#define TOL_DSV41_PREFILL_REPLAY_KL 2e-5           // f64
+#define TOL_DSV41_PREFILL_DEC_REL 1.5e-2f          // f32
+#define TOL_DSV41_PREFILL_DEC_KL 2e-5              // f64
 
 // Qwen3.8-27B prompt attention on the accelerators (src/kernels/dense_attn.metal attn_fl_6_q8),
 // GPU against attn27_ref with the kernel's roundings mirrored (half q, each probability
@@ -219,5 +319,20 @@
 // of the last token. Measured 1.3e-2 on the long golden (a near-tie flip has moved the whole
 // trajectory; the f32 oracle on its own routes 3.5e-4), 2e-8 to 1e-5 on the 24-token goldens.
 #define TOL_MOE_OWN_LAST_KL 5e-2 // f64
+
+// DeepSeek-V4.1 dense linears on ggml Q5_K / Q8_0 weights (src/kernels/dsv41_dense*.metal) against
+// the scalar references (src/dsv41_ref_dense.c), max error relative to the largest output of each
+// token (src/test/dsv41_dense.c; random blocks and the pack's tensors), measured 2026-11-30 on the
+// M5 Max. Decode matvecs (T 1 to 11, every K-split and paired variant) against f64 on ggml's exact
+// weights: f32 summation order only, 5.3e-7 on random blocks, 2.7e-7 on the pack (layer 2, engram_kv,
+// the head). The same bound as TOL_QMATVEC_REL (about 20x headroom).
+#define TOL_DSV41_DENSE_MV_REL 1e-5f // f32
+// Prompt matmuls against the f64 sum of the same products half(w) half(x), exact in f32: f32
+// summation order only; tensor ops 1.8e-6, simdgroup 3.6e-6 (attn_output_b, K 8192). The same bound
+// as TOL_QMM_REL (about 14x headroom).
+#define TOL_DSV41_DENSE_MM_REL 5e-5f // f32
+// The same against the exact f64 linear, which adds the half rounding of weights and inputs:
+// 6.5e-4 on random Q5_K blocks, 4.2e-4 on the pack (attn_q_b); about 8x headroom.
+#define TOL_DSV41_DENSE_MM_HALF_REL 5e-3f // f32
 
 #endif

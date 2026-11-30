@@ -264,3 +264,29 @@ TEST(split_inkling_stop_in_answer_only) {
     split_free(&sp);
     arena_reset(&a);
 }
+
+// DeepSeek-V4.1: the reasoning ends at </think>, or at a DSML calls block that opens first; the
+// content stops at the calls block; nothing of a partial opener goes out early.
+TEST(split_dsml_reply_across_chunk_boundaries) {
+    static const char *const texts[] = {
+        "Look at the file.</think>Reading it.\n\n<\xef\xbd\x9c" "DSML\xef\xbd\x9c calls>\n<\xef\xbd\x9c" "DSML\xef\xbd\x9c invoke name=\"read\">",
+        "Look at the file.\n\n<\xef\xbd\x9c" "DSML\xef\xbd\x9c calls>\n<\xef\xbd\x9c" "DSML\xef\xbd\x9c invoke name=\"read\">",
+    };
+    static const char *const content[] = {"Reading it.", ""};
+    for (size_t c = 0; c < COUNT(texts); c++) {
+        Str text = str(texts[c]);
+        for (size_t i = 0; i <= text.len; i += 3)
+            for (size_t j = i; j <= text.len; j += 5) {
+                Splitter sp = {.thinking = true, .dsml = true};
+                Sent s = {0};
+                feed(&sp, &s, str_sub(text, 0, i));
+                feed(&sp, &s, str_sub(text, i, j));
+                feed(&sp, &s, str_sub(text, j, text.len));
+                finish(&sp, &s);
+                EXPECT_STR(buf_str(&s.reasoning), S("Look at the file."));
+                EXPECT_STR(buf_str(&s.content), str(content[c]));
+                EXPECT(str_find(split_answer(&sp), S("<\xef\xbd\x9c" "DSML\xef\xbd\x9c calls>"), 0) >= 0);
+                sent_free(&s, &sp);
+            }
+    }
+}

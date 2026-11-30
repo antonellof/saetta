@@ -1,6 +1,8 @@
 // The model pack: an MLX safetensors directory (model.safetensors.index.json plus
 // shards), mapped read-only and never copied. Quantized linear layers are
 // affine: w = q * scale + bias per group (bits and group size from the pack's config.json).
+// A directory without the index is opened as a GGUF pack (src/gguf_pack.h: split shards, ggml
+// block types, metadata in Pack.gguf), mapped the same way.
 #ifndef SAETTA_WEIGHTS_H
 #define SAETTA_WEIGHTS_H
 
@@ -13,6 +15,9 @@ typedef struct {
     const char *name;     // shard file name as in the index (NUL terminated)
     const uint8_t *bytes; // the whole mapped file
     size_t len;
+    // Read by the CPU only, a row at a time (a GGUF pack's Engram table, gguf_pack.h): not wrapped
+    // for the GPU, not warmed, not counted in the pack's resident bytes (fit_pack_bytes).
+    bool host;
 } MappedFile;
 
 typedef struct {
@@ -28,6 +33,8 @@ typedef struct {
     uint32_t bits, group_size;
 } Quant;
 
+typedef struct GgufMeta GgufMeta; // gguf_pack.h
+
 typedef struct {
     const char *dir;
     MappedFile *files; // index i is TensorInfo.file == i
@@ -42,10 +49,13 @@ typedef struct {
     Quant quant_default;
     // pack_preread_start's state: 0 not started, 1 reading, 2 done (atomic access only)
     int preread;
+    // A GGUF pack's metadata (gguf_pack.h); NULL for an MLX pack.
+    const GgufMeta *gguf;
 } Pack;
 // A zero Pack ((Pack){0}) is an empty pack with no files (gpu_init on it gives a bare device).
 
-// Maps every shard listed in the index and parses its header. Errors: "MapFailed",
+// Maps every shard listed in the index and parses its header; without an index, opens dir as a
+// GGUF pack (gguf_pack_open, with its errors). Errors: "MapFailed",
 // "BadIndex", JSON parse errors, safetensors_parse errors.
 Err pack_open(Arena *a, const char *dir, Pack *out);
 void pack_close(Pack *p);

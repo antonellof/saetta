@@ -5,11 +5,31 @@
 
 static Str sp_text(const Splitter *sp) { return buf_str(&sp->text); }
 
+// Where the reasoning ends in t: at </think> (skip 8, its length), or (DSML) at a calls opener that
+// comes first (skip 0: the calls are the answer's); -1 while open.
+static ptrdiff_t think_close(const Splitter *sp, Str t, size_t *skip) {
+    ptrdiff_t e = str_find(t, S("</think>"), 0);
+    *skip = 8;
+    if (sp->dsml) {
+        ptrdiff_t c = toolcall_dsml_start(t);
+        if (c >= 0 && (e < 0 || c < e)) {
+            e = c;
+            *skip = 0;
+        }
+    }
+    return e;
+}
+
+// The tool call opener of the reply's format.
+static ptrdiff_t call_start(const Splitter *sp, Str t) { return sp->dsml ? toolcall_dsml_start(t) : toolcall_start(t); }
+static Str call_open(const Splitter *sp) { return sp->dsml ? toolcall_dsml_open : S("<tool_call>"); }
+
 Str split_reasoning(const Splitter *sp) {
     if (sp->inkling) return str_trim(buf_str(&sp->ink.reasoning));
     if (!sp->thinking) return S("");
     Str t = sp_text(sp);
-    ptrdiff_t end = str_find(t, S("</think>"), 0);
+    size_t skip;
+    ptrdiff_t end = think_close(sp, t, &skip);
     return str_trim(str_sub(t, 0, end < 0 ? t.len : (size_t)end));
 }
 
@@ -17,9 +37,10 @@ Str split_answer(const Splitter *sp) {
     Str t = sp_text(sp);
     if (sp->inkling) return buf_str(&sp->ink.content);
     if (!sp->thinking) return t;
-    ptrdiff_t e = str_find(t, S("</think>"), 0);
+    size_t skip;
+    ptrdiff_t e = think_close(sp, t, &skip);
     if (e < 0) return S("");
-    return str_sub(t, (size_t)e + 8, t.len);
+    return str_sub(t, (size_t)e + skip, t.len);
 }
 
 void split_finish(Splitter *sp) {
@@ -139,10 +160,13 @@ SplitPoll split_poll(Splitter *sp, bool final) {
         return r;
     }
     if (sp->thinking) {
-        ptrdiff_t closed = str_find(t, S("</think>"), 0);
+        size_t skip;
+        ptrdiff_t closed = think_close(sp, t, &skip);
         Str raw = str_sub(t, 0, closed < 0 ? t.len : (size_t)closed);
         Str body = str_sub(raw, lead_ws(raw), raw.len);
-        size_t n = (closed >= 0 || final) ? trim_end_len(body) : split_stable(body, S("</think>"), NULL, 0);
+        // a DSML reply also holds back a tail that may start a calls opener
+        Str dopen = toolcall_dsml_open;
+        size_t n = (closed >= 0 || final) ? trim_end_len(body) : split_stable(body, S("</think>"), &dopen, sp->dsml ? 1 : 0);
         if (n > sp->sent_reasoning) {
             r.reasoning = str_sub(body, sp->sent_reasoning, n);
             sp->sent_reasoning = n;
@@ -152,7 +176,7 @@ SplitPoll split_poll(Splitter *sp, bool final) {
     Str ans = split_answer(sp);
     size_t lead = lead_ws(ans);
     Str body = str_sub(ans, lead, ans.len);
-    ptrdiff_t tool = toolcall_start(body);
+    ptrdiff_t tool = call_start(sp, body);
     size_t upto = tool >= 0 ? (size_t)tool : body.len;
     size_t n;
     if (tool >= 0 || final) n = trim_end_len(str_sub(body, 0, upto));
@@ -162,7 +186,7 @@ SplitPoll split_poll(Splitter *sp, bool final) {
         size_t hold = 0;
         for (size_t i = 0; i < sp->n_stops; i++) hold = MAX(hold, prefix_tail(ans, sp->stops[i]));
         size_t keep = ans.len - hold > lead ? ans.len - hold - lead : 0;
-        n = split_stable(str_sub(body, 0, keep), S("<tool_call>"), NULL, 0);
+        n = split_stable(str_sub(body, 0, keep), call_open(sp), NULL, 0);
     }
     if (n > sp->sent_content) {
         r.content = str_sub(body, sp->sent_content, n);

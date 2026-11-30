@@ -1,6 +1,8 @@
 // The model API (model.h) over the models in this binary: model_load picks Flash-Next,
 // Qwen3.8-27B, DeepSeek-V4-Flash, Inkling 2 or Ornith-1.5 (35B-A3B, 122B) by the pack's
 // config.json model_type (and hidden_size where two sizes share one), and every call goes to that model's ModelArch (src/model_arch.h).
+// A GGUF pack (src/gguf_pack.h) has no config.json: its model_type is general.architecture
+// ("deepseek41" for DeepSeek-V4.1-Flash) and its hidden_size <arch>.embedding_length, matched the same way.
 // Also the functions the models share (they depend on no model constant): model_argmax,
 // restore-point and prefix-point matching.
 #include "model.h"
@@ -9,24 +11,45 @@
 #include <string.h>
 
 #include "fit.h"
+#include "gguf_pack.h"
+#include "gpu.h"
 #include "json.h"
 #include "model_arch.h"
 #include "model_ids.h"
 #include "ornith.h"
 #include "xcache.h"
 
-static const ModelArch *const archs[] = {&flash_arch, &dense_arch, &dsv4_arch, &inkling_arch, &ornith35b_arch, &ornith122b_arch};
+static const ModelArch *const archs[] = {&flash_arch, &dense_arch, &dsv4_arch, &dsv41_arch, &inkling_arch, &ornith35b_arch,
+                                         &ornith122b_arch};
 
 // Model starts with its ModelArch pointer in both implementations.
 static const ModelArch *arch_of(const Model *m) { return *(const ModelArch *const *)m; }
 
+// A GGUF pack's general.architecture and <arch>.embedding_length: from its metadata when it is
+// open, else from its first shard (a Pack with only dir, model_info_dir).
+static const char *gguf_model_type(Arena *a, const Pack *pack, size_t *hidden) {
+    Str arch;
+    if (gguf_kv_str(pack, "general.architecture", &arch)) {
+        const char *mt = str_z(a, arch);
+        uint64_t h;
+        if (gguf_kv_u64(pack, arena_printf(a, "%s.embedding_length", mt), &h)) *hidden = (size_t)h;
+        return mt;
+    }
+    const char *mt;
+    uint64_t h;
+    if (pack->gguf || gguf_pack_arch(a, pack->dir, &mt, &h)) return NULL;
+    *hidden = (size_t)h;
+    return mt;
+}
+
 // The text model_type of the pack (config.json text_config.model_type, else model_type), and
-// its hidden_size in *hidden (0 when absent).
+// its hidden_size in *hidden (0 when absent); a GGUF pack's architecture (gguf_model_type).
 static const char *pack_model_type(Arena *a, const Pack *pack, size_t *hidden) {
     *hidden = 0;
+    if (pack->gguf) return gguf_model_type(a, pack, hidden);
     char *text;
     size_t len;
-    if (read_file(path_join(a, pack->dir, "config.json"), 4u << 20, &text, &len)) return NULL;
+    if (read_file(path_join(a, pack->dir, "config.json"), 4u << 20, &text, &len)) return gguf_model_type(a, pack, hidden);
     JValue *root;
     Err e = json_parse(a, str_n(text, len), false, &root);
     free(text);
@@ -72,8 +95,9 @@ Err model_fit_check(Arena *a, const Pack *pack) {
     const ModelArch *A = pack->nfiles ? arch_for(a, pack) : NULL;
     if (!A) return OK;
     // packs that stream their experts from the SSD are larger than memory by design: DeepSeek-V4-Flash,
-    // and Flash-Next with an expert cache (SAETTA_EXPERT_CACHE_GB above 0, as xcache.c reads it)
-    if (strstr(A->info.model_type, "deepseek") != NULL || xc_requested_bytes() > 0) return OK;
+    // and Flash-Next with an expert cache (SAETTA_EXPERT_CACHE_GB above 0, as xcache.c reads it).
+    // DeepSeek-V4.1-Flash (GGUF, "deepseek41") is resident and checked.
+    if (gpu_pack_always_streams(pack) || xc_requested_bytes() > 0) return OK;
     return fit_check_pack(pack);
 }
 

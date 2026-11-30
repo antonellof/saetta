@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "config_flash.h" // the compiled-in fallback table: the Flash-Next pack's
+#include "gguf_pack.h"
 #include "json.h"
 #include "metal/shim.h"
 
@@ -62,6 +63,7 @@ static Err load_quant(Pack *p, Arena *a) {
 
 Err pack_open(Arena *a, const char *dir, Pack *out) {
     const char *index_path = path_join(a, dir, "model.safetensors.index.json");
+    if (!file_exists(index_path)) return gguf_pack_open(a, dir, out);
     const uint8_t *index;
     size_t index_len;
     TRY(map_whole(index_path, &index, &index_len));
@@ -103,7 +105,7 @@ Err pack_open(Arena *a, const char *dir, Pack *out) {
         size_t len;
         e = map_whole(path, &bytes, &len);
         if (!e) {
-            pack.files[i] = (MappedFile){names.ptr[i].ptr, bytes, len};
+            pack.files[i] = (MappedFile){.name = names.ptr[i].ptr, .bytes = bytes, .len = len};
             e = safetensors_parse(a, bytes, len, (uint16_t)i, &pack.tensors);
         }
         if (e) {

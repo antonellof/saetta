@@ -101,7 +101,7 @@ typedef struct Engine {
     // UINT32_MAX: none, for a chat format other than Qwen's)
     uint32_t im_start;
     // the ids that start a message, the checkpoints' cut candidates: im_start (Qwen), the four role
-    // tokens (Inkling 2: src/chat.c ink_roles); none for other templates
+    // tokens (Inkling 2: src/chat.c ink_roles; DeepSeek-V4.1: its turn tokens); none for other templates
     uint32_t msg_start[4];
     size_t n_msg_start;
     // Speculation statistics kept across requests: a short reply then starts from what the
@@ -311,12 +311,19 @@ static bool room_for(Engine *e, uint64_t bytes, uint64_t gpu_margin) {
     return (uint64_t)free_pages * page >= bytes + (8ull << 30);
 }
 
+// The fewest tokens a prompt chunk next to a checkpoint keeps (ModelInfo.point_tail, else PT_TAIL).
+static size_t point_tail(const Engine *e) {
+    const size_t t = model_info(e->m)->point_tail;
+    return t ? t : PT_TAIL;
+}
+
 // The checkpoint a prompt of nids tokens may start from in a conversation (session_shared_point),
-// with PT_TAIL tokens or more left before its last one: a shorter rest would be read on the
+// with point_tail tokens or more left before its last one: a shorter rest would be read on the
 // decode-style kernels, not as the same tokens read inside a prompt chunk (a checkpoint can lie
 // within PT_TAIL of a later prompt's end since the fork point, session_point_cuts_add).
-static size_t start_point(const VecU32 *ptoks, const Point pts[PT_MAX], const uint32_t *ids, size_t nids) {
-    return nids > PT_TAIL ? session_shared_point(ptoks->ptr, ptoks->len, pts, ids, nids - PT_TAIL) : 0;
+static size_t start_point(const Engine *e, const VecU32 *ptoks, const Point pts[PT_MAX], const uint32_t *ids, size_t nids) {
+    const size_t tail = point_tail(e);
+    return nids > tail ? session_shared_point(ptoks->ptr, ptoks->len, pts, ids, nids - tail) : 0;
 }
 
 // The conversation this thread's last request ran in (the in-process callers run their requests
@@ -357,7 +364,7 @@ static void route(Engine *e, const uint32_t *ids, size_t nids, int lora, bool in
         last_conv.conv < e->n_conv && e->conv_lora[last_conv.conv] == lora && e->conv_gen[last_conv.conv] == last_conv.gen) {
         size_t i = last_conv.conv;
         const Session *s = e->s;
-        size_t p = i == e->active ? start_point(&s->ptoks, s->pts, ids, nids) : start_point(&e->held[i].ptoks, e->held[i].pts, ids, nids);
+        size_t p = i == e->active ? start_point(e, &s->ptoks, s->pts, ids, nids) : start_point(e, &e->held[i].ptoks, e->held[i].pts, ids, nids);
         if (p > 0) {
             best = i;
             goto picked;
@@ -398,7 +405,7 @@ static void route(Engine *e, const uint32_t *ids, size_t nids, int lora, bool in
 picked:
     // the conversation going inactive keeps the checkpoint this prompt starts from in it (a fork or
     // a retry over HTTP, sent to another conversation, copies its rows from there: plan)
-    activate(e, best, best == e->active || e->conv_lora[e->active] != lora ? 0 : start_point(&e->s->ptoks, e->s->pts, ids, nids));
+    activate(e, best, best == e->active || e->conv_lora[e->active] != lora ? 0 : start_point(e, &e->s->ptoks, e->s->pts, ids, nids));
     if (e->conv_lora[best] != lora) {
         // its state was built with another adapter: start it over
         e->live = false;
@@ -438,12 +445,12 @@ static bool live_continues(const Engine *e, const uint32_t *ids, size_t nids) {
 // which continues this conversation in place).
 static Start plan(Engine *e, const uint32_t *ids, size_t nids, bool share) {
     size_t r = session_reusable(e->s, ids, nids);
-    size_t own = start_point(&e->s->ptoks, e->s->pts, ids, nids);
+    size_t own = start_point(e, &e->s->ptoks, e->s->pts, ids, nids);
     Start best = {0, START_FRESH, 0, 0};
     for (size_t i = 0; share && i < e->n_conv; i++) {
         if (!e->has[i] || e->conv_lora[i] != e->conv_lora[e->active]) continue;
         const Conv *cv = &e->held[i];
-        size_t n = start_point(&cv->ptoks, cv->pts, ids, nids);
+        size_t n = start_point(e, &cv->ptoks, cv->pts, ids, nids);
         if (n > best.n) {
             size_t lcp = 0;
             while (lcp < MIN(cv->ptoks.len, nids) && cv->ptoks.ptr[lcp] == ids[lcp]) lcp++;
@@ -1218,10 +1225,10 @@ typedef struct {
 } Hook;
 
 // Models whose prompts get checkpoints at message boundaries: Qwen3.8 (Flash-Next, 27B; every
-// PT_EVERY tokens too) and Inkling 2 with its role tokens found (msg_start).
+// PT_EVERY tokens too), Inkling 2 and DeepSeek-V4.1 with their role tokens found (msg_start).
 static bool points_model(const Engine *e) {
     const ChatFormat f = model_info(e->m)->chat;
-    return f == CHAT_QWEN || (f == CHAT_INKLING && e->n_msg_start > 0);
+    return f == CHAT_QWEN || ((f == CHAT_INKLING || f == CHAT_DSV41) && e->n_msg_start > 0);
 }
 static bool msg_start_id(const Engine *e, uint32_t id) {
     for (size_t i = 0; i < e->n_msg_start; i++)
@@ -1308,9 +1315,9 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
                         src + 1, left - 1);
             }
             if (fork_point_asked(r)) {
-                // at the generation prompt's <|im_start|>, at most n - 1 - PT_TAIL (a later one: the
+                // at the generation prompt's <|im_start|>, at most n - 1 - point_tail (a later one: the
                 // few tokens of the last message between are read again by the children)
-                size_t x = n - 1 - MIN(n - 1, PT_TAIL), im = n;
+                size_t x = n - 1 - MIN(n - 1, point_tail(e)), im = n;
                 while (im > reused && !msg_start_id(e, ids[im - 1])) im--;
                 if (im > reused && im - 1 < x) x = im - 1;
                 ncuts = session_point_cuts_add(cuts, ncuts, cap, reused, n, x);
@@ -1325,6 +1332,16 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
                 const size_t c = cuts[i] - cuts[i] % al;
                 if (c > reused && (k == 0 || c > cuts[k - 1])) cuts[k++] = c;
             }
+            ncuts = k;
+        }
+        // a model whose short chunks run other kernels (DeepSeek-V4.1: ModelInfo.point_tail): a cut
+        // closer than that to the request's start, the cut before it or the prompt's end is dropped
+        // (the chunks around it would compute other bits than a read without the stop)
+        if (model_info(e->m)->point_tail) {
+            const size_t tail = model_info(e->m)->point_tail;
+            size_t k = 0, prev = reused;
+            for (size_t i = 0; i < ncuts; i++)
+                if (cuts[i] >= prev + tail && cuts[i] + tail <= n - 1) cuts[k++] = prev = cuts[i];
             ncuts = k;
         }
         Hook hk = {e, out, c, ids, cuts, ncuts, 0};
@@ -2571,10 +2588,12 @@ static Err engine_open(Arena *arena, const char *dir, const char *const *loras, 
             // growing a conversation allocates the new buffers before it frees the old ones
             // (session_grow), so the last step holds about twice the final size; the checkpoints
             // (PT_MAX for it, PT_HELD for each other conversation; 118 MB each on Flash-Next, 157 MB
-            // on the 27B, 172 MB on Inkling 2) come out of the budget, unless memory is too short to
-            // hold them even beside the smallest context: then the context is fitted without them and
-            // checkpoints are made while live memory allows (point_room)
-            uint64_t pts = model_info(m)->chat == CHAT_QWEN || model_info(m)->chat == CHAT_INKLING ? session_points_reserve(e->s, e->max_conv) : 0;
+            // on the 27B, 172 MB on Inkling 2, 10.5 MB on DeepSeek-V4.1) come out of the budget,
+            // unless memory is too short to hold them even beside the smallest context: then the
+            // context is fitted without them and checkpoints are made while live memory allows
+            // (point_room)
+            const ChatFormat cf = model_info(m)->chat;
+            uint64_t pts = cf == CHAT_QWEN || cf == CHAT_INKLING || cf == CHAT_DSV41 ? session_points_reserve(e->s, e->max_conv) : 0;
             if (pts && 2 * session_conv_bytes(e->s, c0) - have + pts > budget) pts = 0;
             size_t fit = max_cap;
             while (fit > c0 && 2 * session_conv_bytes(e->s, fit) - have + pts > budget) fit -= SESSION_CTX_ALIGN;
@@ -2602,6 +2621,16 @@ static Err engine_open(Arena *arena, const char *dir, const char *const *loras, 
     if (model_info(m)->chat == CHAT_QWEN && e->im_start != UINT32_MAX) e->msg_start[e->n_msg_start++] = e->im_start;
     if (model_info(m)->chat == CHAT_INKLING) {
         static const char *const roles[] = {"<|message_user|>", "<|message_model|>", "<|message_system|>", "<|message_tool|>"};
+        for (size_t i = 0; i < 4; i++) {
+            uint32_t id;
+            if (tokenizer_token_id(tok, str(roles[i]), &id)) e->msg_start[e->n_msg_start++] = id;
+        }
+    }
+    if (model_info(m)->chat == CHAT_DSV41) {
+        // the turn tokens src/chat.c render_dsv41 writes before each message (tool results are in
+        // user turns)
+        static const char *const roles[] = {"<\xef\xbd\x9c" "User\xef\xbd\x9c>", "<\xef\xbd\x9c" "Assistant\xef\xbd\x9c>",
+                                            "<\xef\xbd\x9c" "System\xef\xbd\x9c>", "<\xef\xbd\x9c" "latest_reminder\xef\xbd\x9c>"};
         for (size_t i = 0; i < 4; i++) {
             uint32_t id;
             if (tokenizer_token_id(tok, str(roles[i]), &id)) e->msg_start[e->n_msg_start++] = id;

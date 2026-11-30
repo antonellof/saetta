@@ -2212,7 +2212,7 @@ typedef struct {
     ProvDlg *dlg; // adding, editing or removing an OpenAI-compatible provider, in the selector's place
 } ModelSel;
 
-// the entries after the models (Saetta Code's own: pi adds providers with /login)
+// the entries after the models (Saetta Code's own; pi adds providers with /login, which Saetta Code does not have)
 #define MODEL_ADD SIZE_MAX
 #define MODEL_EDIT (SIZE_MAX - 1)
 #define MODEL_ADD_LABEL "Add an OpenAI-compatible model..."
@@ -2697,7 +2697,7 @@ static void model_render(int width, Lines *out) {
     border_line(out, width, T_BORDER);
     lines_addz(out, "");
     Buf w = {0};
-    th_fgz(&w, T_WARNING, "Only showing models from configured providers. Use /login to add providers.");
+    th_fgz(&w, T_WARNING, "Saetta packs on this Mac and your OpenAI-compatible providers. Add one at the end.");
     text_lines(buf_str(&w), 0, width, out);
     buf_free(&w);
     lines_addz(out, "");

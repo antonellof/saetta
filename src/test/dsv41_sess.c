@@ -302,8 +302,9 @@ TEST(dsv41_conv_swap_exact) {
 // continues the reply's end (ck[1], the live state, no copy) and its prompt read stops with an error
 // after the first chunk (as a client that leaves, a failed keep-alive write or a GPU error stop it
 // in the server: nothing is saved); another conversation runs, this one is swapped back, and the
-// same prompt is retried as the server routes it (session_reusable, then session_restore, or a read
-// from 0). The retry's state and logits equal a fresh read of the whole prompt. Before ck[1] was
+// same prompt is retried through the ck[0] / ck[1] branch of the server's routing (session_reusable,
+// then session_restore, or a read from 0; the server also weighs the conversation's own checkpoints,
+// which this test does not make). The retry's state and logits equal a fresh read of the whole prompt. Before ck[1] was
 // dropped at the first write, the swap back set the position to ck[1] over the rings and pair state
 // of the failed read, and the retry continued there.
 static Err d41_fail_done(void *ctx, size_t pos) {

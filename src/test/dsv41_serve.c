@@ -66,10 +66,22 @@ static Err d41s_chat(Engine *e, char *body, size_t *n, size_t *reused, size_t *p
     return err;
 }
 
+static void point_tail(const char *dir, int *failed_);
+
+// The body runs in point_tail so every early return of an EXPECT still restores SAETTA_CTX.
 TEST(dsv41_serve_point_tail) {
     const char *dir = getenv("SAETTA_DSV41_SERVE_PACK");
     if (!dir) SKIP("SAETTA_DSV41_SERVE_PACK not set (loads a model)");
+    const char *old = getenv("SAETTA_CTX");
+    char *keep = old ? strdup(old) : NULL;
     setenv("SAETTA_CTX", "32768", 1);
+    point_tail(dir, failed_);
+    if (keep) setenv("SAETTA_CTX", keep, 1);
+    else unsetenv("SAETTA_CTX");
+    free(keep);
+}
+
+static void point_tail(const char *dir, int *failed_) {
     Arena a = {0};
     Engine *e;
     EXPECT_OK(server_engine_open(&a, dir, NULL, 0, NULL, &e));
@@ -99,5 +111,4 @@ TEST(dsv41_serve_point_tail) {
     dbg("dsv41_serve_point_tail: request 4: %zu prompt tokens, %zu reused, %zu checkpoints, last %zu\n", n, reused, np,
         np ? pts[np - 1] : 0);
     EXPECT(np >= 1 && pts[np - 1] == n - 1 - D41S_TAIL);
-    unsetenv("SAETTA_CTX");
 }

@@ -56,11 +56,11 @@ void server_engine_state_flush(Engine *e);
 // For tests: conversation i's speculation controller (one per conversation); false for a
 // conversation not open.
 bool server_engine_controller(const Engine *e, size_t i, Gate *gate, Depth *depth);
-// Checkpoint slots holding buffers over every conversation (*active: the active one's), and the
-// bytes the context fit reserved for checkpoints (tests; the engine's point_room counts the slots).
 // The positions of the active conversation's valid checkpoints (the last request's), increasing,
 // into pos (room for cap); returns their count. For tests.
 size_t server_engine_points(const Engine *e, size_t *pos, size_t cap);
+// Checkpoint slots holding buffers over every conversation (*active: the active one's), and the
+// bytes the context fit reserved for checkpoints (tests; the engine's point_room counts the slots).
 size_t server_engine_point_slots(const Engine *e, size_t *active, uint64_t *reserved);
 // One POST /v1/chat/completions with this body, on the caller's thread: the response body
 // bytes (the SSE stream, or the JSON answer or error) go to sink as they are produced, with the

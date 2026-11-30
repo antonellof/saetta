@@ -13,6 +13,8 @@ enum { SESSION_CTX_DEFAULT = 32768, SESSION_CTX_ALIGN = 128, SESSION_CTX_MIN = 1
 // Inkling 2 Mini's model_max_length (config_inkling.h): its sessions' and `saetta start`'s limit
 // for an Inkling pack.
 #define SESSION_CTX_INKLING_MAX ((size_t)1048576)
+// DeepSeek-V4.1-Flash's context_length (config_dsv41.h): the same for a DeepSeek-V4.1 pack.
+#define SESSION_CTX_DSV41_MAX ((size_t)1048576)
 // Bound on a request's max_tokens (any context is smaller).
 #define SESSION_CTX_MAX ((size_t)1 << 30)
 

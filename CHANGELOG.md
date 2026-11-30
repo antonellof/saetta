@@ -5,6 +5,11 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+### Added
+
+- DeepSeek-V4.1-Flash Coder is a regular pack: `saetta download deepseek-v41-coder` lists it without `SAETTA_EXPERIMENTAL`, the setup wizard offers it on Macs with 96 GB or more, and `saetta start` serves it with its own model id and a context of up to 1M tokens.
+- DeepSeek-V4.1-Flash keeps conversations as the other models do: a request that continues the previous one (its prompt, or its prompt and reply) reads only its new tokens; checkpoints at message starts let a fork, an edit or a retry restart where it leaves the history, and another conversation sharing the start (a second session with the same system prompt and tools) begins from a copy, with up to 4 conversations. A restart computes exactly what reading the whole prompt from the start computes (checked bit for bit, also past 16K tokens). Each checkpoint holds a copy of the sliding-window rings and the compressor state (10.5 MB); the compressed caches grow with the context (6,400 bytes per token), and `saetta serve` sizes the context to the memory left beside the 72 GB of weights, without counting the Engram table, which stays on the SSD.
+
 ## [0.32.0] - 2026-11-30
 
 ### Added

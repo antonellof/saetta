@@ -15,6 +15,7 @@ static const char *fx(char *buf, size_t cap, double x, int prec) {
 
 #include "attn27.h"
 #include "dsv4_moe.h"
+#include "dsv41_attn.h"
 #include "ops.h"
 
 const char qgen_src[] = {
@@ -778,6 +779,7 @@ Err qgen_bench(Arena *a, FILE *out) {
     if (only && strcmp(only, "plain") == 0) return plain_bench(&x, out);
     if (only && strcmp(only, "experts") == 0) return experts_bench(&x, out);
     if (only && strcmp(only, "gdn") == 0) return gdn_bench(&x, out);
+    if (only && strcmp(only, "dsv41") == 0) return dsv41_attn_bench(&x, out);
     static const uint32_t cfgs[3][2] = {{4, 32}, {4, 64}, {5, 64}};
     static const size_t shapes[2][2] = {{6144, 2560}, {2560, 10240}}; // out x in
     sx_buffer *xb, *yb;
@@ -905,6 +907,7 @@ Err qgen_bench(Arena *a, FILE *out) {
         }
     }
     TRY(dsv4_bench(&x, out));
+    TRY(dsv41_attn_bench(&x, out)); // DeepSeek-V4.1 attention side, decode (src/dsv41_attn.h)
     TRY(attn27_bench(a, out, NULL, 0)); // Qwen3.8-27B prompt attention (src/attn27.h)
     TRY(plain_bench(&x, out));          // prompt matmuls without tensor ops
     return OK;

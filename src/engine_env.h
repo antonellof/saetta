@@ -39,6 +39,7 @@ static const char *const engine_env_other[] = {
     "SAETTA_PREREAD",
     "SAETTA_MTP_FULL",
     "SAETTA_QGEN_EXPERTS",
+    "SAETTA_DSV41_PACK", // qgen-bench: the DeepSeek-V4.1 pack its dense-linear rows read
 };
 
 #endif

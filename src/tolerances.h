@@ -220,4 +220,19 @@
 // trajectory; the f32 oracle on its own routes 3.5e-4), 2e-8 to 1e-5 on the 24-token goldens.
 #define TOL_MOE_OWN_LAST_KL 5e-2 // f64
 
+// DeepSeek-V4.1 dense linears on ggml Q5_K / Q8_0 weights (src/kernels/dsv41_dense*.metal) against
+// the scalar references (src/dsv41_ref_dense.c), max error relative to the largest output of each
+// token (src/test/dsv41_dense.c; random blocks and the pack's tensors), measured 2026-11-30 on the
+// M5 Max. Decode matvecs (T 1 to 11, every K-split and paired variant) against f64 on ggml's exact
+// weights: f32 summation order only, 5.3e-7 on random blocks, 2.7e-7 on the pack (layer 2, engram_kv,
+// the head). The same bound as TOL_QMATVEC_REL (about 20x headroom).
+#define TOL_DSV41_DENSE_MV_REL 1e-5f // f32
+// Prompt matmuls against the f64 sum of the same products half(w) half(x), exact in f32: f32
+// summation order only; tensor ops 1.8e-6, simdgroup 3.6e-6 (attn_output_b, K 8192). The same bound
+// as TOL_QMM_REL (about 14x headroom).
+#define TOL_DSV41_DENSE_MM_REL 5e-5f // f32
+// The same against the exact f64 linear, which adds the half rounding of weights and inputs:
+// 6.5e-4 on random Q5_K blocks, 4.2e-4 on the pack (attn_q_b); about 8x headroom.
+#define TOL_DSV41_DENSE_MM_HALF_REL 5e-3f // f32
+
 #endif

@@ -273,8 +273,9 @@ Err model_spec_verify(Model *m, Session *s, uint32_t x, const uint32_t *drafts, 
 // the head's own stream and the previous draft. *nd gets the number of drafts (0 without a head).
 Err model_draft_mtp(Model *m, Session *s, uint32_t x, size_t k, uint32_t *out, size_t *nd);
 
-// LoRA adapters applied at run time (27B build; the Flash-Next build returns
-// "LoraUnsupported"). model_lora_load reads a PEFT adapter directory (adapter_config.json,
+// LoRA adapters applied at run time: Qwen3.8-27B (attention and MLP projections) and Inkling 2
+// Mini (the attention's q, k, v, o projections); the other models return "LoraUnsupported" or
+// "NotImplemented". model_lora_load reads a PEFT adapter directory (adapter_config.json,
 // adapter_model.safetensors) as adapter `name`. Errors: "LoraUnsupported", "TooManyAdapters",
 // "BadAdapterConfig", "LoraTargetUnsupported", "LoraShapeMismatch", "LoraUnmatchedTensor",
 // "MapFailed", safetensors_parse errors, "AllocFailed".

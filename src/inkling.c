@@ -31,8 +31,11 @@
 #include "fit.h"
 
 #include "inkling.h"
+#include "json.h"
+#include "lora.h"
 #include "ops.h"
 #include "qgen.h"
+#include "safetensors.h"
 #include "tolerances.h"
 
 #define H CONFIG_HIDDEN_SIZE
@@ -130,18 +133,20 @@ typedef struct {
     sx_pipeline *im_plan, *im_gather, *im_gu_nv, *im_gu_mx, *im_dn_nv, *im_dn_mx, *im_comb;
     sx_pipeline *im_half, *im_dq, *im_mm;
     sx_pipeline *im_attq, *im_attn, *im_mcat, *im_mcomb, *im_seg; // to_half, dq_f16_gen, mmh_dense (qmm_mpp.metal, qgen_mpp.metal)
+    LoraPipes lp; // run-time LoRA (src/lora.h), compiled when the first adapter loads
 } Pipes;
 
 // Scratch regions, floats per token (each region holds PCH rows).
 enum { R_H, R_HN, R_BS, R_P0, R_MS, R_MSG, R_MIX, R_G, R_XN, R_Q, R_K, R_V, R_GT, R_SK, R_RS, R_KD, R_VD, R_KN, R_VN, R_ATT, R_A,
-       R_R, R_HM, R_XM, R_D, R_IDX, R_W, R_HACT, R_YS, R_YSUM, R_PAIRS, R_TILES, R_NT, R_LG, R_TAP, R_N };
+       R_R, R_HM, R_XM, R_D, R_IDX, R_W, R_HACT, R_YS, R_YSUM, R_PAIRS, R_TILES, R_NT, R_LG, R_TAP, R_LT, R_N };
 static const size_t region_w[R_N] = {
     [R_H] = H, [R_HN] = H, [R_BS] = MAXBS * H, [R_P0] = H, [R_MS] = 2 * H, [R_MSG] = 4 * H, [R_MIX] = 3 * H, [R_G] = 3 * H,
     [R_XN] = 3 * H, [R_Q] = QD, [R_K] = KVD, [R_V] = KVD, [R_GT] = QD, [R_SK] = NH, [R_RS] = NH * DREL, [R_KD] = NKV * 4,
     [R_VD] = NKV * 4, [R_KN] = KVD, [R_VN] = KVD, [R_ATT] = QD, [R_A] = H, [R_R] = H, [R_HM] = H, [R_XM] = H, [R_D] = RANK,
     [R_IDX] = TOPK, [R_W] = TOPK, [R_HACT] = TOPK * FF, [R_YS] = TOPK * H, [R_YSUM] = H,
     [R_PAIRS] = TOPK, [R_TILES] = 4, [R_NT] = 1, [R_LG] = NE,
-    [R_TAP] = 4 * H}; // R_TAP: 4 planes of [PCH][H], the drafter's trunk features
+    [R_TAP] = 4 * H, // R_TAP: 4 planes of [PCH][H], the drafter's trunk features
+    [R_LT] = 3 * LORA_MAX_R}; // R_LT: LoRA t = A x, [T][up to 3 r]
 // the expert tiles of a chunk (ink_moe_plan): at most T * TOPK / 32 + NE, 4 words each
 static_assert(PCH * TOPK / 32 + NE <= PCH);
 // the tensor-op experts' sorted rows (at most 15 pad rows per expert) and tiles (of 128 rows, then
@@ -197,6 +202,27 @@ typedef struct {
     bool dumped;
 } Ds;
 
+// ---- run-time LoRA ----------------------------------------------------------------------------
+// PEFT adapters on the attention projections. harness-hub/Inkling-2-Mini-pi-adapted targets the
+// raw nn.Linear `.linear` inside q_proj, k_proj, v_proj and o_proj (M:458-543), so the delta
+// y += scale * B (A x) goes on the projection's output before q's scaled L2 clip and before k's
+// and v's short convs (the dynamic conv's taps read the layer input, not this output); o's input
+// is the gated attention output. The loop layers' weights serve all three passes, so a layer's
+// adapter applies at each of its visits. The DSpark drafter's own attention is not adapted.
+enum { IL_Q, IL_K, IL_V, IL_O, IL_N };
+#define INK_MAX_LORA 8
+static const uint32_t il_in[IL_N] = {H, H, H, QD}, il_out[IL_N] = {QD, KVD, KVD, H};
+typedef struct {
+    const char *name;
+    // f16, per layer: the A matrices [r][in] of q, k, v (back to back: one [3r][H] matrix when
+    // all three are adapted) and o, then the B matrices [out][r]
+    sx_buffer *buf;
+    float scale;
+    uint32_t r;
+    uint8_t on[NL];                  // bit k: projection k adapted
+    size_t a[NL][IL_N], b[NL][IL_N]; // byte offsets in buf
+} InkAdapter;
+
 struct Model {
     const ModelArch *arch; // first: model_api.c dispatches on it
     const Pack *pack;
@@ -249,6 +275,11 @@ struct Model {
     // conv states and the ring rows it replaces in spb (session_roll_to puts them back).
     bool spec_chunk;
     sx_buffer *spk, *spb;
+    // LoRA adapters (model_lora_load) and the one the passes apply (-1: none)
+    InkAdapter lora[INK_MAX_LORA];
+    size_t n_lora;
+    int lora_on;
+    bool lp_ok;
 };
 #define SPK_W (4 * KVD + 2 * H) // floats per visit and row
 
@@ -640,6 +671,7 @@ Err model_load(Arena *arena, const Pack *pack, Gpu *g, Model **out) {
     m->pack = pack;
     m->g = g;
     m->fast_prefill = true;
+    m->lora_on = -1;
     *out = m;
     Pipes *pp = &m->p;
     static const struct {
@@ -921,6 +953,41 @@ static void enc_conv_state(Model *m, Enc *c, sx_arg raw, sx_arg state, uint32_t 
     DISP(c, m->p.conv_state, (C + 255) / 256, 1, 1, 256, raw, state, BYTES(p));
 }
 
+// The selected adapter on projections ks[0..n) of layer li over T rows: y_k += scale * B_k (A_k x_k),
+// x_k [T][in_k] and y_k [T][out_k] (rows packed). Projections that share their input (q, k and v
+// of a sliding layer on the first pass) take one down-projection over their A rows together.
+static void enc_lora(Model *m, Enc *c, size_t li, const int *ks, const sx_arg *xs, const sx_arg *ys, size_t n, uint32_t T) {
+    if (m->lora_on < 0) return;
+    const InkAdapter *ad = &m->lora[m->lora_on];
+    const uint32_t r = ad->r;
+    const sx_arg t = reg(m, R_LT);
+    sx_pipeline *dn = T <= LORA_SMALL_T ? m->p.lp.down_small : m->p.lp.mm, *up = T <= LORA_SMALL_T ? m->p.lp.up_small : m->p.lp.mm;
+    bool shared = n > 1;
+    for (size_t i = 0; i < n && shared; i++)
+        shared = (ad->on[li] >> ks[i] & 1) && xs[i].buffer == xs[0].buffer && xs[i].offset == xs[0].offset &&
+                 il_in[ks[i]] == il_in[ks[0]] && ad->a[li][ks[i]] == ad->a[li][ks[0]] + i * (size_t)r * il_in[ks[0]] * 2;
+    LoraUp u[3];
+    if (shared) {
+        const uint32_t in = il_in[ks[0]];
+        lora_encode_down(&m->p.lp, c->cmd, AT(ad->buf, ad->a[li][ks[0]]), xs[0], t, T, in, in, (uint32_t)n * r);
+        prof_after(c, dn);
+        for (size_t i = 0; i < n; i++)
+            u[i] = (LoraUp){.B = AT(ad->buf, ad->b[li][ks[i]]), .y = ys[i], .out = il_out[ks[i]], .r0 = (uint32_t)i * r, .ldy = il_out[ks[i]]};
+        lora_encode_up(&m->p.lp, c->cmd, t, T, (uint32_t)n * r, r, ad->scale, u, n);
+        prof_after(c, up);
+        return;
+    }
+    for (size_t i = 0; i < n; i++) {
+        const int k = ks[i];
+        if (!(ad->on[li] >> k & 1)) continue;
+        lora_encode_down(&m->p.lp, c->cmd, AT(ad->buf, ad->a[li][k]), xs[i], t, T, il_in[k], il_in[k], r);
+        prof_after(c, dn);
+        u[0] = (LoraUp){.B = AT(ad->buf, ad->b[li][k]), .y = ys[i], .out = il_out[k], .r0 = 0, .ldy = il_out[k]};
+        lora_encode_up(&m->p.lp, c->cmd, t, T, r, r, ad->scale, u, 1);
+        prof_after(c, up);
+    }
+}
+
 // One visit v of T tokens at positions pos0.. with n block states.
 static void enc_visit(Model *m, InkSession *d, Enc *c, size_t v, uint32_t T, uint32_t pos0, uint32_t n) {
     const size_t li = vis_layer[v];
@@ -988,6 +1055,9 @@ static void enc_visit(Model *m, InkSession *d, Enc *c, size_t v, uint32_t T, uin
             enc_lin(m, c, &L->vd, L->wf[P_VD], nv, reg(m, R_VD), T, NKV * 4);
         }
     }
+    // the adapter on the raw q, k, v (before the clip and the convs below)
+    enc_lora(m, c, li, (const int[]){IL_Q, IL_K, IL_V}, (const sx_arg[]){nq, nk, nv},
+             (const sx_arg[]){reg(m, R_Q), reg(m, R_K), reg(m, R_V)}, 3, T);
     {
         QrP p = {NH, HD, DREL, pos0, full, CONFIG_QK_L2_CLIP_THRESHOLD, CONFIG_REL_L2_CLIP_THRESHOLD, CONFIG_LOG_SCALING_ALPHA,
                  (float)CONFIG_LOG_SCALING_N_FLOOR};
@@ -1061,6 +1131,7 @@ static void enc_visit(Model *m, InkSession *d, Enc *c, size_t v, uint32_t T, uin
     }
     m->xh_of = (sx_arg){0};
     enc_lin(m, c, &L->o, L->wf[P_O], reg(m, R_ATT), reg(m, R_A), T, H);
+    enc_lora(m, c, li, (const int[]){IL_O}, (const sx_arg[]){reg(m, R_ATT)}, (const sx_arg[]){reg(m, R_A)}, 1, T);
     m->xh_of = (sx_arg){0};
     // post-attention conv and the residual (M:899-905)
     {
@@ -2028,12 +2099,183 @@ Err model_draft_mtp(Model *m, Session *s, uint32_t x, size_t k, uint32_t *out, s
     if (!m->ds.on) return OK;
     return ds_draft(m, s, x, k, out, nd);
 }
-Err model_lora_load(Arena *a, Model *m, const char *name, const char *dir) { (void)a, (void)m, (void)name, (void)dir; return NI; }
-int model_lora_find(const Model *m, const char *name) { (void)m, (void)name; return -1; }
-void model_lora_select(Model *m, int idx) { (void)m, (void)idx; }
-int model_lora_selected(const Model *m) { (void)m; return -1; }
-size_t model_lora_count(const Model *m) { (void)m; return 0; }
-const char *model_lora_name(const Model *m, size_t i) { (void)m, (void)i; return NULL; }
+// ---- LoRA adapters ------------------------------------------------------------------------------
+
+int model_lora_find(const Model *m, const char *name) {
+    for (size_t i = 0; i < m->n_lora; i++)
+        if (!strcmp(m->lora[i].name, name)) return (int)i;
+    return -1;
+}
+void model_lora_select(Model *m, int idx) { m->lora_on = idx >= 0 && (size_t)idx < m->n_lora ? idx : -1; }
+int model_lora_selected(const Model *m) { return m->lora_on; }
+size_t model_lora_count(const Model *m) { return m->n_lora; }
+const char *model_lora_name(const Model *m, size_t i) { return i < m->n_lora ? m->lora[i].name : NULL; }
+
+static const JValue *jget(const JValue *o, const char *k) { return o ? json_get(o, k) : NULL; }
+
+// n values of a F32, BF16 or F16 tensor to f16
+static void put_half(uint8_t *dst, const uint8_t *src, DType dt, size_t n) {
+    _Float16 *d = (_Float16 *)dst;
+    for (size_t i = 0; i < n; i++) {
+        if (dt == DTYPE_F32) {
+            float f;
+            memcpy(&f, src + i * 4, 4);
+            d[i] = (_Float16)f;
+        } else {
+            uint16_t h;
+            memcpy(&h, src + i * 2, 2);
+            if (dt == DTYPE_BF16) d[i] = (_Float16)ops_bf16_to_f32(h);
+            else memcpy(&d[i], &h, 2);
+        }
+    }
+}
+
+// A PEFT adapter folder (adapter_config.json, adapter_model.safetensors): LoRA on q_proj, k_proj,
+// v_proj, o_proj of the language model's layers, as `<proj>.linear` (the Inkling module that
+// PEFT wraps) or `<proj>`; anything else is refused. As src/dense.c model_lora_load.
+Err model_lora_load(Arena *a, Model *m, const char *name, const char *dir) {
+    if (m->n_lora == INK_MAX_LORA) return "TooManyAdapters";
+    if (!m->lp_ok) {
+        TRY(lora_init(m->g, &m->p.lp));
+        kernel_names[offsetof(Pipes, lp.down_small) / sizeof(sx_pipeline *)] = "lora_down_small";
+        kernel_names[offsetof(Pipes, lp.up_small) / sizeof(sx_pipeline *)] = "lora_up_small";
+        kernel_names[offsetof(Pipes, lp.mm) / sizeof(sx_pipeline *)] = "lora_mm";
+        m->lp_ok = true;
+    }
+    char *text;
+    size_t len;
+    TRY(read_file(path_join(a, dir, "adapter_config.json"), 1u << 20, &text, &len));
+    JValue *cfg;
+    Err e = json_parse(a, str_n(text, len), true, &cfg);
+    free(text);
+    TRY(e);
+    const JValue *jr = jget(cfg, "r"), *ja = jget(cfg, "lora_alpha"), *jp = jget(cfg, "peft_type");
+    if (!jr || !ja || jr->kind != J_INTEGER || (ja->kind != J_INTEGER && ja->kind != J_FLOAT)) return "BadAdapterConfig";
+    if (jp && !(jp->kind == J_STRING && str_eq(jp->s, S("LORA")))) return "BadAdapterConfig";
+    const JValue *jd = jget(cfg, "use_dora"), *jb = jget(cfg, "bias"), *js = jget(cfg, "modules_to_save");
+    if ((jd && jd->kind == J_BOOL && jd->b) || (jb && jb->kind == J_STRING && !str_eq(jb->s, S("none"))) ||
+        (js && js->kind == J_ARRAY && js->arr.len > 0)) {
+        dbg("lora %s: DoRA, bias and modules_to_save are not supported\n", name);
+        return "BadAdapterConfig";
+    }
+    const JValue *jrs = jget(cfg, "use_rslora");
+    const bool rslora = jrs && jrs->kind == J_BOOL && jrs->b;
+    const JValue *rp = jget(cfg, "rank_pattern"), *ap = jget(cfg, "alpha_pattern");
+    if ((rp && rp->kind == J_OBJECT && rp->obj.len > 0) || (ap && ap->kind == J_OBJECT && ap->obj.len > 0)) {
+        dbg("lora %s: rank_pattern and alpha_pattern are not supported\n", name);
+        return "BadAdapterConfig";
+    }
+    const uint32_t r = (uint32_t)jr->i;
+    const double alpha = ja->kind == J_INTEGER ? (double)ja->i : ja->f;
+    if (jr->i <= 0 || r % 8 != 0 || r > LORA_MAX_R) {
+        dbg("lora %s: rank %lld (must be a multiple of 8, at most %u)\n", name, (long long)jr->i, LORA_MAX_R);
+        return "BadAdapterConfig";
+    }
+    // the tensors, by the part of the name from "layers." on
+    const char *wpath = path_join(a, dir, "adapter_model.safetensors");
+    size_t flen;
+    const uint8_t *bytes = sx_map_file(wpath, &flen);
+    if (!bytes) return "MapFailed";
+    Err err = OK;
+    StrMap raw = {0}, by = {0};
+    InkAdapter *ad = &m->lora[m->n_lora];
+    size_t used = 0, nused = 0, ntens = 0;
+    if ((err = safetensors_parse(a, bytes, flen, 0, &raw))) goto out;
+    Str k;
+    void *v;
+    for (size_t it = 0; strmap_next(&raw, &it, &k, &v);) {
+        const char *p = strstr(arena_strndup(a, k.ptr, k.len), "layers.");
+        if (!p) {
+            dbg("lora %s: tensor %.*s is not a layer weight\n", name, (int)k.len, k.ptr);
+            err = "LoraTargetUnsupported";
+            goto out;
+        }
+        strmap_put(&by, str(p), v);
+        ntens++;
+    }
+    *ad = (InkAdapter){.name = arena_strndup(a, name, strlen(name)), .r = r,
+                       .scale = (float)(rslora ? alpha / sqrt((double)r) : alpha / (double)r)};
+    static const char *const proj[IL_N] = {"q_proj", "k_proj", "v_proj", "o_proj"};
+    // pass 0 sizes the buffer, pass 1 fills it
+    uint8_t *dst = NULL;
+    for (int pass = 0; pass < 2; pass++) {
+        size_t at = 0;
+        nused = 0;
+        for (size_t li = 0; li < NL; li++) {
+            const ILayer *L = &m->L[li];
+            const Linear *base[IL_N] = {&L->q, &L->k, &L->v, &L->o};
+            const TensorInfo *ta[IL_N] = {0}, *tb[IL_N] = {0};
+            uint8_t on = 0;
+            for (int pk = 0; pk < IL_N; pk++) {
+                const TensorInfo **pa = NULL, **pb = NULL;
+                for (int lin = 0; lin < 2 && !pa && !pb; lin++) {
+                    char an[128], bn[128];
+                    snprintf(an, sizeof an, "layers.%zu.self_attn.%s%s.lora_A.weight", li, proj[pk], lin ? "" : ".linear");
+                    snprintf(bn, sizeof bn, "layers.%zu.self_attn.%s%s.lora_B.weight", li, proj[pk], lin ? "" : ".linear");
+                    pa = (const TensorInfo **)strmap_get(&by, str(an));
+                    pb = (const TensorInfo **)strmap_get(&by, str(bn));
+                }
+                if (!pa && !pb) continue;
+                if (!pa || !pb) {
+                    err = "LoraUnmatchedTensor";
+                    goto out;
+                }
+                const TensorInfo *A = *pa, *B = *pb;
+                const bool dt_ok = (A->dtype == DTYPE_F32 || A->dtype == DTYPE_BF16 || A->dtype == DTYPE_F16) && B->dtype == A->dtype;
+                if (!dt_ok || A->rank != 2 || B->rank != 2 || A->shape[0] != r || A->shape[1] != il_in[pk] ||
+                    A->shape[1] != base[pk]->in_features || B->shape[0] != il_out[pk] || B->shape[0] != base[pk]->out_features ||
+                    B->shape[1] != r) {
+                    dbg("lora %s: layers.%zu.self_attn.%s: shape or dtype does not match the base linear\n", name, li, proj[pk]);
+                    err = "LoraShapeMismatch";
+                    goto out;
+                }
+                ta[pk] = A, tb[pk] = B;
+                on |= (uint8_t)(1u << pk);
+                nused += 2;
+            }
+            // the A matrices in projection order (q, k, v back to back: r * H * 2 bytes is a
+            // multiple of 16), then the B matrices
+            for (int pk = 0; pk < IL_N; pk++) {
+                if (!(on >> pk & 1)) continue;
+                const size_t n = (size_t)r * il_in[pk];
+                if (pass) put_half(dst + at, bytes + ta[pk]->offset, ta[pk]->dtype, n), ad->a[li][pk] = at;
+                at = ALIGN_UP(at + n * 2, 16);
+            }
+            for (int pk = 0; pk < IL_N; pk++) {
+                if (!(on >> pk & 1)) continue;
+                const size_t n = (size_t)il_out[pk] * r;
+                if (pass) put_half(dst + at, bytes + tb[pk]->offset, tb[pk]->dtype, n), ad->b[li][pk] = at;
+                at = ALIGN_UP(at + n * 2, 16);
+            }
+            if (pass) ad->on[li] = on;
+        }
+        if (nused != ntens) {
+            dbg("lora %s: %zu of its %zu tensors are LoRA on the attention projections q, k, v, o; the others are not supported\n",
+                name, nused, ntens);
+            err = "LoraTargetUnsupported";
+            goto out;
+        }
+        if (pass == 0) {
+            used = at;
+            if ((err = gpu_new_buffer(m->g, MAX(used, (size_t)16), &ad->buf))) goto out;
+            dst = sx_buffer_contents(ad->buf);
+        }
+    }
+out:
+    sx_unmap_file(bytes, flen);
+    strmap_free(&by);
+    strmap_free(&raw);
+    if (err) {
+        if (ad->buf) sx_buffer_release(ad->buf);
+        *ad = (InkAdapter){0};
+        return err;
+    }
+    char mb[32];
+    fmt_fixed(mb, sizeof mb, (double)used / 1e6, 1);
+    dbg("model: LoRA %s loaded: %zu tensors, r %u, scale %g, %s MB f16\n", ad->name, nused, r, (double)ad->scale, mb);
+    m->n_lora++;
+    return OK;
+}
 // Back to just after token p - 1 inside the last verification chunk (a reply that ended with
 // accepted drafts still queued): the conv states and ring rows its commit replaced come back
 // from the backup, then the chunk's first p - chunk_pos0 rows are committed again.

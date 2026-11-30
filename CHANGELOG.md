@@ -5,6 +5,11 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+### Added
+
+- LoRA adapters on Inkling 2 Mini at run time, as on Qwen3.8-27B: `saetta serve inkling --lora-modules name=path`, `saetta start code|pi --pack inkling --lora-modules ...` and `saetta code --pack inkling --lora-modules ...`; a request whose `model` is the adapter's name runs with it. Adapters on the attention projections (q, k, v, o), applied at every pass of the looped layers; the DSpark drafter stays the base model's. Checked layer by layer against the numpy reference with the adapter applied.
+- `saetta download inkling-pi`: harness-hub's [pi adapter for Inkling 2 Mini](https://huggingface.co/harness-hub/Inkling-2-Mini-pi-adapted) (54 MB), served as `inkling-pi`. It was trained at reasoning effort high, the template's default, so `saetta start` does not turn thinking off for it as it does for the 27B pi adapter.
+
 ### Measured
 
 - Over HTTP to `saetta serve`, these fixes together on an M5 Max (greedy, 2 runs each): a 15-turn Coder session with restarts, a fork and a retry 109.6 s before, 82.8 s after (the same session token for token; the fork reads 10,411 prompt tokens instead of 59,222); the same session on the full pack 201.0 s before, 104.0 s after; Inkling 2 Mini driven by pi on an editing session 181.7 s before, 124.1 s after, with 1 request of 28 reading its prompt from 0 instead of 10 of 25. On the full pack and Inkling the answers differ between the two builds, so those sessions are not the same work.

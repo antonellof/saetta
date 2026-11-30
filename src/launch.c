@@ -32,11 +32,14 @@ extern char **environ;
 static const char *model_id = MODEL_ID;
 static const char *model_label = "Qwen3.8-Flash-Next (saetta)";
 // --lora-modules name=path ... (or --lora name=path): LoRA adapters, passed to serve or to
-// Saetta Code's engine as --lora-modules, with --default-chat-template-kwargs (thinking off by
-// default, as the pi adapter was trained)
+// Saetta Code's engine as --lora-modules, with --default-chat-template-kwargs (on Qwen3.8-27B
+// thinking off by default, as its pi adapter was trained; Inkling 2 Mini's pi adapter was trained
+// at the template's default effort, high, so it gets none)
 static DownloadLoras loras;
 static const char *kwargs_arg = NULL;
-#define LORA_KWARGS_DEFAULT "{\"enable_thinking\":false}"
+static const char *lora_kwargs = "{\"enable_thinking\":false}"; // NULL: none
+// the kwargs to pass: --default-chat-template-kwargs, else with adapters lora_kwargs
+static const char *kwargs_to_pass(void) { return kwargs_arg ? kwargs_arg : loras.n ? lora_kwargs : NULL; }
 
 const char *launch_usage(void) {
     return "usage: saetta start <claude|pi|opencode|code> [<pack> | --pack coder|full|27b-turbo|27b-coder390|27b-fable5|27b-qwopus|27b-8bit|27b-4bit|<dir>]\n"
@@ -296,9 +299,9 @@ static Err start_server(Arena *a, const char *dir, uint16_t port, uint32_t ctx, 
         argv[na++] = "--lora-modules";
         for (size_t i = 0; i < loras.n; i++) argv[na++] = loras.v[i];
     }
-    if (loras.n || kwargs_arg) {
+    if (kwargs_to_pass()) {
         argv[na++] = "--default-chat-template-kwargs";
-        argv[na++] = kwargs_arg ? kwargs_arg : LORA_KWARGS_DEFAULT;
+        argv[na++] = kwargs_to_pass();
     }
     argv[na] = NULL;
     posix_spawn_file_actions_t fa;
@@ -403,7 +406,7 @@ static Err pi_setup(Arena *a, Env *env, Argv *argv, const char *base, uint32_t c
         "\"maxTokensField\":\"max_tokens\",\"thinkingFormat\":\"qwen-chat-template\"},"
         "\"models\":[{\"id\":%s,\"name\":%s,\"reasoning\":%s,\"input\":[\"text\"],\"contextWindow\":%u,"
         "\"maxTokens\":32768,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0}}]}",
-        q[0].ptr, q[1].ptr, q[2].ptr, loras.n ? "false" : "true", ctx);
+        q[0].ptr, q[1].ptr, q[2].ptr, loras.n && lora_kwargs ? "false" : "true", ctx); // thinking off only with the 27B adapters
     for (int k = 0; k < 3; k++) buf_free(&q[k]);
     JValue *ev;
     TRY(json_parse(a, str(entry), false, &ev));
@@ -460,9 +463,9 @@ static Err code_in_process(Arena *a, const char *dir, uint32_t ctx, const char *
             vec_push(&argv, "--lora-modules");
             for (size_t i = 0; i < loras.n; i++) vec_push(&argv, loras.v[i]);
         }
-        if (loras.n || kwargs_arg) {
+        if (kwargs_to_pass()) {
             vec_push(&argv, "--default-chat-template-kwargs");
-            vec_push(&argv, kwargs_arg ? kwargs_arg : LORA_KWARGS_DEFAULT);
+            vec_push(&argv, kwargs_to_pass());
         }
     }
     for (size_t k = 0; k < n_extra; k++) vec_push(&argv, extra[k]);
@@ -815,6 +818,7 @@ static Err run_in(Arena *a, const char *const *args, size_t n, int *code) {
                 return OK;
             }
         }
+        if (inkling) lora_kwargs = NULL;
         const char *eq = strchr(loras.v[0], '=');
         model_id = arena_strndup(a, loras.v[0], (size_t)(eq - loras.v[0]));
         model_label = arena_printf(a, "%s (%s LoRA, saetta)", model_id, mname ? mname : "Qwen3.8-27B");

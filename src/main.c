@@ -165,7 +165,7 @@ static Err generate_in(Arena *arena, Pack *pack, Gpu *g, const char *dir, size_t
     dbg("generate: warm %llu ms\n", (unsigned long long)((now_ns() - tw) / 1000000));
     Model *m;
     TRY(model_load(arena, pack, g, &m));
-    // SAETTA_LORA=<adapter dir>: apply a LoRA adapter (Qwen3.8-27B)
+    // SAETTA_LORA=<adapter dir>: apply a LoRA adapter (Qwen3.8-27B, Inkling 2 Mini)
     const char *lora = getenv("SAETTA_LORA");
     if (lora && *lora) {
         TRY(model_lora_load(arena, m, "lora", lora));

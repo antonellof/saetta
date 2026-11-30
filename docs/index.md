@@ -17,7 +17,7 @@ The second command picks the model that fits this Mac, downloads it and opens th
 
 - [Choosing a model](choosing-a-model.md): which pack fits how much memory, and the published benchmark scores.
 - [Saetta Code](saetta-code.md): the agent, its commands, sessions, skills and MCP servers.
-- [LoRA adapters](lora.md): adapters on Qwen3.8-27B, in the agent or the server.
+- [LoRA adapters](lora.md): adapters on Qwen3.8-27B and Inkling 2 Mini, in the agent or the server.
 - [Claude Code](claude-code.md), [pi](pi.md) and [opencode](opencode.md) on the local model.
 - [HTTP API](http-api.md): endpoints for any other client.
 - [Commands](commands.md) and [Environment variables](environment.md) for reference.

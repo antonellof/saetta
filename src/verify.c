@@ -431,7 +431,9 @@ static bool ink_routes_ok(FILE *out, Model *m, const char *what, InkRouteStats *
     return ok;
 }
 
-static Err verify_inkling(Arena *a, FILE *out, const Pack *pack, const char *pack_dir, const DsGolden *G, bool *okp) {
+// lora_dir: the adapter a LoRA golden was made with (manifest "lora"), applied to every check, or NULL.
+static Err verify_inkling(Arena *a, FILE *out, const Pack *pack, const char *pack_dir, const DsGolden *G, const char *lora_dir,
+                          bool *okp) {
     if (access(path_join(a, G->dir, "routes.u8"), R_OK) != 0 || access(path_join(a, G->dir, "margins.f32"), R_OK) != 0)
         return "GoldenWithoutRoutes";
     setenv("SAETTA_INK_ROUTES", G->dir, 1);
@@ -448,6 +450,14 @@ static Err verify_inkling(Arena *a, FILE *out, const Pack *pack, const char *pac
     const ModelInfo *mi = err ? NULL : model_info(m);
     if (!err && (G->layers != mi->layers || G->width != mi->width || G->vocab != mi->vocab)) err = "GoldenShapeMismatch";
     if (!err && !inkling_has_routes(m)) err = "GoldenWithoutRoutes";
+    if (!err && lora_dir) {
+        err = model_lora_load(a, m, "golden", lora_dir);
+        if (!err && model_lora_count(m) != 1) err = "GoldenLoraNotLoaded";
+        if (!err) {
+            model_lora_select(m, 0);
+            fprintf(out, "lora: %s\n", lora_dir);
+        }
+    }
     // the exact checks on the f32 prompt chunks; the accelerated ones (tensor ops, half
     // activations) are gated on their own below
     const bool half_av = !err && inkling_half_available(m);
@@ -714,7 +724,15 @@ Err verify_run(Arena *a, FILE *out, const char *pack_dir, const char *golden, bo
     }
     if (pre && strcmp(pre->model_type, "inkling2_loop_text") == 0) {
         DsGolden dg = {golden, toks, poss, top2, xs, ls, ntok, npos, layers, width, vocab};
-        Err e = verify_inkling(a, out, &pack, pack_dir, &dg, okp);
+        // a golden made with a LoRA adapter (manifest "lora"): the same adapter, from its path
+        const JValue *lj = json_get(man, "lora");
+        const char *ldir = lj && lj->kind == J_OBJECT ? json_str(json_get(lj, "path")) : NULL;
+        if (lj && lj->kind == J_OBJECT && !ldir) {
+            pack_close(&pack);
+            return "GoldenLoraPath";
+        }
+        if (ldir && ldir[0] != '/') ldir = path_join(a, golden, ldir); // relative to the golden
+        Err e = verify_inkling(a, out, &pack, pack_dir, &dg, ldir, okp);
         pack_close(&pack);
         return e;
     }

@@ -125,23 +125,26 @@ TEST(lora_adapters_found) {
     const char *old = getenv("SAETTA_MODELS");
     char *keep = old ? strdup(old) : NULL;
     setenv("SAETTA_MODELS", md, 1);
-    // the download list's pi adapter (not downloaded), then two found ones in folder order; a
-    // model pack (config.json) is not an adapter
+    // the download list's pi adapters (27B, Inkling; not downloaded), then two found ones in folder
+    // order; a model pack (config.json) is not an adapter
     put(&a, path_join(&a, md, "zz/b-lora"), "{\"base_model_name_or_path\": \"Qwen/Qwen3.8-27B\", \"r\": 8, \"lora_alpha\": 8}");
     put(&a, path_join(&a, md, "aa/A-Lora"), "{\"r\": 8, \"lora_alpha\": 8}");
     mkdir_p(path_join(&a, md, "mlx-community/Qwen3.8-27B-8bit"));
     (void)write_file(path_join(&a, md, "mlx-community/Qwen3.8-27B-8bit/config.json"), "{}", 2);
     DownloadAdapter *ads;
     size_t n = download_adapters(&a, &ads);
-    EXPECT_EQ(n, 3);
+    EXPECT_EQ(n, 4);
     EXPECT(ads[0].dl && !strcmp(ads[0].key, "27b-pi") && !ads[0].have && !strcmp(ads[0].name, "qwen3.8-pi"));
     EXPECT(!strcmp(ads[0].base, "Qwen/Qwen3.8-27B") && ads[0].disk_gb == 1);
-    EXPECT(!ads[1].dl && ads[1].have && !strcmp(ads[1].name, "a-lora") && !strcmp(ads[1].title, "A-Lora") && !ads[1].base);
-    EXPECT(!strcmp(ads[2].name, "b-lora") && !strcmp(ads[2].key, path_join(&a, md, "zz/b-lora")));
+    EXPECT(ads[1].dl && !strcmp(ads[1].key, "inkling-pi") && !ads[1].have && !strcmp(ads[1].name, "inkling-pi"));
+    EXPECT(!strcmp(ads[1].base, "thinkingmachines/Inkling-2-Mini") && download_lora_base_fits(ads[1].base, "inkling-2-mini") &&
+           !download_lora_base_fits(ads[1].base, "qwen3.8-27b"));
+    EXPECT(!ads[2].dl && ads[2].have && !strcmp(ads[2].name, "a-lora") && !strcmp(ads[2].title, "A-Lora") && !ads[2].base);
+    EXPECT(!strcmp(ads[3].name, "b-lora") && !strcmp(ads[3].key, path_join(&a, md, "zz/b-lora")));
     // the pi adapter downloaded: found as the download, once
     put(&a, path_join(&a, md, "harness-hub/Qwen3.8-27B-pi-adapted"), "{\"base_model_name_or_path\": \"Qwen/Qwen3.8-27B\", \"r\": 32, \"lora_alpha\": 64}");
     n = download_adapters(&a, &ads);
-    EXPECT_EQ(n, 3);
+    EXPECT_EQ(n, 4);
     EXPECT(ads[0].have && !strcmp(ads[0].key, "27b-pi"));
     if (keep) setenv("SAETTA_MODELS", keep, 1);
     else unsetenv("SAETTA_MODELS");

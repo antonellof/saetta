@@ -31,6 +31,10 @@ void dsv41_last_routes(const Model *m, uint32_t out[40 * 6]);
 typedef Err (*Dsv41LogitsCb)(void *ctx, size_t pos0, size_t T, const float *logits);
 Err dsv41_prefill_verify(Model *m, Session *s, const uint32_t *tokens, size_t n, size_t chunk, const size_t *cpos,
                          size_t ncpos, sx_buffer *cbuf, Dsv41LogitsCb cb, void *ctx);
+// A hash of a session's state after s->pos tokens (the position, the Engram history, the complete
+// compressed rows, the live window slots, an open ratio-2 pair): two sessions that read the same
+// tokens the same way hash equal (tests); 0 for another model's session.
+uint64_t dsv41_state_hash(const Session *s);
 // The prefill chunk size the model was loaded with (SAETTA_DSV41_CHUNK); 0 for another model.
 size_t dsv41_chunk_rows(const Model *m);
 

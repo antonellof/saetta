@@ -129,11 +129,11 @@ const DownloadPack download_packs[DOWNLOAD_NPACKS] = {
      .rev = "06a57aba4fbae218efc9716bcdf7d6b3035331c8", .note = "Ornith-1.5-122B, 122B MoE, 4-bit, 70 GB"},
     // DeepSeek-V4.1-Flash-1017 GSQ-RCO Coder (ISTA-DASLab, MIT): the GGUF read in place (gguf_pack.h),
     // 192 of 384 experts, 72 GB of weights (96 GB Macs, fit.h) and the 111 GB Engram table read by row
-    // from the SSD; experimental (SAETTA_EXPERIMENTAL=1)
+    // from the SSD
     {.name = "deepseek-v41-coder", .title = "DeepSeek-V4.1-Flash Coder", .disk_gb = 190, .min_ram_gb = 96,
      .repo = "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF", .rev = "54229d38d588a66d1c6cff08af7b281b9326c656",
-     .only = dsv41_files, .experimental = true,
-     .note = "DeepSeek-V4.1-Flash Coder (experimental), 192 experts, GGUF, 72 GB + 111 GB Engram table read from the SSD"},
+     .only = dsv41_files,
+     .note = "DeepSeek-V4.1-Flash Coder, 192 experts, GGUF, 72 GB + 111 GB Engram table read from the SSD"},
 };
 
 // Idle timeout of a transfer (between bytes); a stalled connection fails and is retried.
@@ -179,12 +179,10 @@ Err download_pack_dir(Arena *a, const DownloadPack *p, char **out) {
     return OK;
 }
 
+// (experimental entries, listed with SAETTA_EXPERIMENTAL=1, are not named here; there is none now)
 const char *download_usage(void) {
-    if (download_npacks() < DOWNLOAD_NPACKS)
-        return "usage: saetta download [coder|full|all|27b-8bit|27b-4bit|27b-pi|27b-turbo|27b-turbo-8bit|27b-coder390|27b-coder390-8bit|27b-fable5|27b-fable5-8bit|27b-qwopus|27b-qwopus-8bit|inkling|inkling-dspark|inkling-pi|ornith-35b|ornith-122b] [--jobs N]   (default: coder with 96 GB of memory or more, 27b-turbo with 36, 27b-4bit with 32; all = coder and "
-               "full; into $SAETTA_MODELS, default ~/Models)\n";
     return "usage: saetta download [coder|full|all|27b-8bit|27b-4bit|27b-pi|27b-turbo|27b-turbo-8bit|27b-coder390|27b-coder390-8bit|27b-fable5|27b-fable5-8bit|27b-qwopus|27b-qwopus-8bit|inkling|inkling-dspark|inkling-pi|ornith-35b|ornith-122b|deepseek-v41-coder] [--jobs N]   (default: coder with 96 GB of memory or more, 27b-turbo with 36, 27b-4bit with 32; all = coder and "
-           "full; into $SAETTA_MODELS, default ~/Models; deepseek-v41-coder is experimental, listed with SAETTA_EXPERIMENTAL=1)\n";
+           "full; into $SAETTA_MODELS, default ~/Models)\n";
 }
 
 typedef struct {

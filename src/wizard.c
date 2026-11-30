@@ -260,6 +260,7 @@ static const Choice models[] = {
     {"27b-qwopus-8bit", "Qwopus3.8-27B Coder-Flash, 8-bit"},
     {"27b-8bit", "Qwen3.8-27B, 8-bit, takes LoRA adapters"},
     {"27b-4bit", "Qwen3.8-27B, 4-bit, the smallest"},
+    {"deepseek-v41-coder", "DeepSeek-V4.1-Flash Coder, 192 experts, Engram table read from the SSD"},
 };
 
 static const struct {

@@ -42,7 +42,7 @@ typedef struct {
 #define DOWNLOAD_NFLASH 2
 extern const DownloadPack download_packs[DOWNLOAD_NPACKS]; // coder, full, 27b-8bit, 27b-4bit, 27b-pi, 27b-turbo, 27b-turbo-8bit,
 // 27b-coder390, 27b-coder390-8bit, 27b-fable5, 27b-fable5-8bit, 27b-qwopus, 27b-qwopus-8bit, inkling, inkling-dspark, inkling-pi,
-// ornith-35b, ornith-122b, then the experimental deepseek-v41-coder
+// ornith-35b, ornith-122b, deepseek-v41-coder; experimental entries, when there are any, come last
 
 // The packs listed now: download_packs[0, download_npacks()), every one with SAETTA_EXPERIMENTAL=1,
 // else the experimental ones left out. Loops over the table stop there.

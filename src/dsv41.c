@@ -22,9 +22,10 @@
 // Every activation is f32; the KV rows and compressed rows too (the oracle's goldens are
 // float64 rows; llama.cpp's f16 caches are not simulated).
 //
-// Not implemented: speculation, sessions beyond one conversation and prefix reuse
-// (docs/deepseek-v41.md steps 4 and 7, saetta_private). Served (tokenizer from the GGUF, the
-// template in src/chat.c, DSML tool calls in src/toolcall.c) with each request read from the start.
+// Sessions: conversations, restore points and checkpoints as the other models keep them (the
+// "sessions" section below); a prompt that continues one restarts there and reads only its new
+// tokens. Served with the tokenizer from the GGUF, the template in src/chat.c and DSML tool calls in
+// src/toolcall.c. Not implemented: speculation, the state store (conversation state on the SSD).
 #include "model.h"
 
 #include <math.h>
@@ -386,24 +387,45 @@ struct Model {
     FILE *dbg_file;
 };
 
-// The per-session state: the base Session first (the engine sees only it).
+// The per-session state: the base Session first (the engine sees only it). A conversation's own
+// state lives in the base Session's conversation fields, which the server swaps between
+// conversations (Conv, session_swap_conv):
+//   kv:  the compressed rows of the 4 KV sources at capacity cap, one after the other
+//        ([cap / ratio + 1][640] each, cache_off), append-only: a row is visible by position;
+//   ixk: the window rings [40][128][512] (slot pos % 128), overwritten as the context moves on;
+//   bk:  the ratio-2 compressor pair state of each KV source [4][2][512];
+//   ck[0].gdn / .conv, pts[k].gdn / .conv: copies of ixk / bk at a restore point or checkpoint.
+// The rest is scratch shared by the conversations, sized for max_cap.
 typedef struct {
     Session s;
-    sx_buffer *ring;        // [40][128][512] window rows
-    sx_buffer *cache[NKV];  // compressed rows of each KV source [cap / ratio + 1][640]
-    sx_buffer *cst;         // compressor pair state of each KV source [4][2][512]
-    sx_buffer *cs_plain, *cs_yarn; // rope tables [cap][32][2]
+    sx_buffer *cs_plain, *cs_yarn; // rope tables [max_cap][32][2]
     sx_buffer *scores, *bm; // indexer scores and candidate block maxima [ls]
     sx_buffer *mask;        // candidate blocks [nmask] words
     uint32_t ls, nmask;
-    uint32_t hist[CONFIG_ENGRAM_NGRAM - 1]; // the tokens at pos - 1, pos - 2, pos - 3
+    uint32_t hist[CONFIG_ENGRAM_NGRAM - 1]; // the tokens at pos - 1, pos - 2, pos - 3 (0 before 0)
 } DsSession;
 
 static DsSession *dss(Session *s) { return (DsSession *)s; }
 
+#define RING_BYTES ((size_t)NLAYERS * WIN * HD * 4)
+#define CST_BYTES ((size_t)NKV * 2 * HD * 4)
+// Rows of KV source i's compressed cache at capacity cap, its byte offset in Session.kv, and the
+// bytes of all four.
+static size_t cache_rows(size_t i, size_t cap) { return cap / config_compress_ratios[config_kv_sources[i]] + 1; }
+static size_t cache_off(size_t i, size_t cap) {
+    size_t o = 0;
+    for (size_t j = 0; j < i; j++) o += cache_rows(j, cap) * ROW * 4;
+    return o;
+}
+static size_t caches_bytes(size_t cap) { return cache_off(NKV, cap); }
+
 static inline sx_arg B(sx_buffer *b) { return (sx_arg){b, 0, NULL, 0}; }
 static inline sx_arg AT(sx_buffer *b, size_t off) { return (sx_arg){b, off, NULL, 0}; }
 #define BYTES(v) gpu_bytes_arg(&(v), sizeof(v))
+// KV source i's compressed cache, the window ring of layer l, the pair state of KV source i.
+static sx_arg cache_at(const DsSession *d, size_t i) { return AT(d->s.kv, cache_off(i, d->s.cap)); }
+static sx_arg ring_at(const DsSession *d, size_t l) { return AT(d->s.ixk, l * WIN * HD * 4); }
+static sx_arg cst_at(const DsSession *d, size_t i) { return AT(d->s.bk, i * 2 * HD * 4); }
 #define DISP(c, p, gx, gy, gz, th, ...)                                     \
     do {                                                                   \
         sx_arg a_[] = {__VA_ARGS__};                                       \
@@ -885,7 +907,7 @@ static void enc_attn(Model *m, DsSession *d, sx_cmd *c, size_t l, uint32_t pos) 
     DISP(c, m->p.rope_q, NH / 8, 1, 1, 256, B(m->q), cs, BYTES(P));
     sx_arg cache = B(m->dummy), idx = B(m->dummy), cnt = B(m->dummy);
     if (R) {
-        cache = B(d->cache[L->kvs]);
+        cache = cache_at(d, (size_t)L->kvs);
         idx = AT(m->idx, (size_t)L->ixs * ITOPK * 4);
         cnt = AT(m->cnt, (size_t)L->ixs * 4);
     }
@@ -894,7 +916,7 @@ static void enc_attn(Model *m, DsSession *d, sx_cmd *c, size_t l, uint32_t pos) 
         enc_bf16(m, c, &L->c_kv, m->xa, m->skv);
         if (R == 2) enc_bf16(m, c, &L->c_gate, m->xa, m->ssc);
         const uint32_t ne = (pos + 1) / R - pos / R;
-        const sx_arg st = AT(d->cst, (size_t)L->kvs * 2 * HD * 4);
+        const sx_arg st = cst_at(d, (size_t)L->kvs);
         if (ne)
             DISP(c, R == 1 ? m->p.cmp1 : m->p.cmp2, ne, 1, 1, 256, B(m->skv), B(m->ssc), st, L->c_norm, L->ak, L->k_norm, cs,
                  cache, BYTES(P));
@@ -919,7 +941,7 @@ static void enc_attn(Model *m, DsSession *d, sx_cmd *c, size_t l, uint32_t pos) 
         DISP(c, m->p.topk, 1, 1, 1, 1024, B(d->scores), idx, cnt, BYTES(P));
     }
     // sparse attention over [window | selected rows] with the sink, then the window write
-    const sx_arg ring = AT(d->ring, l * WIN * HD * 4);
+    const sx_arg ring = ring_at(d, l);
     DISP(c, m->p.asc, DSV41A_LMAX / 64, NH / 16, 1, 128, B(m->q), ring, B(m->kvr), cache, idx, cnt, B(m->asc), BYTES(P));
     DISP(c, m->p.apv, HD / 64, NH / 16, 1, 128, B(m->asc), ring, B(m->kvr), cache, idx, cnt, L->sink, cs, B(m->o), BYTES(P));
     DISP(c, m->p.store, 1, 1, 1, 128, B(m->kvr), ring, BYTES(P));
@@ -947,6 +969,15 @@ static void enc_moe(Model *m, sx_cmd *c, size_t l, uint32_t pos, bool forced) {
     DISP(c, m->p.add, H / 256, 1, 1, 256, B(m->yr), B(m->ys), B(m->f), gpu_u32_arg(&n));
 }
 
+// Before the live state moves (a step or a prefill writes the rings, the pair state and the rows at
+// the position): ck[1], the reply's end, has no copy of its own and holds only while it is the live
+// state, so it stops holding now, before the first write, whether the call then finishes or fails
+// (a failed request saves nothing, and a later swap or retry must not take the half-written state
+// for it). ck[0] keeps its copy and stays below the position.
+static void leave_reply_end(Session *s) {
+    if (s->ck[1].tokens.len) s->ck[1].tokens.len = 0;
+}
+
 // One token at s->pos, one command buffer. trace: the streams after each layer l go to row
 // (l * tstride + trow) of it ([.][20480] floats).
 static Err step(Model *m, Session *s, uint32_t token, sx_buffer *trace, size_t trow, size_t tstride) {
@@ -956,6 +987,7 @@ static Err step(Model *m, Session *s, uint32_t token, sx_buffer *trace, size_t t
     if (token >= VOCAB) return "BadToken";
     const bool forced = m->force_on && m->fx && pos < m->force_n;
     const bool replay = m->replay_on && m->froutes && pos < m->routes_n;
+    leave_reply_end(s);
     // host inputs: the token (4 copies: one embedding row per stream), the Engram rows, the
     // index-list counts of sources that see no compressed row yet
     int32_t *tk = sx_buffer_contents(m->tok);
@@ -1101,14 +1133,14 @@ static void c_attn(Model *m, DsSession *d, sx_cmd *c, size_t l, uint32_t pos0, u
     DISP(c, m->p.rms, T, 1, 1, 256, B(k->qa), L->q_a_norm, B(k->qr), gpu_u32_arg(&nq));
     DISP(c, m->p.kv, T, 1, 1, 128, B(k->kvx), L->kv_norm, cs, B(k->kvr), BYTES(P));
     sx_arg cache = B(m->dummy), idx0 = B(m->dummy), cnt0 = B(m->dummy);
-    if (R) cache = B(d->cache[L->kvs]);
+    if (R) cache = cache_at(d, (size_t)L->kvs);
     const size_t ixrow = R ? (size_t)L->ixs * rows : 0; // this layer's index lists start at row ixrow
     if (L->own_kv) {
         // the compressor: every row a token of the chunk completes, the pair state for the next
         mmb(m, c, &L->c_kv, B(k->xa), H, B(k->skv), T);
         if (R == 2) mmb(m, c, &L->c_gate, B(k->xa), H, B(k->ssc), T);
         const uint32_t ne = (pos0 + T) / R - pos0 / R;
-        const sx_arg st = AT(d->cst, (size_t)L->kvs * 2 * HD * 4);
+        const sx_arg st = cst_at(d, (size_t)L->kvs);
         if (ne)
             DISP(c, R == 1 ? m->p.cmp1 : m->p.cmp2, ne, 1, 1, 256, B(k->skv), B(k->ssc), st, L->c_norm, L->ak, L->k_norm, cs,
                  cache, BYTES(P));
@@ -1156,7 +1188,7 @@ static void c_attn(Model *m, DsSession *d, sx_cmd *c, size_t l, uint32_t pos0, u
             idx0 = AT(k->idx, (ixrow + r0) * ITOPK * 4);
             cnt0 = AT(k->cnt, (ixrow + r0) * 4);
         }
-        const sx_arg ring = AT(d->ring, l * WIN * HD * 4), kvc = AT(k->kvr, (size_t)r0 * HD * 4);
+        const sx_arg ring = ring_at(d, l), kvc = AT(k->kvr, (size_t)r0 * HD * 4);
         DISP(c, m->p.asc, DSV41A_LMAX / 64, NH / 16, tn, 128, B(k->q), ring, kvc, cache, idx0, cnt0, B(k->asc), BYTES(Pa));
         // o into q's buffer (the scores no longer read q)
         DISP(c, m->p.apv, HD / 64, NH / 16, tn, 128, B(k->asc), ring, kvc, cache, idx0, cnt0, L->sink, cs, B(k->q), BYTES(Pa));
@@ -1306,12 +1338,28 @@ static Err chunk_logits(Model *m, uint32_t pos0, uint32_t T, const PfOut *o) {
     return OK;
 }
 
-// Chunk lengths: the fewest chunks of at most `chunk` tokens, of equal size (exact: `chunk` tokens
-// each, the last shorter).
-static size_t chunk_len(size_t n, size_t chunk, size_t i, bool exact) {
-    if (exact) return MIN(chunk, n - i);
-    const size_t nch = (n + chunk - 1) / chunk, per = (n + nch - 1) / nch;
-    return MIN(per, n - i);
+// The length of the chunk at offset i of a prefill of n tokens from position pos0: exact chunks of
+// `chunk` tokens (the last shorter: verify); else each segment between the hook's cuts (absolute
+// positions, where the server keeps checkpoints) in the fewest chunks of at most `chunk` tokens, of
+// equal size. A row computes the same bits in any chunk of more than DSV41_MOE_SMALL_T tokens,
+// wherever it starts and ends (src/test/dsv41_sess.c), so where the cuts fall changes no row while
+// every segment is longer than that (ModelInfo.point_tail).
+static size_t chunk_len(const PfOut *o, size_t pos0, size_t n, size_t chunk, size_t i) {
+    if (o && o->exact) return MIN(chunk, n - i);
+    size_t a = 0, b = n;
+    const PrefillHook *h = o ? o->hook : NULL;
+    for (size_t k = 0; h && k < h->ncuts; k++) {
+        size_t c = h->cuts[k];
+        if (c <= pos0 || c >= pos0 + n) continue;
+        c -= pos0;
+        if (c <= i) a = c;
+        else {
+            b = c;
+            break;
+        }
+    }
+    const size_t len = b - a, nch = (len + chunk - 1) / chunk, per = (len + nch - 1) / nch;
+    return MIN(per, b - i);
 }
 
 static Err prefill_chunks(Model *m, Session *s, const uint32_t *tokens, size_t n, size_t chunk, const PfOut *o,
@@ -1325,12 +1373,12 @@ static Err prefill_chunks(Model *m, Session *s, const uint32_t *tokens, size_t n
     if (d->nmask > CK_NMASK) return "ContextTooLarge";
     for (size_t i = 0; i < n; i++)
         if (tokens[i] >= VOCAB) return "BadToken";
-    const bool ex = o && o->exact;
+    leave_reply_end(s);
     uint32_t hist0[CONFIG_ENGRAM_NGRAM - 1];
     memcpy(hist0, d->hist, sizeof hist0);
-    engram_chunk(m, sx_buffer_contents(k->erh[0]), tokens, 0, chunk_len(n, chunk, 0, ex), pos_start, hist0);
+    engram_chunk(m, sx_buffer_contents(k->erh[0]), tokens, 0, chunk_len(o, pos_start, n, chunk, 0), pos_start, hist0);
     for (size_t i = 0, ci = 0; i < n; ci++) {
-        const size_t T = chunk_len(n, chunk, i, ex);
+        const size_t T = chunk_len(o, pos_start, n, chunk, i);
         const uint32_t pos0 = (uint32_t)(pos_start + i);
         const int eb = (int)(ci % 2);
         int32_t *tk = sx_buffer_contents(k->tok);
@@ -1344,7 +1392,8 @@ static Err prefill_chunks(Model *m, Session *s, const uint32_t *tokens, size_t n
         sx_cmd_commit(c);
         // the next chunk's Engram rows while the GPU runs this one
         if (i + T < n)
-            engram_chunk(m, sx_buffer_contents(k->erh[1 - eb]), tokens, i + T, chunk_len(n, chunk, i + T, ex), pos_start, hist0);
+            engram_chunk(m, sx_buffer_contents(k->erh[1 - eb]), tokens, i + T, chunk_len(o, pos_start, n, chunk, i + T), pos_start,
+                         hist0);
         char err[512];
         if (sx_cmd_wait(c, err, sizeof err) != 0) {
             dbg("command buffer: %s\n", err);
@@ -1413,36 +1462,60 @@ void dsv41_last_routes(const Model *m, uint32_t out[NLAYERS * TOPK]) {
 }
 
 // ---- sessions -----------------------------------------------------------------------------
+//
+// The state after position p (what a read of the tokens [0, p) leaves): the compressed caches' rows
+// below p (positional, never rewritten below the live position), the window rings and the ratio-2
+// pair state (overwritten as the context moves on: kept by copy at a restore point ck[0] and at each
+// checkpoint), the Engram history (the last three tokens, taken from the tokens again on a restore).
+// A read restarted at p then computes what a read from 0 computes for the same tokens, bit for bit,
+// when its chunks have more than DSV41_MOE_SMALL_T tokens (src/test/dsv41_sess.c; the server keeps
+// that many before a checkpoint and after it, ModelInfo.point_tail).
+
+// The Engram history after the tokens toks[0..n).
+static void set_hist(DsSession *d, const uint32_t *toks, size_t n) {
+    for (size_t j = 0; j < CONFIG_ENGRAM_NGRAM - 1; j++) d->hist[j] = j < n ? toks[n - 1 - j] : 0;
+}
 
 static void reset_state(DsSession *d) {
-    memset(sx_buffer_contents(d->cst), 0, sx_buffer_length(d->cst));
-    memset(sx_buffer_contents(d->ring), 0, sx_buffer_length(d->ring));
+    memset(sx_buffer_contents(d->s.bk), 0, sx_buffer_length(d->s.bk));
+    memset(sx_buffer_contents(d->s.ixk), 0, sx_buffer_length(d->s.ixk));
     memset(d->hist, 0, sizeof d->hist);
 }
 
+// The buffers of a conversation (Conv's kv, ixk, bk) and of its restore point ck[0]'s copy.
+static Err new_conv_bufs(Gpu *g, size_t cap, sx_buffer **kv, sx_buffer **ring, sx_buffer **cst, Ckpt *ck0) {
+    TRY(gpu_new_buffer(g, caches_bytes(cap), kv));
+    TRY(gpu_new_buffer(g, RING_BYTES, ring));
+    TRY(gpu_new_buffer(g, CST_BYTES, cst));
+    TRY(gpu_new_buffer(g, RING_BYTES, &ck0->gdn));
+    TRY(gpu_new_buffer(g, CST_BYTES, &ck0->conv));
+    return OK;
+}
+
+// The conversation's buffers hold cap tokens (session_grow up to max_cap); the rope tables and the
+// indexer's scratch are sized for max_cap. Every row is f32 (kv_half has no effect).
 Err session_create_cap(Gpu *g, bool kv_half, size_t cap, size_t max_cap, Session **out) {
     (void)kv_half;
-    cap = MAX(cap, max_cap);
-    cap = ALIGN_UP(MAX(cap, (size_t)WIN), 256);
+    max_cap = ALIGN_UP(MAX(max_cap, (size_t)WIN), 256);
+    cap = ALIGN_UP(MIN(MAX(cap, (size_t)WIN), max_cap), 4);
     DsSession *d = xcalloc(1, sizeof *d);
     Session *s = &d->s;
     s->arch = &dsv41_arch;
-    s->cap = s->max_cap = cap;
+    s->cap = cap;
+    s->max_cap = max_cap;
     s->roll = SESSION_NO_ROLL;
-    TRY(gpu_new_buffer(g, NLAYERS * WIN * HD * 4, &d->ring));
-    for (size_t i = 0; i < NKV; i++)
-        TRY(gpu_new_buffer(g, (cap / config_compress_ratios[config_kv_sources[i]] + 1) * ROW * 4, &d->cache[i]));
-    TRY(gpu_new_buffer(g, NKV * 2 * HD * 4, &d->cst));
-    d->ls = (uint32_t)ALIGN_UP(cap + 64, 64);
-    const size_t nb = (cap + DSV41A_CBS - 1) / DSV41A_CBS;
+    s->dev = g->dev;
+    TRY(new_conv_bufs(g, cap, &s->kv, &s->ixk, &s->bk, &s->ck[0]));
+    d->ls = (uint32_t)ALIGN_UP(max_cap + 64, 64);
+    const size_t nb = (max_cap + DSV41A_CBS - 1) / DSV41A_CBS;
     d->nmask = (uint32_t)ALIGN_UP((nb + 31) / 32, 32);
     TRY(gpu_new_buffer(g, (size_t)d->ls * 4, &d->scores));
     TRY(gpu_new_buffer(g, (size_t)d->ls * 4, &d->bm));
     TRY(gpu_new_buffer(g, (size_t)d->nmask * 4, &d->mask));
-    TRY(gpu_new_buffer(g, cap * DSV41A_NPAIR * 8, &d->cs_plain));
-    TRY(gpu_new_buffer(g, cap * DSV41A_NPAIR * 8, &d->cs_yarn));
-    dsv41_rope_table(false, 0, cap, gpu_floats(d->cs_plain));
-    dsv41_rope_table(true, 0, cap, gpu_floats(d->cs_yarn));
+    TRY(gpu_new_buffer(g, max_cap * DSV41A_NPAIR * 8, &d->cs_plain));
+    TRY(gpu_new_buffer(g, max_cap * DSV41A_NPAIR * 8, &d->cs_yarn));
+    dsv41_rope_table(false, 0, max_cap, gpu_floats(d->cs_plain));
+    dsv41_rope_table(true, 0, max_cap, gpu_floats(d->cs_yarn));
     TRY(gpu_new_buffer(g, NLAYERS * HCW * 4, &s->trace_buf));
     reset_state(d);
     *out = s;
@@ -1459,10 +1532,271 @@ Err session_create(Gpu *g, Session **out) { return session_create_kv(g, false, o
 void session_reset(Session *s) {
     s->pos = 0;
     s->roll = SESSION_NO_ROLL;
+    for (int k = 0; k < 2; k++) s->ck[k].tokens.len = 0;
     reset_state(dss(s));
 }
 
-// ---- not implemented yet -------------------------------------------------------------------
+size_t session_kv_elem(const Session *s) { (void)s; return 4; }
+// The bytes that grow with the capacity: the compressed caches (6,400 bytes per token).
+size_t session_kv_bytes(const Session *s, size_t cap) { (void)s; return caches_bytes(cap); }
+// With the rings and pair state, and their copy at ck[0] (a checkpoint holds the same copy:
+// session_point_bytes, 10.5 MB).
+size_t session_conv_bytes(const Session *s, size_t cap) { return session_kv_bytes(s, cap) + 2 * (RING_BYTES + CST_BYTES); }
+
+// Each cache's rows of kv (capacity old_cap) into a new buffer of capacity cap (rows: at most
+// `rows` of the first; the others' as many of theirs as the position needs).
+static void copy_caches(uint8_t *dst, size_t dcap, const uint8_t *src, size_t scap, size_t n) {
+    for (size_t i = 0; i < NKV; i++) {
+        const size_t rows = MIN(n / config_compress_ratios[config_kv_sources[i]] + 1, MIN(cache_rows(i, dcap), cache_rows(i, scap)));
+        memcpy(dst + cache_off(i, dcap), src + cache_off(i, scap), rows * ROW * 4);
+    }
+}
+
+// The caches' rows below the live position copied into new buffers of capacity cap (the peak holds
+// both: session_conv_bytes doubled in the server's fit).
+Err session_grow(Session *s, Gpu *g, size_t cap) {
+    if (!(cap >= s->cap && cap <= s->max_cap && cap % 4 == 0)) die("session_grow: bad capacity %zu\n", cap);
+    if (cap == s->cap) return OK;
+    sx_buffer *nb;
+    TRY(gpu_new_buffer(g, caches_bytes(cap), &nb));
+    // every row a restore point or checkpoint may still need lies below the longest of them, which
+    // the copy of the whole old capacity covers
+    copy_caches(sx_buffer_contents(nb), cap, sx_buffer_contents(s->kv), s->cap, s->cap);
+    sx_buffer_release(s->kv);
+    s->kv = nb;
+    s->cap = cap;
+    return OK;
+}
+
+// The rings and pair state copied between the live session and a copy of them (rings, cst: a
+// restore point's or a checkpoint's buffers; save: true copies the live ones into it).
+static void state_copy_bufs(Session *s, sx_buffer *rings, sx_buffer *cst, bool save) {
+    const size_t len[2] = {RING_BYTES, CST_BYTES};
+    sx_buffer *live[2] = {s->ixk, s->bk}, *copy[2] = {rings, cst};
+    sx_copy ops[2];
+    for (int i = 0; i < 2; i++) ops[i] = save ? (sx_copy){live[i], 0, copy[i], 0, len[i]} : (sx_copy){copy[i], 0, live[i], 0, len[i]};
+    char err[256];
+    if (s->dev && sx_copy_sync(s->dev, ops, 2, err, sizeof err) == 0) return;
+    for (int i = 0; i < 2; i++) memcpy(sx_buffer_contents(ops[i].dst), sx_buffer_contents(ops[i].src), len[i]);
+}
+
+// After the live state moved on: a restore point stays usable while it is the live state, and ck[0]
+// with its copy of the rings and pair state while it lies below it (the cache rows under it stay).
+static void keep_ckpts(Session *s) {
+    for (int k = 0; k < 2; k++) {
+        const size_t n = s->ck[k].tokens.len;
+        if (n != s->pos && !(k == 0 && s->ck[0].gdn && n < s->pos)) s->ck[k].tokens.len = 0;
+    }
+}
+
+// Restore points at the live state, in slot `slot`: ck[0] with its copy of the rings and pair state
+// (ck[1] cleared: it lies past it); ck[1], the reply's end, is the live state itself and keeps
+// ck[0] below it.
+Err session_save_checkpoint(Session *s, const uint32_t *toks, size_t n) { return session_save_checkpoint_at(s, 0, toks, n); }
+Err session_save_checkpoint_at(Session *s, size_t slot, const uint32_t *toks, size_t n) {
+    if (n != s->pos) die("session_save_checkpoint_at: %zu tokens at position %zu\n", n, s->pos);
+    VecU32 *v = &s->ck[slot].tokens;
+    v->len = 0;
+    vec_reserve(v, n);
+    if (n) memcpy(v->ptr, toks, n * sizeof(uint32_t));
+    v->len = n;
+    s->ck[slot].has_next = false;
+    if (slot == 0) {
+        s->ck[1].tokens.len = 0;
+        state_copy_bufs(s, s->ck[0].gdn, s->ck[0].conv, true);
+    } else if (s->ck[0].tokens.len > n) {
+        s->ck[0].tokens.len = 0;
+    }
+    return OK;
+}
+// The restore point a prompt extends: the live state (ck[1], or ck[0] while nothing ran after it),
+// or ck[0] through its copy.
+size_t session_reusable(Session *s, const uint32_t *prompt, size_t n) {
+    Reusable r = session_reusable_in(s->ck, prompt, n);
+    if (r.n == 0 || (s->ck[r.pick].tokens.len != s->pos && r.pick != 0)) return 0;
+    s->ck_pick = r.pick;
+    return r.n;
+}
+// Continues the live state, or goes back to ck[0]: its copy of the rings and pair state back in
+// place, ck[1] dropped (the prompt read from here replaces the rows past it). The Engram history
+// from the restore point's tokens (the live one may be another conversation's after a swap).
+void session_restore(Session *s) {
+    Ckpt *k = &s->ck[s->ck_pick];
+    if (k->tokens.len != s->pos || s->ck_pick == 0) {
+        if (s->ck_pick != 0) die("session_restore: restore point is not the live state\n");
+        state_copy_bufs(s, s->ck[0].gdn, s->ck[0].conv, false);
+        s->ck[1].tokens.len = 0;
+        s->pos = k->tokens.len;
+        s->roll = SESSION_NO_ROLL;
+    }
+    set_hist(dss(s), k->tokens.ptr, k->tokens.len);
+}
+
+Err session_new_conv(const Session *s, Gpu *g, size_t cap, Conv *out) {
+    (void)s;
+    Conv cv = {0};
+    cv.cap = cap;
+    TRY(new_conv_bufs(g, cap, &cv.kv, &cv.ixk, &cv.bk, &cv.ck[0]));
+    *out = cv;
+    return OK;
+}
+Err session_conv_shrink(const Session *s, Gpu *g, Conv *cv, size_t cap) {
+    (void)s;
+    sx_buffer *nb;
+    TRY(gpu_new_buffer(g, caches_bytes(cap), &nb));
+    sx_buffer_release(cv->kv);
+    cv->kv = nb;
+    cv->cap = cap;
+    for (int k = 0; k < 2; k++) cv->ck[k].tokens.len = 0;
+    cv->ptoks.len = 0;
+    // an emptied conversation gives its checkpoints' memory back too
+    for (int k = 0; k < PT_MAX; k++) {
+        if (cv->pts[k].gdn) {
+            sx_buffer_release(cv->pts[k].gdn);
+            sx_buffer_release(cv->pts[k].conv);
+        }
+        cv->pts[k] = (Point){0};
+    }
+    return OK;
+}
+#define SWAP(T, a, b) do { T t_ = (a); (a) = (b); (b) = t_; } while (0)
+// The held conversation's position is its longest restore point's length: ck[1] when it is there
+// (the live state), else ck[0], whose restore copies its rings and pair state back (the live ones
+// may lie past it); a conversation without one starts over (every request restores or resets).
+void session_swap_conv(Session *s, Conv *cv) {
+    SWAP(size_t, s->cap, cv->cap);
+    SWAP(sx_buffer *, s->kv, cv->kv);
+    SWAP(sx_buffer *, s->ixk, cv->ixk);
+    SWAP(sx_buffer *, s->bk, cv->bk);
+    for (int i = 0; i < 2; i++) SWAP(Ckpt, s->ck[i], cv->ck[i]);
+    for (int i = 0; i < PT_MAX; i++) SWAP(Point, s->pts[i], cv->pts[i]);
+    SWAP(VecU32, s->ptoks, cv->ptoks);
+    const Ckpt *k = &s->ck[s->ck[1].tokens.len > s->ck[0].tokens.len ? 1 : 0];
+    s->pos = k->tokens.len;
+    s->roll = SESSION_NO_ROLL;
+    set_hist(dss(s), k->tokens.ptr, k->tokens.len);
+}
+
+// FNV-1a over what the state after s->pos tokens holds (tests: a restarted session against a fresh
+// read): the position, the Engram history, every complete compressed row below it, the ring slots of
+// the last min(pos, 128) positions, and the ratio-2 pair state while a pair is open (pos odd).
+static uint64_t fnv(uint64_t h, const void *p, size_t n) {
+    const uint8_t *b = p;
+    for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 1099511628211ull;
+    return h;
+}
+uint64_t dsv41_state_hash(const Session *s) {
+    if (s->arch != &dsv41_arch) return 0;
+    const DsSession *d = (const DsSession *)s;
+    uint64_t h = fnv(1469598103934665603ull, &s->pos, sizeof s->pos);
+    h = fnv(h, d->hist, sizeof d->hist);
+    const uint8_t *kv = sx_buffer_contents(s->kv), *ring = sx_buffer_contents(s->ixk), *cst = sx_buffer_contents(s->bk);
+    for (size_t i = 0; i < NKV; i++) {
+        const size_t R = config_compress_ratios[config_kv_sources[i]];
+        h = fnv(h, kv + cache_off(i, s->cap), s->pos / R * ROW * 4);
+        if (R == 2 && s->pos % 2) h = fnv(h, cst + i * 2 * HD * 4, 2 * HD * 4);
+    }
+    for (size_t l = 0; l < NLAYERS; l++)
+        for (size_t p = s->pos > WIN ? s->pos - WIN : 0; p < s->pos; p++) h = fnv(h, ring + ((l * WIN + p % WIN) * HD) * 4, HD * 4);
+    return h;
+}
+
+bool session_roll_to(Session *s, size_t p, const uint32_t *toks) { (void)s, (void)p, (void)toks; return false; }
+
+// Checkpoints at message boundaries (the server's cuts): the rings and pair state at a position, in
+// a point's gdn (rings) and conv (pair state) buffers; the cache rows below it are positional, as
+// for ck[0].
+static Err new_point_bufs(Gpu *g, Point *pt) {
+    Point np = {0};
+    TRY(gpu_new_buffer(g, RING_BYTES, &np.gdn));
+    Err err = gpu_new_buffer(g, CST_BYTES, &np.conv);
+    if (err) {
+        sx_buffer_release(np.gdn);
+        return err;
+    }
+    *pt = np;
+    return OK;
+}
+static void vec_put(VecU32 *v, const uint32_t *p, size_t n) {
+    v->len = 0;
+    vec_reserve(v, n);
+    if (n) memcpy(v->ptr, p, n * sizeof(uint32_t));
+    v->len = n;
+}
+Err session_save_point(Session *s, Gpu *g, const uint32_t *toks, size_t n, bool may_alloc) {
+    if (!(n == s->pos && n > 0)) die("session_save_point: %zu tokens at position %zu\n", n, s->pos);
+    session_keep_points(s, n);
+    int k = session_point_slot(s->pts, n, may_alloc);
+    if (k < 0) return OK;
+    Point *pt = &s->pts[k];
+    if (pt->gdn == NULL) TRY(new_point_bufs(g, pt));
+    pt->valid = false;
+    state_copy_bufs(s, pt->gdn, pt->conv, true);
+    pt->pos = n;
+    pt->start = false;
+    pt->valid = true;
+    vec_put(&s->ptoks, toks, n + 1);
+    return OK;
+}
+// The live state at point pt's position n (toks: at least the n tokens before it); a restore point
+// that is neither there nor ck[0] with its copy below n no longer holds.
+static void start_at(Session *s, const Point *pt, size_t n, const uint32_t *toks) {
+    state_copy_bufs(s, pt->gdn, pt->conv, false);
+    s->pos = n;
+    s->roll = SESSION_NO_ROLL;
+    set_hist(dss(s), toks, n);
+    keep_ckpts(s);
+}
+void session_start_at_own_point(Session *s, size_t n) {
+    int k = session_point_at(s->pts, n);
+    if (k < 0 || s->ptoks.len < n) die("session_start_at_own_point: no checkpoint at %zu\n", n);
+    start_at(s, &s->pts[k], n, s->ptoks.ptr);
+    session_keep_points(s, n);
+}
+Err session_start_from(Session *s, Gpu *g, const Conv *src, size_t n, size_t alloc_max) {
+    int k = session_point_at(src->pts, n);
+    if (k < 0 || src->ptoks.len < n) die("session_start_from: no checkpoint at %zu\n", n);
+    // its rows below n become src's: no restore point of its own holds for them any more
+    for (int i = 0; i < 2; i++) s->ck[i].tokens.len = 0;
+    if (!(n <= s->cap && n <= src->cap)) die("session_start_from: position %zu past capacity\n", n);
+    copy_caches(sx_buffer_contents(s->kv), s->cap, sx_buffer_contents(src->kv), src->cap, n);
+    start_at(s, &src->pts[k], n, src->ptoks.ptr);
+    // src's valid points up to n, so this one can be shared from in turn (at most alloc_max in new
+    // buffers; an allocation that fails leaves none valid)
+    for (size_t i = 0; i < PT_MAX; i++) s->pts[i].valid = false;
+    s->ptoks.len = 0;
+    size_t allocs = 0;
+    for (size_t i = 0; i < PT_MAX; i++) {
+        const Point *sp = &src->pts[i];
+        if (sp->gdn == NULL || !sp->valid || sp->pos > n) continue;
+        Point *dp = &s->pts[i];
+        if (dp->gdn == NULL) {
+            if (allocs >= alloc_max) continue;
+            Err err = new_point_bufs(g, dp);
+            if (err) {
+                for (size_t j = 0; j < PT_MAX; j++) s->pts[j].valid = false;
+                return err;
+            }
+            allocs++;
+        }
+        const size_t len[2] = {RING_BYTES, CST_BYTES};
+        sx_copy ops[2] = {{sp->gdn, 0, dp->gdn, 0, len[0]}, {sp->conv, 0, dp->conv, 0, len[1]}};
+        char err[256];
+        if (!(s->dev && sx_copy_sync(s->dev, ops, 2, err, sizeof err) == 0))
+            for (int j = 0; j < 2; j++) memcpy(sx_buffer_contents(ops[j].dst), sx_buffer_contents(ops[j].src), len[j]);
+        dp->pos = sp->pos;
+        dp->start = sp->start;
+        dp->valid = true;
+    }
+    vec_put(&s->ptoks, src->ptoks.ptr, MIN(src->ptoks.len, n + 1));
+    return OK;
+}
+void session_push_history(Session *s, uint32_t token) { (void)s, (void)token; }
+// Not yet: the state store (Saetta Code's conversation state on the SSD) needs a layout of these
+// buffers; it reports StateUnsupported for this model.
+bool session_state_layout(const Session *s, size_t slot, size_t n, StLayout *out) { (void)s, (void)slot, (void)n, (void)out; return false; }
+
+// ---- not implemented ----------------------------------------------------------------------
 
 #define NI "NotImplemented"
 bool model_has_mtp(const Model *m) { (void)m; return false; }
@@ -1493,34 +1827,6 @@ void model_lora_select(Model *m, int idx) { (void)m, (void)idx; }
 int model_lora_selected(const Model *m) { (void)m; return -1; }
 size_t model_lora_count(const Model *m) { (void)m; return 0; }
 const char *model_lora_name(const Model *m, size_t i) { (void)m, (void)i; return NULL; }
-size_t session_kv_elem(const Session *s) { (void)s; return 4; }
-size_t session_kv_bytes(const Session *s, size_t cap) { (void)s, (void)cap; return 0; }
-Err session_grow(Session *s, Gpu *g, size_t cap) { (void)g; return cap <= s->cap ? OK : NI; }
-// No restore points yet (docs/deepseek-v41.md step 7): the server's saves keep nothing, and as
-// session_reusable finds nothing to continue, every request starts over (session_reset).
-Err session_save_checkpoint(Session *s, const uint32_t *toks, size_t n) { (void)s, (void)toks, (void)n; return OK; }
-Err session_save_checkpoint_at(Session *s, size_t slot, const uint32_t *toks, size_t n) {
-    (void)s, (void)slot, (void)toks, (void)n;
-    return OK;
-}
-size_t session_reusable(Session *s, const uint32_t *prompt, size_t n) { (void)s, (void)prompt, (void)n; return 0; }
-size_t session_conv_bytes(const Session *s, size_t cap) { (void)s, (void)cap; return 0; }
-Err session_new_conv(const Session *s, Gpu *g, size_t cap, Conv *out) { (void)s, (void)g, (void)cap, (void)out; return NI; }
-Err session_conv_shrink(const Session *s, Gpu *g, Conv *cv, size_t cap) { (void)s, (void)g, (void)cv, (void)cap; return NI; }
-void session_swap_conv(Session *s, Conv *cv) { (void)s, (void)cv; }
-bool session_roll_to(Session *s, size_t p, const uint32_t *toks) { (void)s, (void)p, (void)toks; return false; }
-Err session_save_point(Session *s, Gpu *g, const uint32_t *toks, size_t n, bool may_alloc) {
-    (void)s, (void)g, (void)toks, (void)n, (void)may_alloc;
-    return NI;
-}
-void session_start_at_own_point(Session *s, size_t n) { (void)s, (void)n; }
-Err session_start_from(Session *s, Gpu *g, const Conv *src, size_t n, size_t alloc_max) {
-    (void)s, (void)g, (void)src, (void)n, (void)alloc_max;
-    return NI;
-}
-void session_restore(Session *s) { (void)s; }
-void session_push_history(Session *s, uint32_t token) { (void)s, (void)token; }
-bool session_state_layout(const Session *s, size_t slot, size_t n, StLayout *out) { (void)s, (void)slot, (void)n, (void)out; return false; }
 
 const ModelArch dsv41_arch = MODEL_ARCH_TABLE({
     .model_type = CONFIG_MODEL_TYPE,
@@ -1537,4 +1843,5 @@ const ModelArch dsv41_arch = MODEL_ARCH_TABLE({
     .chat = CHAT_DSV41,
     // the effort ISTA-DASLab measured this pack at (its README); the template's own default is 75
     .chat_kwargs = "{\"reasoning_effort\": 50}",
+    .point_tail = DSV41_MOE_SMALL_T + 1,
 });

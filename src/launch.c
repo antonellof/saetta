@@ -759,8 +759,8 @@ static Err run_in(Arena *a, const char *const *args, size_t n, int *code) {
         }
     }
     // the model the agent asks for: the adapter's name with --lora, else the pack's base id
-    bool is27 = false, inkling = false;
-    const char *moe35_id = NULL, *moe35_name = NULL; // Ornith-1.5: its own id and name
+    bool is27 = false, inkling = false, dsv41 = false;
+    const char *moe35_id = NULL, *moe35_name = NULL; // Ornith-1.5 and DeepSeek-V4.1: their own id and name
     if (pack_arg) {
         const char *dir;
         TRY(pack_for(a, pack_arg, &dir));
@@ -772,12 +772,15 @@ static Err run_in(Arena *a, const char *const *args, size_t n, int *code) {
                 inkling = strstr(cfg, "\"inkling2_loop_text\"") != NULL;
                 if (strstr(cfg, "\"qwen3_5_moe_text\"") != NULL) model_ids_dir(a, dir, &moe35_id, &moe35_name);
                 free(cfg);
+            } else if (model_ids_dir(a, dir, &moe35_id, &moe35_name)) {
+                // a GGUF pack read in place (no config.json): DeepSeek-V4.1-Flash
+                dsv41 = strcmp(moe35_id, "deepseek-v4.1-flash") == 0;
             }
         }
     }
     // the server's rule (session_ctx_parse in src/model.h, limits in src/ctxlimits.h): the pack's
-    // largest context (Inkling 2 Mini 1M tokens, the Qwen models 256K)
-    const size_t ctx_max = inkling ? SESSION_CTX_INKLING_MAX : SESSION_CTX_QWEN_MAX;
+    // largest context (Inkling 2 Mini and DeepSeek-V4.1 1M tokens, the Qwen models 256K)
+    const size_t ctx_max = inkling ? SESSION_CTX_INKLING_MAX : dsv41 ? SESSION_CTX_DSV41_MAX : SESSION_CTX_QWEN_MAX;
     ctx -= ctx % SESSION_CTX_ALIGN;
     if (ctx < SESSION_CTX_MIN || ctx > ctx_max) {
         dbg("saetta: --ctx / SAETTA_CTX wants %d to %zu tokens\n", SESSION_CTX_MIN, ctx_max);

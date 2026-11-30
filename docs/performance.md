@@ -37,6 +37,14 @@ A six-request coding-agent workload through the HTTP API, Saetta 0.30, seconds (
 
 Prompts at 2,200 to 2,400 tokens/s; answers at 78 to 90 (full) and 64 to 93 (Coder) tokens/s. Totals move with the length of each answer, which varies between runs.
 
+## DeepSeek-V4.1-Flash on an M5 Max
+
+The Coder pack (`deepseek-v41-coder`), Saetta 0.32:
+
+- One prompt read, then decoding: a 4K-token prompt in 5.2 s (788 tokens/s), a 16K one in 21.2 s (773 tokens/s); then about 36 tokens/s at either length.
+- The 15-turn agent session over HTTP of [Saetta Code as an agent](#saetta-code-as-an-agent) (greedy, 3 runs after a warm-up, all the same session): 173.6 s, against 77.4 s for Qwen3.8-Flash-Next Coder on the same workload (which writes different answers). Most of the gap is reading the new parts of each prompt: about 500 to 650 tokens/s inside the session, where the Qwen packs read 2,200 to 2,400.
+- The first request after the server starts reads the Engram table's rows from the SSD: the warm-up session took 251.7 s.
+
 ## First token against Strata, Qwen3.8-Flash-Next
 
 ![Time to the first token, Qwen3.8-Flash-Next full pack against Strata](../web/assets/perf/ttft.svg)

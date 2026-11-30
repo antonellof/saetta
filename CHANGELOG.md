@@ -5,7 +5,7 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
-## [0.32.0] - 2026-11-30
+## [0.32.0] - 2026-12-01
 
 ### Added
 
@@ -17,6 +17,7 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ### Measured
 
+- DeepSeek-V4.1-Flash Coder on an M5 Max, the 15-turn agent session over HTTP (greedy, 3 runs after a warm-up): 173.6 s, against 77.4 s for Qwen3.8-Flash-Next Coder; most of the difference is reading prompts. Details in docs/performance.md.
 - Over HTTP to `saetta serve`, these fixes together on an M5 Max (greedy, 2 runs each): a 15-turn Coder session with restarts, a fork and a retry 109.6 s before, 82.8 s after (the same session token for token; the fork reads 10,411 prompt tokens instead of 59,222); the same session on the full pack 201.0 s before, 104.0 s after; Inkling 2 Mini driven by pi on an editing session 181.7 s before, 124.1 s after, with 1 request of 28 reading its prompt from 0 instead of 10 of 25. On the full pack and Inkling the answers differ between the two builds, so those sessions are not the same work.
 
 ### Changed

@@ -231,6 +231,23 @@
 #define TOL_DSV41_ARGMAX_AGREE 0.99 // f64
 #define TOL_DSV41_AGREE_MIN_POSITIONS 1000
 #define TOL_DSV41_FREE_KL 5e-2 // f64
+// DeepSeek-V4.1 chunked prefill (src/dsv41.c prefill_chunks, verify_dsv41's chunk passes at
+// 7, 100, 333 tokens and the model's chunk size): the prompt matmuls round inputs and weight
+// tiles to half (TOL_DSV41_DENSE_MM_HALF_REL, TOL_DSV41_MOE_MM_HALF_REL), so a chunk agrees with
+// decode steps within these bounds, not bit for bit. Measured (golden-dsv41-short / -long):
+// forced, each layer on the oracle's inputs: layers 0-38 at most 3.6e-4, layer 39 6.8e-3 at
+// position 9 (the position where the oracle's own FFN amplifies a small input difference 12x,
+// TOL_DSV41_FORCE_LAYER_REL), logits KL 4.1e-8; replay (own streams, the oracle's experts):
+// worst layer 7.1e-3 short (layer 39), 4.1e-3 long (layer 21 at position 1498), KL 4.9e-6 /
+// 6.0e-6; against decode steps on the same experts: 7.1e-3 / 4.1e-3, KL 6.0e-6. Every chunk size
+// gave the same numbers (rows are computed independently of the chunking). Bounds about 2x the
+// worst layer and 3-5x the worst KL.
+#define TOL_DSV41_PREFILL_FORCE_LAYER_REL 1.5e-2f  // f32
+#define TOL_DSV41_PREFILL_FORCE_KL 2e-7            // f64
+#define TOL_DSV41_PREFILL_REPLAY_LAYER_REL 1.5e-2f // f32
+#define TOL_DSV41_PREFILL_REPLAY_KL 2e-5           // f64
+#define TOL_DSV41_PREFILL_DEC_REL 1.5e-2f          // f32
+#define TOL_DSV41_PREFILL_DEC_KL 2e-5              // f64
 
 // Qwen3.8-27B prompt attention on the accelerators (src/kernels/dense_attn.metal attn_fl_6_q8),
 // GPU against attn27_ref with the kernel's roundings mirrored (half q, each probability

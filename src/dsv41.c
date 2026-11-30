@@ -1,7 +1,9 @@
-// DeepSeek-V4.1-Flash-1017 (GGUF general.architecture deepseek41): the pack check, the loader
-// and the decode forward pass, one token per step in one command buffer with no host stop (the
-// router's choices stay on the GPU: the expert kernels read their ids from a buffer). Prefill
-// runs the prompt as successive decode steps.
+// DeepSeek-V4.1-Flash-1017 (GGUF general.architecture deepseek41): the pack check, the loader,
+// the decode forward pass (one token per step in one command buffer with no host stop: the
+// router's choices stay on the GPU, the expert kernels read their ids from a buffer) and the
+// chunked prefill (the prompt in chunks of up to SAETTA_DSV41_CHUNK tokens, every layer of a
+// chunk in one command buffer, routed on the GPU; the prompt matmuls round their inputs and
+// weight tiles to half, so a chunk is not bit-identical to decode steps: verify gates it).
 //
 // Semantics: llama.cpp's DEEPSEEK41 graph at 9197945 (MIT, Copyright (c) 2023-2026 The ggml
 // authors), src/models/deepseek41.cpp, as saetta's float64 oracle states it (tools/ref_dsv41.py
@@ -20,7 +22,7 @@
 // Every activation is f32; the KV rows and compressed rows too (the oracle's goldens are
 // float64 rows; llama.cpp's f16 caches are not simulated).
 //
-// Not implemented: chunked prefill, speculation, sessions beyond one conversation and prefix reuse
+// Not implemented: speculation, sessions beyond one conversation and prefix reuse
 // (docs/deepseek-v41.md steps 4 and 7, saetta_private). Served (tokenizer from the GGUF, the
 // template in src/chat.c, DSML tool calls in src/toolcall.c) with each request read from the start.
 #include "model.h"
@@ -309,13 +311,39 @@ typedef struct {
     Mat router, c_kv, c_gate, i_qb, i_proj;
     sx_arg ge, ue, de;           // routed experts, each tensor bound at its first byte
     sx_pipeline *p_gu, *p_dn;    // their kernels (T = 1)
+    Dsv41MoeW mw;                // the same for dsv41_moe_encode (prefill chunks)
 } L41;
 
 typedef struct {
     sx_pipeline *mix, *split, *cnorm, *rms, *post, *router, *engram, *add, *copy, *bf16mv;
     sx_pipeline *kv, *rope_q, *rope_iq, *cmp1, *cmp2, *cst, *isc, *bmx, *cand, *topk, *asc, *apv, *store;
     sx_pipeline *moe[3][2]; // [IQ1_M, IQ2_XXS, IQ2_XS][gate_up, down], compiled for the types the pack uses
+    sx_pipeline *mmf_bf, *mmf_f, *sumsq, *swiglu, *copy_rows; // prefill chunks
 } Pipes;
+
+// Prefill chunk scratch, `rows` tokens (the chunk size; f32 unless noted). The attention's q
+// and scores, the Engram keys and the indexer scores run in sub-blocks of rows (CK_ATT, CK_ENG,
+// CK_IDX_BYTES) to bound them.
+#define CK_ATT 256u
+#define CK_ENG 256u
+#define CK_IDX_BYTES ((size_t)64 << 20)
+#define CK_LG 256u // rows of logits per verify readback
+#define CK_NMASK (((CONFIG_MAX_POSITION_EMBEDDINGS + DSV41A_CBS - 1) / DSV41A_CBS + 31) / 32 + 32)
+typedef struct {
+    uint32_t rows;
+    sx_buffer *tok;                                 // [4 rows] i32: each token once per stream
+    sx_buffer *st, *part;                           // [rows][4][5120], [rows][8][25]
+    sx_buffer *apre, *apost, *acomb, *fpre, *fpost, *fcomb; // [rows][4], comb [rows][16]
+    sx_buffer *xa, *xf, *f, *yr, *ys;               // [rows][5120]
+    sx_buffer *ha, *hb, *hc;                        // half: [rows][32768], [rows][8192], [rows][2304]
+    sx_buffer *qa, *qr, *kvx, *kvr, *skv, *ssc, *oa, *iq, *iwx; // [rows][1280 | 512 | 8192 | 4096 | 32]
+    sx_buffer *q, *asc;                             // [CK_ATT][64][512], [CK_ATT][64][640]
+    sx_buffer *isc, *ibm, *mask, *idx, *cnt;        // scores budget x 2, [rows][CK_NMASK] u32, [8][rows][512] u32, [8][rows] u32
+    sx_buffer *rlog, *ids, *rw, *sg, *su;           // [rows][192], [rows][6] x 2, [rows][2304] x 2
+    sx_buffer *erh[2], *ekv;                        // half [rows][2][6144] (double-buffered from the host), [CK_ENG][25600]
+    sx_buffer *moe, *lg;                            // dsv41_moe_encode's scratch; verify's logits [CK_LG][vocab] (lazy)
+    bool cand;                                      // the chunk's candidate stage ran at layer 20
+} Chunk;
 
 struct Model {
     const ModelArch *arch; // first: model_api.c dispatches on it
@@ -323,6 +351,9 @@ struct Model {
     Gpu *g;
     Pipes p;
     Dsv41DensePipes dp;
+    Dsv41MoePipes mp;
+    Chunk ck;
+    bool pf_steps; // SAETTA_DSV41_PREFILL=steps: prefill as successive decode steps (comparison)
     L41 L[NLAYERS];
     Dsv41Lin emb, head;
     sx_arg out_norm;
@@ -498,6 +529,7 @@ static Err load_layer(Arena *a, Model *m, size_t l) {
     TRY(tensor(m, N("ffn_down_exps.weight"), d->dtype, &L->de));
     TRY(moe_pipe(m, g->dtype, "gate_up", &L->p_gu));
     TRY(moe_pipe(m, d->dtype, "down", &L->p_dn));
+    L->mw = (Dsv41MoeW){L->ge, L->ue, L->de, iq_type(g->dtype), iq_type(d->dtype)};
 #undef N
     return OK;
 }
@@ -527,8 +559,55 @@ static Err load_pipes(Gpu *g, Pipes *p) {
     TRY(gpu_pipeline(g, at, "dsv41_attn_scores", &p->asc));
     TRY(gpu_pipeline(g, at, "dsv41_attn_pv", &p->apv));
     TRY(gpu_pipeline(g, at, "dsv41_kv_store", &p->store));
+    TRY(gpu_pipeline(g, fw, "d41_mmf_bf16", &p->mmf_bf));
+    TRY(gpu_pipeline(g, fw, "d41_mmf_f32", &p->mmf_f));
+    TRY(gpu_pipeline(g, fw, "d41_hc_sumsq", &p->sumsq));
+    TRY(gpu_pipeline(g, fw, "d41_swiglu_h", &p->swiglu));
+    TRY(gpu_pipeline(g, fw, "d41_copy_rows", &p->copy_rows));
     TRY(gpu_require_threads(p->topk, 1024));
     TRY(gpu_require_threads(p->cand, 1024));
+    return OK;
+}
+
+// The prefill chunk scratch for SAETTA_DSV41_CHUNK tokens (default D41_CHUNK).
+#define D41_CHUNK 4096u
+static Err load_chunk(Model *m) {
+    Chunk *k = &m->ck;
+    const char *ev = getenv("SAETTA_DSV41_CHUNK");
+    const unsigned long rows = ev && *ev ? strtoul(ev, NULL, 10) : D41_CHUNK;
+    if (rows < 1 || rows > DSV41_MOE_MAX_T) return "BadChunkSize";
+    const char *pf = getenv("SAETTA_DSV41_PREFILL");
+    m->pf_steps = pf && strcmp(pf, "steps") == 0;
+    const size_t R = rows;
+    k->rows = (uint32_t)rows;
+    struct {
+        sx_buffer **b;
+        size_t bytes;
+    } bs[] = {
+        {&k->tok, R * HC * 4},          {&k->st, R * HCW * 4},         {&k->part, R * SLICES * (MIX + 1) * 4},
+        {&k->apre, R * 16},             {&k->apost, R * 16},           {&k->acomb, R * 64},
+        {&k->fpre, R * 16},             {&k->fpost, R * 16},           {&k->fcomb, R * 64},
+        {&k->xa, R * H * 4},            {&k->xf, R * H * 4},           {&k->f, R * H * 4},
+        {&k->yr, R * H * 4},            {&k->ys, R * H * 4},           {&k->ha, R * NH * HD * 2},
+        {&k->hb, R * OG * OL * 2},      {&k->hc, R * FF * 2},          {&k->qa, R * QL * 4},
+        {&k->qr, R * QL * 4},           {&k->kvx, R * HD * 4},         {&k->kvr, R * HD * 4},
+        {&k->skv, R * HD * 4},          {&k->ssc, R * HD * 4},         {&k->oa, R * OG * OL * 4},
+        {&k->iq, R * IXH * IXD * 4},    {&k->iwx, R * IXH * 4},        {&k->q, (size_t)CK_ATT * NH * HD * 4},
+        {&k->asc, (size_t)CK_ATT * NH * DSV41A_LMAX * 4}, {&k->isc, CK_IDX_BYTES}, {&k->ibm, CK_IDX_BYTES},
+        {&k->mask, R * CK_NMASK * 4},   {&k->idx, NIX * R * ITOPK * 4}, {&k->cnt, NIX * R * 4},
+        {&k->rlog, R * NE * 4},         {&k->ids, R * TOPK * 4},       {&k->rw, R * TOPK * 4},
+        {&k->sg, R * FF * 4},           {&k->su, R * FF * 4},          {&k->erh[0], R * NENG * EIN * 2},
+        {&k->erh[1], R * NENG * EIN * 2}, {&k->ekv, (size_t)CK_ENG * EOUT * 4},
+        // the scratch of every chunk length up to rows (the T <= 32 kernels keep h in f32)
+        {&k->moe, MAX(MAX(dsv41_moe_scratch_bytes((uint32_t)R), dsv41_moe_scratch_bytes((uint32_t)MIN(R, (size_t)DSV41_MOE_SMALL_T))),
+                      (size_t)256)},
+    };
+    size_t total = 0;
+    for (size_t i = 0; i < COUNT(bs); i++) {
+        TRY(gpu_new_buffer(m->g, bs[i].bytes, bs[i].b));
+        total += bs[i].bytes;
+    }
+    dbg("model: prefill chunks of up to %u tokens, %.2f GB of scratch\n", k->rows, (double)total / 1e9);
     return OK;
 }
 
@@ -666,12 +745,14 @@ Err model_load(Arena *a, const Pack *pack, Gpu *g, Model **out) {
     m->g = g;
     TRY(load_pipes(g, &m->p));
     TRY(dsv41_dense_init(g, &m->dp));
+    TRY(dsv41_moe_init(g, &m->mp));
     for (size_t l = 0; l < NLAYERS; l++) TRY(load_layer(a, m, l));
     TRY(lin(m, "token_embd.weight", &m->emb));
     TRY(lin(m, "output.weight", &m->head));
     TRY(tensor(m, "output_norm.weight", DTYPE_F32, &m->out_norm));
     TRY(load_engram(a, m));
     TRY(load_scratch(m));
+    TRY(load_chunk(m));
     const char *dd = getenv("SAETTA_DSV41_DEBUG");
     if (dd && *dd) {
         char *e1, *e2;
@@ -777,7 +858,8 @@ static void enc_mixer(Model *m, sx_cmd *c, sx_arg fn, sx_arg scale, sx_arg base,
     DISP(c, m->p.split, 1, 1, 1, 32, B(m->part), scale, base, B(pre), B(post), B(comb));
 }
 static void enc_cnorm(Model *m, sx_cmd *c, sx_buffer *w, sx_arg nw, sx_buffer *y) {
-    DISP(c, m->p.cnorm, 1, 1, 1, 256, B(m->st), B(w), nw, B(y));
+    uint32_t wst = HC;
+    DISP(c, m->p.cnorm, 1, 1, 1, 256, B(m->st), B(w), nw, B(y), gpu_u32_arg(&wst));
 }
 static void enc_post(Model *m, sx_cmd *c, sx_buffer *post, sx_buffer *comb) {
     DISP(c, m->p.post, H / 4 / 256, 1, 1, 256, B(m->f), B(m->st), B(post), B(comb), B(m->st));
@@ -852,8 +934,8 @@ static void enc_moe(Model *m, sx_cmd *c, size_t l, uint32_t pos, bool forced) {
     enc_bf16(m, c, &L->router, m->xf, m->rlog);
     const sx_arg ids = AT(m->ids, l * 32), rw = AT(m->rw, l * 32);
     struct {
-        uint32_t forced;
-    } rp = {forced};
+        uint32_t forced, ldo, ldf;
+    } rp = {forced, 8, 0};
     const sx_arg fids = forced ? AT(m->froutes, ((size_t)pos * NLAYERS + l) * 32) : B(m->dummy);
     DISP(c, m->p.router, 1, 1, 1, NE, B(m->rlog), L->gate_bias, fids, ids, rw, BYTES(rp));
     uint32_t T = 1;
@@ -944,19 +1026,373 @@ Err model_step(Model *m, Session *s, uint32_t token, float **logits) {
     return OK;
 }
 
-// Prefill as successive decode steps (the decode path's semantics); trace [layers][n][20480].
-Err model_prefill(Model *m, Session *s, const uint32_t *tokens, size_t n, sx_buffer *trace, float **logits) {
-    for (size_t t = 0; t < n; t++) TRY(step(m, s, tokens[t], trace, t, n));
+// ---- prefill chunks -------------------------------------------------------------------------
+//
+// A chunk of T tokens at positions pos0 .. pos0 + T - 1 runs every layer for all its rows in one
+// command buffer, with the decode step's semantics row by row: the same kernels on T rows (the
+// attention side's chunk forms, the mixer, norms, router and Engram gate with a row index), the
+// window ring and the compressed caches written as T decode steps would leave them (the ratio-2
+// pair state carried across chunks), the routes chosen on the GPU (dsv41_moe_encode's expert
+// lists). The dense linears run as prompt matmuls with half inputs and half weight tiles (f32
+// sums), the BF16 router, compressor and indexer projections and the mixer's mixes as an f32
+// tiled matmul (d41_mmf), so the rows agree with decode within the tolerances verify gates
+// (TOL_DSV41_PREFILL_*), not bit for bit. The Engram rows of the chunk are read and dequantized
+// on the host (page faults on the mapped table) while the GPU runs the previous chunk.
+
+// The constant D41MmfP of d41_mmf_*.
+typedef struct {
+    uint32_t zk, N, M, ldw, ldx, ldy, zy, shift;
+} D41MmfP;
+
+// y[z zy + m ldy + n] = sum over the K / Z inputs of slice z of W[n][k] x[m][k] (W rows ldw apart,
+// BF16 when bf else f32, `shift` bytes after w).
+static void mmf(Model *m, sx_cmd *c, bool bf, sx_arg w, uint32_t shift, uint32_t N, uint32_t ldw, uint32_t K, sx_arg x,
+                uint32_t ldx, sx_arg y, uint32_t ldy, uint32_t M, uint32_t Z, uint32_t zy) {
+    D41MmfP P = {K / Z, N, M, ldw, ldx, ldy, zy, shift};
+    DISP(c, bf ? m->p.mmf_bf : m->p.mmf_f, (N + 31) / 32, (M + 31) / 32, Z, 128, w, x, y, BYTES(P));
+}
+// y [M][out] = W x for a BF16 matrix, x rows ldx floats apart.
+static void mmb(Model *m, sx_cmd *c, const Mat *w, sx_arg x, uint32_t ldx, sx_arg y, uint32_t M) {
+    mmf(m, c, true, w->a, w->shift, w->out, w->in, w->in, x, ldx, y, w->out, M, 1, 0);
+}
+// The prompt matmul of a Q5_K / Q8_0 linear on half rows xh (ldx apart; grouped by rpg).
+static void mmq(Model *m, sx_cmd *c, const Dsv41Lin *l, sx_arg xh, uint32_t ldx, uint32_t rpg, sx_arg y, uint32_t ldy,
+                uint32_t M) {
+    dsv41_encode_mm(&m->dp, c, l, xh, ldx, rpg, y, ldy, M, false);
+}
+static void to_half(Model *m, sx_cmd *c, sx_arg x, uint32_t ldx, sx_arg xh, uint32_t K, uint32_t M) {
+    dsv41_encode_to_half(&m->dp, c, x, ldx, xh, K, M);
+}
+// T rows of n4 float4: dst row t at dst + t dst4, from src + t src4.
+static void copy_rows(Model *m, sx_cmd *c, sx_arg src, sx_arg dst, uint32_t n4, uint32_t src4, uint32_t dst4, uint32_t T) {
+    const uint32_t p[4] = {n4, src4, dst4, 0};
+    DISP(c, m->p.copy_rows, (n4 + 255) / 256, T, 1, 256, src, dst, gpu_bytes_arg(p, sizeof p));
+}
+
+// The mixer of one sublayer on T rows of streams.
+static void c_mixer(Model *m, sx_cmd *c, uint32_t T, sx_arg fn, sx_arg scale, sx_arg base, sx_buffer *pre,
+                    sx_buffer *post, sx_buffer *comb) {
+    Chunk *k = &m->ck;
+    mmf(m, c, false, fn, 0, MIX, HCW, HCW, B(k->st), HCW, B(k->part), SLICES * (MIX + 1), T, SLICES, MIX + 1);
+    DISP(c, m->p.sumsq, SLICES, T, 1, 256, B(k->st), B(k->part));
+    DISP(c, m->p.split, T, 1, 1, 32, B(k->part), scale, base, B(pre), B(post), B(comb));
+}
+static void c_cnorm(Model *m, sx_cmd *c, uint32_t T, sx_arg w, uint32_t wst, sx_arg nw, sx_buffer *y) {
+    DISP(c, m->p.cnorm, T, 1, 1, 256, B(m->ck.st), w, nw, B(y), gpu_u32_arg(&wst));
+}
+static void c_post(Model *m, sx_cmd *c, uint32_t T, sx_buffer *post, sx_buffer *comb) {
+    Chunk *k = &m->ck;
+    DISP(c, m->p.post, H / 4 / 256, T, 1, 256, B(k->f), B(k->st), B(post), B(comb), B(k->st));
+}
+
+// Attention of layer l for the chunk's rows, from xa to f.
+static void c_attn(Model *m, DsSession *d, sx_cmd *c, size_t l, uint32_t pos0, uint32_t T) {
+    Chunk *k = &m->ck;
+    const L41 *L = &m->L[l];
+    const uint32_t R = L->ratio, rows = k->rows;
+    const uint32_t nvmax = R ? (pos0 + T) / R : 0; // visible rows of the chunk's last query
+    const sx_arg cs = B(R ? d->cs_yarn : d->cs_plain);
+    const Dsv41AttnP P = {pos0, T, 0, R, 0, 0, ITOPK, 0};
+    // q_a and kv on half(xa), q_a's norm; the KV rows (rope at each row's position)
+    to_half(m, c, B(k->xa), H, B(k->hb), H, T);
+    mmq(m, c, &L->q_a, B(k->hb), H, QL, B(k->qa), QL, T);
+    mmq(m, c, &L->kv, B(k->hb), H, HD, B(k->kvx), HD, T);
+    uint32_t nq = QL;
+    DISP(c, m->p.rms, T, 1, 1, 256, B(k->qa), L->q_a_norm, B(k->qr), gpu_u32_arg(&nq));
+    DISP(c, m->p.kv, T, 1, 1, 128, B(k->kvx), L->kv_norm, cs, B(k->kvr), BYTES(P));
+    sx_arg cache = B(m->dummy), idx0 = B(m->dummy), cnt0 = B(m->dummy);
+    if (R) cache = B(d->cache[L->kvs]);
+    const size_t ixrow = R ? (size_t)L->ixs * rows : 0; // this layer's index lists start at row ixrow
+    if (L->own_kv) {
+        // the compressor: every row a token of the chunk completes, the pair state for the next
+        mmb(m, c, &L->c_kv, B(k->xa), H, B(k->skv), T);
+        if (R == 2) mmb(m, c, &L->c_gate, B(k->xa), H, B(k->ssc), T);
+        const uint32_t ne = (pos0 + T) / R - pos0 / R;
+        const sx_arg st = AT(d->cst, (size_t)L->kvs * 2 * HD * 4);
+        if (ne)
+            DISP(c, R == 1 ? m->p.cmp1 : m->p.cmp2, ne, 1, 1, 256, B(k->skv), B(k->ssc), st, L->c_norm, L->ak, L->k_norm, cs,
+                 cache, BYTES(P));
+        if (R == 2) DISP(c, m->p.cst, 2, 1, 1, 256, B(k->skv), B(k->ssc), st, BYTES(P));
+    }
+    if (L->own_ix && nvmax > 0) {
+        mmb(m, c, &L->i_qb, B(k->qr), QL, B(k->iq), T);
+        DISP(c, m->p.rope_iq, IXH / 8, T, 1, 256, B(k->iq), cs, BYTES(P));
+        mmb(m, c, &L->i_proj, B(k->xa), H, B(k->iwx), T);
+        // the candidate stage acts on a query that sees more than 2048 blocks; a query with fewer
+        // gets every block (its mask selects all), as decode skipping it
+        const uint32_t nbmax = (nvmax + DSV41A_CBS - 1) / DSV41A_CBS;
+        if (l == CONFIG_CAND_SOURCE) k->cand = nbmax > DSV41A_CTOPK;
+        const bool cand_here = l == CONFIG_CAND_SOURCE && k->cand;
+        const uint32_t ls = (uint32_t)ALIGN_UP((size_t)nvmax, 64);
+        const uint32_t ti = (uint32_t)MAX((size_t)1, MIN((size_t)T, CK_IDX_BYTES / ((size_t)ls * 4)));
+        for (uint32_t r0 = 0; r0 < T; r0 += ti) {
+            const uint32_t tn = MIN(ti, T - r0);
+            const uint32_t nvs = (pos0 + r0 + tn) / R;
+            Dsv41AttnP Pi = {pos0 + r0, tn, 0, R, ls, k->cand && l > CONFIG_CAND_SOURCE ? d->nmask : 0, ITOPK, 0};
+            const sx_arg mrow = AT(k->mask, (size_t)r0 * d->nmask * 4);
+            if (nvs > 0)
+                DISP(c, m->p.isc, (nvs + 31) / 32, tn, 1, 128, cache, AT(k->iq, (size_t)r0 * IXH * IXD * 4),
+                     AT(k->iwx, (size_t)r0 * IXH * 4), mrow, B(k->isc), BYTES(Pi));
+            if (cand_here) {
+                Dsv41AttnP Pc = Pi;
+                Pc.nmask = d->nmask;
+                const uint32_t nbs = (nvs + DSV41A_CBS - 1) / DSV41A_CBS;
+                if (nbs > 0) DISP(c, m->p.bmx, (nbs + 255) / 256, tn, 1, 256, B(k->isc), B(k->ibm), BYTES(Pc));
+                DISP(c, m->p.cand, tn, 1, 1, 1024, B(k->ibm), mrow, B(m->dummy), BYTES(Pc));
+            }
+            DISP(c, m->p.topk, tn, 1, 1, 1024, B(k->isc), AT(k->idx, (ixrow + r0) * ITOPK * 4), AT(k->cnt, (ixrow + r0) * 4),
+                 BYTES(Pi));
+        }
+    }
+    // q_b, then the sparse attention in sub-blocks of rows (q, its scores and o bounded), each
+    // writing its window rows to the ring for the next (a decode step's order, CK_ATT rows at a time)
+    to_half(m, c, B(k->qr), QL, B(k->hb), QL, T);
+    for (uint32_t r0 = 0; r0 < T; r0 += CK_ATT) {
+        const uint32_t tn = MIN(CK_ATT, T - r0);
+        const Dsv41AttnP Pa = {pos0 + r0, tn, 0, R, 0, 0, ITOPK, 0};
+        mmq(m, c, &L->q_b, AT(k->hb, (size_t)r0 * QL * 2), QL, NH * HD, B(k->q), NH * HD, tn);
+        DISP(c, m->p.rope_q, NH / 8, tn, 1, 256, B(k->q), cs, BYTES(Pa));
+        if (R) {
+            idx0 = AT(k->idx, (ixrow + r0) * ITOPK * 4);
+            cnt0 = AT(k->cnt, (ixrow + r0) * 4);
+        }
+        const sx_arg ring = AT(d->ring, l * WIN * HD * 4), kvc = AT(k->kvr, (size_t)r0 * HD * 4);
+        DISP(c, m->p.asc, DSV41A_LMAX / 64, NH / 16, tn, 128, B(k->q), ring, kvc, cache, idx0, cnt0, B(k->asc), BYTES(Pa));
+        // o into q's buffer (the scores no longer read q)
+        DISP(c, m->p.apv, HD / 64, NH / 16, tn, 128, B(k->asc), ring, kvc, cache, idx0, cnt0, L->sink, cs, B(k->q), BYTES(Pa));
+        DISP(c, m->p.store, MIN(tn, WIN), 1, 1, 128, kvc, ring, BYTES(Pa));
+        to_half(m, c, B(k->q), NH * HD, AT(k->ha, (size_t)r0 * NH * HD * 2), NH * HD, tn);
+    }
+    // 8 groups of 8 heads through wo_a, then wo_b
+    mmq(m, c, &L->wo_a, B(k->ha), NH * HD, OL, B(k->oa), OG * OL, T);
+    to_half(m, c, B(k->oa), OG * OL, B(k->hb), OG * OL, T);
+    mmq(m, c, &L->wo_b, B(k->hb), OG * OL, H, B(k->f), H, T);
+}
+
+// MoE of layer l for the chunk's rows, from xf to f.
+static void c_moe(Model *m, sx_cmd *c, size_t l, uint32_t pos0, uint32_t T, bool replay) {
+    Chunk *k = &m->ck;
+    const L41 *L = &m->L[l];
+    mmb(m, c, &L->router, B(k->xf), H, B(k->rlog), T);
+    struct {
+        uint32_t forced, ldo, ldf;
+    } rp = {replay, TOPK, NLAYERS * 8};
+    const sx_arg fids = replay ? AT(m->froutes, ((size_t)pos0 * NLAYERS + l) * 32) : B(m->dummy);
+    DISP(c, m->p.router, T, 1, 1, NE, B(k->rlog), L->gate_bias, fids, B(k->ids), B(k->rw), BYTES(rp));
+    to_half(m, c, B(k->xf), H, B(k->hb), H, T);
+    const sx_arg none = {0};
+    dsv41_moe_encode(&m->mp, c, &L->mw, B(k->xf), T > DSV41_MOE_SMALL_T ? B(k->hb) : none, B(k->ids), B(k->rw), B(k->yr),
+                     T, k->moe, 0, B(m->h), false);
+    mmq(m, c, &L->sh_gate, B(k->hb), H, FF, B(k->sg), FF, T);
+    mmq(m, c, &L->sh_up, B(k->hb), H, FF, B(k->su), FF, T);
+    float lim = (float)CONFIG_SWIGLU_LIMIT;
+    uint32_t sp[2] = {FF, 0};
+    memcpy(&sp[1], &lim, 4);
+    DISP(c, m->p.swiglu, (FF + 255) / 256, T, 1, 256, B(k->sg), B(k->su), B(k->hc), gpu_bytes_arg(sp, sizeof sp));
+    mmq(m, c, &L->sh_down, B(k->hc), FF, H, B(k->ys), H, T);
+    uint32_t n = T * H;
+    DISP(c, m->p.add, (n + 255) / 256, 1, 1, 256, B(k->yr), B(k->ys), B(k->f), gpu_u32_arg(&n));
+}
+
+// Where a prefill writes besides the session: model_prefill's trace [layers][tn][20480] (row =
+// offset in the call), verify's streams at positions cpos into cbuf [ncpos][layers][20480] and
+// every position's logits (cb), the server's hook after each chunk.
+typedef struct {
+    sx_buffer *trace;
+    size_t tn;
+    const size_t *cpos;
+    size_t ncpos;
+    sx_buffer *cbuf;
+    Dsv41LogitsCb cb;
+    void *ctx;
+    const PrefillHook *hook;
+    bool exact; // chunks of exactly `chunk` tokens (the last shorter), not equal ones
+} PfOut;
+
+// One chunk: rows i0 .. i0 + T - 1 of the call, at positions pos0 ..; Engram rows in erh[eb];
+// the last row's logits into m->logits.
+static void enc_chunk(Model *m, DsSession *d, sx_cmd *c, uint32_t pos0, uint32_t T, int eb, const PfOut *o, size_t i0) {
+    Chunk *k = &m->ck;
+    const bool forced = m->force_on && m->fx && pos0 + T <= m->force_n;
+    const bool replay = m->replay_on && m->froutes && pos0 + T <= m->routes_n;
+    dsv41_encode_gather(&m->dp, c, &m->emb, B(k->tok), B(k->st), H, HC * T);
+    k->cand = false;
+    for (size_t l = 0; l < NLAYERS; l++) {
+        const L41 *L = &m->L[l];
+        if (forced && l > 0) {
+            copy_rows(m, c, AT(m->fx, ((size_t)pos0 * NLAYERS + l - 1) * HCW * 4), B(k->st), HCW / 4, NLAYERS * HCW / 4, HCW / 4, T);
+            copy_rows(m, c, AT(m->fpre_g, ((size_t)pos0 * NLAYERS + l - 1) * 16), B(k->fpre), 1, NLAYERS, 1, T);
+        }
+        if (L->eng >= 0)
+            for (uint32_t r0 = 0; r0 < T; r0 += CK_ENG) {
+                const uint32_t tn = MIN(CK_ENG, T - r0);
+                mmq(m, c, &L->ekv, AT(k->erh[eb], ((size_t)r0 * NENG + (size_t)L->eng) * EIN * 2), NENG * EIN, EOUT, B(k->ekv),
+                    EOUT, tn);
+                DISP(c, m->p.engram, HC, tn, 1, 256, AT(k->st, (size_t)r0 * HCW * 4), B(k->ekv), L->egate);
+            }
+        c_mixer(m, c, T, L->hca_fn, L->hca_scale, L->hca_base, k->apre, k->apost, k->acomb);
+        if (l == 0) c_cnorm(m, c, T, B(m->e0), 0, L->attn_norm, k->xa);
+        else c_cnorm(m, c, T, B(k->fpre), HC, L->attn_norm, k->xa);
+        c_attn(m, d, c, l, pos0, T);
+        c_post(m, c, T, k->apost, k->acomb);
+        c_mixer(m, c, T, L->hcf_fn, L->hcf_scale, L->hcf_base, k->fpre, k->fpost, k->fcomb);
+        c_cnorm(m, c, T, B(k->apre), HC, L->ffn_norm, k->xf);
+        c_moe(m, c, l, pos0, T, replay);
+        c_post(m, c, T, k->fpost, k->fcomb);
+        if (o && o->trace) enc_copy(m, c, B(k->st), AT(o->trace, ((size_t)l * o->tn + i0) * HCW * 4), T * HCW);
+        for (size_t j = 0; o && o->cbuf && j < o->ncpos; j++)
+            if (o->cpos[j] >= pos0 && o->cpos[j] < (size_t)pos0 + T)
+                enc_copy(m, c, AT(k->st, (o->cpos[j] - pos0) * HCW * 4), AT(o->cbuf, (j * NLAYERS + l) * HCW * 4), HCW);
+    }
+    // the last row's logits, as a decode step (f32 matvec)
+    DISP(c, m->p.cnorm, 1, 1, 1, 256, AT(k->st, (size_t)(T - 1) * HCW * 4), AT(k->fpre, (size_t)(T - 1) * 16), m->out_norm,
+         B(m->xa), gpu_u32_arg(&(uint32_t){0}));
+    enc_mv(m, c, &m->head, m->xa, m->logits);
+}
+
+// One IQ4_NL table row as half (each value d * level rounded once, as the GPU's conversion of
+// the f32 row would).
+static void iq4nl_row_h(const uint8_t *row, _Float16 *y) {
+    for (size_t b = 0; b < CONFIG_ENGRAM_DIM / 32; b++) {
+        const uint8_t *blk = row + b * 18;
+        _Float16 dh;
+        memcpy(&dh, blk, 2);
+        const float d = (float)dh;
+        for (size_t j = 0; j < 16; j++) {
+            y[b * 32 + j] = (_Float16)(d * (float)iq4nl_levels[blk[2 + j] & 15]);
+            y[b * 32 + j + 16] = (_Float16)(d * (float)iq4nl_levels[blk[2 + j] >> 4]);
+        }
+    }
+}
+
+// Both modules' Engram rows of the call's tokens i0 .. i0 + T - 1 (positions from pos_start + i0)
+// into dst [T][2][6144] half; hist0: the tokens before the call (hist0[s - 1] at pos_start - s).
+static void engram_chunk(const Model *m, _Float16 *dst, const uint32_t *tokens, size_t i0, size_t T, size_t pos_start,
+                         const uint32_t *hist0) {
+    for (size_t t = 0; t < T; t++) {
+        const size_t gi = i0 + t;
+        uint32_t hist[CONFIG_ENGRAM_NGRAM - 1];
+        for (size_t s = 1; s < CONFIG_ENGRAM_NGRAM; s++) hist[s - 1] = gi >= s ? tokens[gi - s] : hist0[s - 1 - gi];
+        for (size_t e = 0; e < NENG; e++) {
+            uint64_t ids[ECOLS];
+            engram_ids(m, e, tokens[gi], hist, pos_start + gi, ids);
+            for (size_t c = 0; c < ECOLS; c++)
+                iq4nl_row_h(m->etab + ids[c] * EROWB, dst + (t * NENG + e) * EIN + c * CONFIG_ENGRAM_DIM);
+        }
+    }
+}
+
+// Every position's logits of the chunk just run (its final streams and pre-mixes are still in the
+// chunk scratch), CK_LG rows per readback, to o->cb. Verify only (allocates its buffer once).
+static Err chunk_logits(Model *m, uint32_t pos0, uint32_t T, const PfOut *o) {
+    Chunk *k = &m->ck;
+    if (!k->lg) TRY(gpu_new_buffer(m->g, (size_t)CK_LG * VOCAB * 4, &k->lg));
+    for (uint32_t r0 = 0; r0 < T; r0 += CK_LG) {
+        const uint32_t tn = MIN(CK_LG, T - r0);
+        sx_cmd *c = sx_cmd_begin(m->g->dev);
+        if (!c) return "GpuFailed";
+        uint32_t wst = HC;
+        DISP(c, m->p.cnorm, tn, 1, 1, 256, AT(k->st, (size_t)r0 * HCW * 4), AT(k->fpre, (size_t)r0 * 16), m->out_norm, B(k->xa),
+             gpu_u32_arg(&wst));
+        dsv41_encode_mv(&m->dp, c, &m->head, B(k->xa), H, VOCAB, B(k->lg), VOCAB, tn);
+        sx_cmd_commit(c);
+        char err[512];
+        if (sx_cmd_wait(c, err, sizeof err) != 0) {
+            dbg("command buffer: %s\n", err);
+            return "GpuFailed";
+        }
+        TRY(o->cb(o->ctx, pos0 + r0, tn, gpu_floats(k->lg)));
+    }
+    return OK;
+}
+
+// Chunk lengths: the fewest chunks of at most `chunk` tokens, of equal size (exact: `chunk` tokens
+// each, the last shorter).
+static size_t chunk_len(size_t n, size_t chunk, size_t i, bool exact) {
+    if (exact) return MIN(chunk, n - i);
+    const size_t nch = (n + chunk - 1) / chunk, per = (n + nch - 1) / nch;
+    return MIN(per, n - i);
+}
+
+static Err prefill_chunks(Model *m, Session *s, const uint32_t *tokens, size_t n, size_t chunk, const PfOut *o,
+                          float **logits) {
+    DsSession *d = dss(s);
+    Chunk *k = &m->ck;
+    if (n == 0) return "EmptyPrompt";
+    chunk = MIN(MAX(chunk, (size_t)1), (size_t)k->rows);
+    const size_t pos_start = s->pos;
+    if (pos_start + n > s->cap) return "ContextFull";
+    if (d->nmask > CK_NMASK) return "ContextTooLarge";
+    for (size_t i = 0; i < n; i++)
+        if (tokens[i] >= VOCAB) return "BadToken";
+    const bool ex = o && o->exact;
+    uint32_t hist0[CONFIG_ENGRAM_NGRAM - 1];
+    memcpy(hist0, d->hist, sizeof hist0);
+    engram_chunk(m, sx_buffer_contents(k->erh[0]), tokens, 0, chunk_len(n, chunk, 0, ex), pos_start, hist0);
+    for (size_t i = 0, ci = 0; i < n; ci++) {
+        const size_t T = chunk_len(n, chunk, i, ex);
+        const uint32_t pos0 = (uint32_t)(pos_start + i);
+        const int eb = (int)(ci % 2);
+        int32_t *tk = sx_buffer_contents(k->tok);
+        for (size_t t = 0; t < T; t++)
+            for (size_t h = 0; h < HC; h++) tk[t * HC + h] = (int32_t)tokens[i + t];
+        // index lists of sources that see no compressed row in this chunk stay empty
+        memset(sx_buffer_contents(k->cnt), 0, (size_t)NIX * k->rows * 4);
+        sx_cmd *c = sx_cmd_begin(m->g->dev);
+        if (!c) return "GpuFailed";
+        enc_chunk(m, d, c, pos0, (uint32_t)T, eb, o, i);
+        sx_cmd_commit(c);
+        // the next chunk's Engram rows while the GPU runs this one
+        if (i + T < n)
+            engram_chunk(m, sx_buffer_contents(k->erh[1 - eb]), tokens, i + T, chunk_len(n, chunk, i + T, ex), pos_start, hist0);
+        char err[512];
+        if (sx_cmd_wait(c, err, sizeof err) != 0) {
+            dbg("command buffer: %s\n", err);
+            return "GpuFailed";
+        }
+        s->pos = pos0 + T;
+        if (o && o->cb) TRY(chunk_logits(m, pos0, (uint32_t)T, o));
+        i += T;
+        if (o && o->hook && o->hook->chunk_done) TRY(o->hook->chunk_done(o->hook->ctx, s->pos));
+    }
+    // the Engram history: the last three tokens read
+    for (size_t j = 0; j < CONFIG_ENGRAM_NGRAM - 1; j++) d->hist[j] = j < n ? tokens[n - 1 - j] : hist0[j - n];
     *logits = gpu_floats(m->logits);
     return OK;
 }
 
+// trace [layers][n][20480] (verify). One token (the server's last prompt token) runs as a decode
+// step.
+Err model_prefill(Model *m, Session *s, const uint32_t *tokens, size_t n, sx_buffer *trace, float **logits) {
+    if (m->pf_steps || n == 1) {
+        for (size_t t = 0; t < n; t++) TRY(step(m, s, tokens[t], trace, t, n));
+        *logits = gpu_floats(m->logits);
+        return OK;
+    }
+    const PfOut o = {.trace = trace, .tn = n};
+    return prefill_chunks(m, s, tokens, n, m->ck.rows, &o, logits);
+}
+
 Err model_prefill_with(Model *m, Session *s, const uint32_t *tokens, size_t n, sx_buffer *trace, const PrefillHook *hook,
                        float **logits) {
-    TRY(model_prefill(m, s, tokens, n, trace, logits));
-    if (hook && hook->chunk_done) TRY(hook->chunk_done(hook->ctx, s->pos));
-    return OK;
+    if (m->pf_steps || n == 1) {
+        TRY(model_prefill(m, s, tokens, n, trace, logits));
+        if (hook && hook->chunk_done) TRY(hook->chunk_done(hook->ctx, s->pos));
+        return OK;
+    }
+    const PfOut o = {.trace = trace, .tn = n, .hook = hook};
+    return prefill_chunks(m, s, tokens, n, m->ck.rows, &o, logits);
 }
+
+Err dsv41_prefill_verify(Model *m, Session *s, const uint32_t *tokens, size_t n, size_t chunk, const size_t *cpos,
+                         size_t ncpos, sx_buffer *cbuf, Dsv41LogitsCb cb, void *ctx) {
+    if (m->arch != &dsv41_arch) return "NotDeepSeekV41";
+    const PfOut o = {.cpos = cpos, .ncpos = ncpos, .cbuf = cbuf, .cb = cb, .ctx = ctx, .exact = true};
+    float *lg;
+    return prefill_chunks(m, s, tokens, n, chunk, &o, &lg);
+}
+
+size_t dsv41_chunk_rows(const Model *m) { return m->arch == &dsv41_arch ? m->ck.rows : 0; }
 
 void model_prof_init(void) {}
 void model_prof_reset(void) {}

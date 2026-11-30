@@ -46,7 +46,7 @@
     <div class="wrap">
       <a class="brand" href="/">
         <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><path d="M18.5 3 7 18h7.5L12 29l13-16h-7.8z" fill="currentColor"/></svg>
-        Saetta <span class="ver">v0.31.0</span>
+        Saetta <span class="ver">v0.32.0</span>
       </a>
       <nav class="links">
         <button class="icon-btn nav-menu" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav-pages">
@@ -111,6 +111,7 @@
 <tr><td><strong>Inkling 2 Mini</strong></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
 <tr><td><code>inkling</code></td><td><a href="https://huggingface.co/mlx-community/Inkling-2-Mini-4bit" rel="noopener">Inkling 2 Mini</a>, dense 4-bit, experts NVFP4 / MXFP8</td><td>17 GB</td><td>32 GB</td><td>prompt lookup; 1M context</td><td>Verified 79.2 ⁴</td><td>71.6 ⁴</td></tr>
 <tr><td><code>inkling-dspark</code></td><td><a href="https://huggingface.co/thinkingmachines/Inkling-2-Mini" rel="noopener">DSpark drafter</a> for <code>inkling</code></td><td>0.6 GB</td><td></td><td>opt-in, <code>SAETTA_DSPARK=1</code></td><td></td><td></td></tr>
+<tr><td><code>inkling-pi</code></td><td><a href="https://huggingface.co/harness-hub/Inkling-2-Mini-pi-adapted" rel="noopener">pi adapter</a> (LoRA, for <code>inkling</code>)</td><td>54 MB</td><td></td><td>trained to drive pi</td><td>Pro hard-51 70.6 ⁷</td><td>56.9 ⁷</td></tr>
 <tr><td><strong>Ornith-1.5</strong></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
 <tr><td><code>ornith-35b</code></td><td><a href="https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B-MLX-4bit" rel="noopener">Ornith-1.5-35B-A3B</a>, 256 experts, 8 active, 4-bit</td><td>20 GB</td><td>32 GB</td><td>prompt lookup</td><td>Verified 79.0 ⁶, Pro 59.6 ⁶</td><td>67.8 ⁶</td></tr>
 <tr><td><code>ornith-122b</code></td><td><a href="https://huggingface.co/ornith-ai/Ornith-1.5-122B-MLX-4bit" rel="noopener">Ornith-1.5-122B</a>, 256 experts, 8 active, 4-bit</td><td>70 GB</td><td>96 GB</td><td>prompt lookup</td><td>Verified 84.5 ⁶, Pro 76.9 ⁶</td><td>81.2 ⁶</td></tr></tbody></table></div>
@@ -123,7 +124,7 @@
 <li><a href="https://huggingface.co/Jackrong/Qwopus3.8-27B-Coder-Flash" rel="noopener">Jackrong</a> publishes only its own local tests for Qwopus (an MMLU-Pro subset of 1,500 questions, 93.87; 9 of 9 runs of a 3-task coding-agent test), not comparable with these.</li>
 <li><a href="https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B" rel="noopener">ornith-ai</a> (<a href="https://huggingface.co/ornith-ai/Ornith-1.5-122B" rel="noopener">122B</a>; SWE-bench with OpenHands; Terminal-Bench 2.1 with Terminus-2 for the 35B, with Claude Code for the 122B).</li>
 </ol>
-<p>n/p: not published (Qwen publishes no Terminal-Bench score for Flash-Next; the fine-tunes publish none for either).</p>
+<p>⁷ <a href="https://huggingface.co/harness-hub/Inkling-2-Mini-pi-adapted" rel="noopener">harness-hub</a> (the adapter under pi at reasoning effort high: SWE-bench Pro&#39;s hard 51 tasks, Terminal-Bench 2.1 avg@3 with 1 h per task; the base model scores 66.7 and 44.2 there, under the same setup). n/p: not published (Qwen publishes no Terminal-Bench score for Flash-Next; the fine-tunes publish none for either).</p>
 <h2 id="downloading"><a class="anchor" href="#downloading" aria-hidden="true" tabindex="-1">#</a>Downloading</h2>
 <div class="code doc-code"><div class="code-head"><span>shell</span><button class="copy" type="button">Copy</button></div><pre><code>saetta download coder            <span class="hljs-comment"># one pack</span>
 saetta download all              <span class="hljs-comment"># coder and full</span>

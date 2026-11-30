@@ -88,6 +88,10 @@ typedef struct {
     // chunk may end without changing what the chunks compute (Inkling 2: 256; the Qwen models
     // compute the same bits for chunks of PT_TAIL or more wherever they end)
     uint16_t point_align;
+    // the fewest tokens a prompt chunk next to a checkpoint keeps, before it and after it (0: PT_TAIL):
+    // chunks of fewer run other kernels, whose rounding differs from a prompt chunk's (DeepSeek-V4.1:
+    // DSV41_MOE_SMALL_T + 1 = 33, its expert kernels for 32 rows or fewer)
+    uint8_t point_tail;
 } ModelInfo;
 
 // Per-conversation restore point. next: the token after tokens (its MTP row at tokens.len pairs

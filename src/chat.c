@@ -1034,7 +1034,8 @@ static Err render_dsv41(Arena *a, const JValue *req, Buf *o) {
     for (size_t i = 0; i < nm; i++) {
         const JValue *m = msgs->arr.items[i];
         const JValue *cb = get(m, "content_blocks"), *c = get(m, "content");
-        nbmax += cb && cb->kind == J_ARRAY ? cb->arr.len : c && c->kind == J_ARRAY ? c->arr.len : 1;
+        size_t k = cb && cb->kind == J_ARRAY ? cb->arr.len : c && c->kind == J_ARRAY ? c->arr.len : 1;
+        nbmax += k ? k : 1; // a tool result writes one block even when its content array is empty
     }
     DsBlock *blocks = ARENA_ARRAY(a, DsBlock, nbmax + 1);
     size_t nb = 0;

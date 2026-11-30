@@ -23,6 +23,25 @@ TEST(chat_json_string_replaces_invalid_utf8) {
     buf_free(&b);
 }
 
+// DeepSeek-V4.1: tool results with an empty content array (each still writes one block) render
+// instead of overrunning the block array (release review 2026-11-30: BadRole, or a crash under
+// Guard Malloc).
+TEST(dsv41_tool_result_empty_array) {
+    Arena a = {0};
+    const char *body =
+        "{\"messages\":[{\"role\":\"user\",\"content\":\"x\"},"
+        "{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"c\",\"type\":\"function\","
+        "\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]},"
+        "{\"role\":\"tool\",\"tool_call_id\":\"c\",\"content\":[]},{\"role\":\"tool\",\"tool_call_id\":\"c\",\"content\":[]},"
+        "{\"role\":\"tool\",\"tool_call_id\":\"c\",\"content\":[]},{\"role\":\"tool\",\"tool_call_id\":\"c\",\"content\":[]}]}";
+    JValue *req;
+    EXPECT_OK(json_parse(&a, str(body), false, &req));
+    Str p;
+    EXPECT_OK(chat_render_as(&a, CHAT_DSV41, req, &p));
+    EXPECT(str_find(p, S("<tool_result>"), 0) >= 0);
+    arena_reset(&a);
+}
+
 // DeepSeek-V4.1: the OpenAI effort names the template does not know, mapped as llama.cpp maps them
 // (minimal: low 50, medium: the default 75, xhigh: max 100); and the effort line in thinking mode only.
 TEST(dsv41_reasoning_effort_aliases) {

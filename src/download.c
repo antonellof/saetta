@@ -122,7 +122,7 @@ const DownloadPack download_packs[DOWNLOAD_NPACKS] = {
      .rev = "06a57aba4fbae218efc9716bcdf7d6b3035331c8", .note = "Ornith-1.5-122B, 122B MoE, 4-bit, 70 GB"},
     // DeepSeek-V4.1-Flash-1017 GSQ-RCO Coder (ISTA-DASLab, MIT): the GGUF read in place (gguf_pack.h),
     // 192 of 384 experts, 72 GB of weights (96 GB Macs, fit.h) and the 111 GB Engram table read by row
-    // from the SSD; experimental (SAETTA_EXPERIMENTAL=1): prefill runs as decode steps for now
+    // from the SSD; experimental (SAETTA_EXPERIMENTAL=1)
     {.name = "deepseek-v41-coder", .title = "DeepSeek-V4.1-Flash Coder", .disk_gb = 190, .min_ram_gb = 96,
      .repo = "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF", .rev = "54229d38d588a66d1c6cff08af7b281b9326c656",
      .only = dsv41_files, .experimental = true,

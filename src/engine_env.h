@@ -21,6 +21,8 @@ static const char *const engine_env_rows[] = {
     "SAETTA_GU_SPLIT",
     "SAETTA_IX_SCORE_OLD",
     "SAETTA_INK_F16",
+    "SAETTA_DSV41_CHUNK",   // DeepSeek-V4.1 prompt chunk length (half-tile matmuls: rows differ by chunking)
+    "SAETTA_DSV41_PREFILL", // DeepSeek-V4.1 prompt path: chunks or decode steps
     "SAETTA_QN_OFF",
     "SAETTA_ED_F32",
     "SAETTA_GATHER",

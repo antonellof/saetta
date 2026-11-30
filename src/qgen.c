@@ -15,6 +15,8 @@ static const char *fx(char *buf, size_t cap, double x, int prec) {
 
 #include "attn27.h"
 #include "dsv4_moe.h"
+#include "dsv41_moe.h"
+#include "dsv41_ref_iq.h"
 #include "ops.h"
 
 const char qgen_src[] = {
@@ -456,6 +458,109 @@ static Err dsv4_bench(QgenCtx *x, FILE *out) {
     return OK;
 }
 
+// DeepSeek-V4.1-Flash routed experts (src/kernels/dsv41_moe.metal): gate_up + down of T tokens on
+// the pack's own expert blocks, reps per command buffer, each rep on other experts so that the
+// reps' weights (8 x 6 experts, 370-490 MB) exceed the system cache.
+typedef struct {
+    sx_pipeline *gu, *dn;
+    sx_buffer *G, *U, *D, *x, *ids, *rw, *h, *y;
+    uint32_t T;
+    size_t reps;
+} D41Run;
+
+static void d41_run(const void *ctx, sx_cmd *cmd) {
+    const D41Run *r = ctx;
+    const size_t np = (size_t)r->T * DSV41_MOE_TOPK;
+    for (size_t i = 0; i < r->reps; i++) {
+        const sx_arg ids = {r->ids, i * np * 4, NULL, 0};
+        sx_arg a1[] = {gpu_buf_arg(r->G), gpu_buf_arg(r->U), gpu_buf_arg(r->x), ids, gpu_buf_arg(r->h), gpu_u32_arg(&r->T)};
+        sx_cmd_dispatch(cmd, r->gu, a1, COUNT(a1), DSV41_MOE_INTER / 8, np, 64);
+        sx_arg a2[] = {gpu_buf_arg(r->D), gpu_buf_arg(r->h), ids, gpu_buf_arg(r->rw), gpu_buf_arg(r->y), gpu_u32_arg(&r->T)};
+        sx_cmd_dispatch(cmd, r->dn, a2, COUNT(a2), DSV41_MOE_DIM / 16, 1, 128);
+    }
+}
+
+// Experts [0, ne) of tensor name into a new buffer; false when the pack's shards lack it.
+static bool d41_load(QgenCtx *x, const char *name, size_t ne, bool down, uint32_t *type, sx_buffer **out, Err *err) {
+    char path[1100];
+    uint64_t off, bytes;
+    *err = OK;
+    if (!dsv41_gguf_locate(name, path, sizeof path, type, &off, &bytes)) return false;
+    const size_t n = ne * dsv41_moe_expert_bytes(*type, down);
+    if ((*err = gpu_new_buffer(&x->g, n, out))) return false;
+    FILE *f = fopen(path, "rb");
+    const bool ok = f && fseeko(f, (off_t)off, SEEK_SET) == 0 && fread(sx_buffer_contents(*out), 1, n, f) == n;
+    if (f) fclose(f);
+    if (!ok) *err = "ReadFailed";
+    return ok;
+}
+
+// Per type combination present in the pack (first layer of each: 0, 7, 10, 11, 17, 23, 38, 39),
+// time per call of gate_up + down for one token (the _t1 kernels) and for a chunk of 8 tokens over
+// 16 experts, against the DRAM bound: the distinct experts' bytes at B_gpu = 509 GB/s (docs/ceiling.md,
+// gpu-bw median). Prints nothing when the shards are absent (SAETTA_DSV41_GGUF).
+static Err dsv41_bench(QgenCtx *x, FILE *out) {
+    enum { REPS = 8, NE = 48 };
+    static const int layers[] = {0, 7, 10, 11, 17, 23, 38, 39};
+    static const double B_GPU = 509e9;
+    uint32_t seen[8][2];
+    size_t nseen = 0;
+    D41Run r = {.reps = REPS};
+    TRY(qgen_ctx_floats(x, DSV41_MOE_MAXT * DSV41_MOE_DIM, -2, 2, &r.x));
+    TRY(gpu_new_buffer(&x->g, (size_t)REPS * DSV41_MOE_MAXT * DSV41_MOE_TOPK * 4, &r.ids));
+    TRY(qgen_ctx_floats(x, DSV41_MOE_MAXT * DSV41_MOE_TOPK, 0.1f, 0.4f, &r.rw));
+    TRY(gpu_new_buffer(&x->g, (size_t)DSV41_MOE_MAXT * DSV41_MOE_TOPK * DSV41_MOE_INTER * 4, &r.h));
+    TRY(gpu_new_buffer(&x->g, (size_t)DSV41_MOE_MAXT * DSV41_MOE_DIM * 4, &r.y));
+    Err e = OK;
+    for (size_t li = 0; li < COUNT(layers) && !e; li++) {
+        char name[3][64];
+        static const char *const which[3] = {"gate", "up", "down"};
+        for (int k = 0; k < 3; k++) snprintf(name[k], sizeof name[k], "blk.%d.ffn_%s_exps.weight", layers[li], which[k]);
+        uint32_t gt, ut, dt;
+        r.G = r.U = r.D = NULL;
+        bool have = d41_load(x, name[0], NE, false, &gt, &r.G, &e);
+        have = have && d41_load(x, name[1], NE, false, &ut, &r.U, &e);
+        have = have && d41_load(x, name[2], NE, true, &dt, &r.D, &e);
+        bool dup = false;
+        for (size_t s = 0; s < nseen; s++) dup |= seen[s][0] == gt && seen[s][1] == dt;
+        if (have && !dup && nseen < COUNT(seen)) {
+            seen[nseen][0] = gt, seen[nseen][1] = dt, nseen++;
+            const double eb = (double)(2 * dsv41_moe_expert_bytes(gt, false) + dsv41_moe_expert_bytes(dt, true));
+            for (int c = 0; c < 2 && !e; c++) {
+                char kn[48];
+                r.T = c == 0 ? 1 : DSV41_MOE_MAXT;
+                dsv41_moe_kernel(gt, "gate_up", c == 0, kn, sizeof kn);
+                e = qgen_ctx_pipe(x, dsv41_moe_src, kn, &r.gu);
+                dsv41_moe_kernel(dt, "down", c == 0, kn, sizeof kn);
+                if (!e) e = qgen_ctx_pipe(x, dsv41_moe_src, kn, &r.dn);
+                if (e) break;
+                // T = 1: rep i reads experts 6i..6i+5; T = 8: rep i's tokens draw 6 of experts 16(i%3)..+15
+                uint32_t *ip = sx_buffer_contents(r.ids);
+                const size_t np = (size_t)r.T * DSV41_MOE_TOPK;
+                for (size_t i = 0; i < REPS; i++)
+                    for (size_t p = 0; p < np; p++)
+                        ip[i * np + p] = r.T == 1 ? (uint32_t)(i * 6 + p)
+                                                  : (uint32_t)(16 * (i % 3) + ((p / 6) * 5 + (p % 6) * 3) % 16);
+                const double distinct = r.T == 1 ? 6 : 16;
+                double s;
+                e = timed(&x->g, &r, d41_run, &s);
+                if (e) break;
+                const double per = s / REPS, by = distinct * eb;
+                fprintf(out, "dsv41 experts L%-2d %-7s/%-7s T=%u gate_up+down %7s us  %6s GB/s  bound %6s us (%4s%%)\n",
+                        layers[li], dsv41_iq_name(gt), dsv41_iq_name(dt), r.T, FX(per * 1e6, 2), FX(by / per / 1e9, 1),
+                        FX(by / B_GPU * 1e6, 2), FX(by / B_GPU / per * 100, 0));
+                fflush(out);
+            }
+        }
+        sx_buffer *lb[] = {r.G, r.U, r.D};
+        for (size_t i = 0; i < 3; i++)
+            if (lb[i]) sx_buffer_release(lb[i]);
+    }
+    sx_buffer *bufs[] = {r.x, r.ids, r.rw, r.h, r.y};
+    for (size_t i = 0; i < COUNT(bufs); i++) sx_buffer_release(bufs[i]);
+    return e;
+}
+
 typedef struct {
     sx_pipeline *p;
     const QgenMat *m;
@@ -778,6 +883,7 @@ Err qgen_bench(Arena *a, FILE *out) {
     if (only && strcmp(only, "plain") == 0) return plain_bench(&x, out);
     if (only && strcmp(only, "experts") == 0) return experts_bench(&x, out);
     if (only && strcmp(only, "gdn") == 0) return gdn_bench(&x, out);
+    if (only && strcmp(only, "dsv41") == 0) return dsv41_bench(&x, out);
     static const uint32_t cfgs[3][2] = {{4, 32}, {4, 64}, {5, 64}};
     static const size_t shapes[2][2] = {{6144, 2560}, {2560, 10240}}; // out x in
     sx_buffer *xb, *yb;
@@ -905,6 +1011,7 @@ Err qgen_bench(Arena *a, FILE *out) {
         }
     }
     TRY(dsv4_bench(&x, out));
+    TRY(dsv41_bench(&x, out)); // DeepSeek-V4.1-Flash experts, when the pack is present
     TRY(attn27_bench(a, out, NULL, 0)); // Qwen3.8-27B prompt attention (src/attn27.h)
     TRY(plain_bench(&x, out));          // prompt matmuls without tensor ops
     return OK;

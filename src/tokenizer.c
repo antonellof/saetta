@@ -4,6 +4,7 @@
 
 #include <stdlib.h>
 
+#include "gguf_pack.h"
 #include "json.h"
 #include "metal/shim.h"
 #include "unicode.h"
@@ -100,13 +101,60 @@ static bool json_index(const JValue *v, size_t *out) {
     return true;
 }
 
+// Groups the specials by first byte, longest first in each group (so a special that is a prefix
+// of another never wins; stable), and fills sp_first.
+static void index_specials(Tokenizer *t) {
+    Special *sp = t->specials;
+    size_t n = t->n_specials;
+    // merge sort on (first byte, longer first): stable, n log n (DeepSeek has 1,283 specials)
+    Special *tmp = xmalloc((n ? n : 1) * sizeof *tmp);
+    for (size_t w = 1; w < n; w *= 2) {
+        for (size_t lo = 0; lo < n; lo += 2 * w) {
+            size_t mid = MIN(lo + w, n), hi = MIN(lo + 2 * w, n), i = lo, j = mid, k = lo;
+            while (i < mid && j < hi) {
+                const Special *x = &sp[i], *y = &sp[j];
+                uint8_t bx = x->text.len ? (uint8_t)x->text.ptr[0] : 0, by = y->text.len ? (uint8_t)y->text.ptr[0] : 0;
+                bool take_y = by < bx || (by == bx && y->text.len > x->text.len);
+                tmp[k++] = take_y ? sp[j++] : sp[i++];
+            }
+            while (i < mid) tmp[k++] = sp[i++];
+            while (j < hi) tmp[k++] = sp[j++];
+        }
+        memcpy(sp, tmp, n * sizeof *sp);
+    }
+    free(tmp);
+    size_t k = 0;
+    for (size_t b = 0; b < 256; b++) {
+        t->sp_first[b] = (uint32_t)k;
+        while (k < n && sp[k].text.len > 0 && (uint8_t)sp[k].text.ptr[0] == b) k++;
+        if (b == 0) // empty texts (never matched) sort first, with byte 0
+            while (k < n && sp[k].text.len == 0) k++;
+    }
+    t->sp_first[256] = (uint32_t)n;
+}
+
+// Marks the specials' ids (special_id, in the arena).
+static void mark_specials(Arena *a, Tokenizer *t) {
+    t->special_id = ARENA_ARRAY(a, uint8_t, t->n_ids);
+    memset(t->special_id, 0, t->n_ids);
+    for (size_t k = 0; k < t->n_specials; k++)
+        if (t->specials[k].id < t->n_ids) t->special_id[t->specials[k].id] = 1;
+}
+
 // ---- load -----------------------------------------------------------------------
 
 Err tokenizer_load(Arena *a, const char *dir, Tokenizer *t) {
     char *path = path_join(a, dir, "tokenizer.json");
     char *bytes;
     size_t len;
-    TRY(read_file(path, (size_t)64 << 20, &bytes, &len));
+    Err e = read_file(path, (size_t)64 << 20, &bytes, &len);
+    if (e && !file_exists(path)) {
+        // a GGUF pack: the tokenizer is in its metadata (the first shard stays mapped)
+        Pack *p = ARENA_NEW(a, Pack);
+        if (gguf_pack_meta(a, dir, p)) return e;
+        return tokenizer_from_gguf(a, p, t);
+    }
+    TRY(e);
     // keep the bytes for the tokenizer's lifetime (they are not freed)
     return tokenizer_from_json(a, str_n(bytes, len), t);
 }
@@ -202,16 +250,54 @@ Err tokenizer_from_json(Arena *a, Str bytes, Tokenizer *t) {
         t->specials[k] = (Special){c->s, (uint32_t)json_get(ad, "id")->i};
         t->id_text[t->specials[k].id] = c->s;
     }
-    // Longest first, so a special that is a prefix of another never wins (stable sort).
-    for (size_t k = 1; k < t->n_specials; k++) {
-        Special x = t->specials[k];
-        size_t j = k;
-        while (j > 0 && x.text.len > t->specials[j - 1].text.len) {
-            t->specials[j] = t->specials[j - 1];
-            j--;
-        }
-        t->specials[j] = x;
+    index_specials(t);
+    mark_specials(a, t);
+    return OK;
+}
+
+Err tokenizer_from_gguf(Arena *a, const Pack *p, Tokenizer *t) {
+    Str model, pre;
+    if (!gguf_kv_str(p, "tokenizer.ggml.model", &model)) return "BadTokenizer";
+    if (!str_eqz(model, "gpt2")) return "UnsupportedModel";
+    if (!gguf_kv_str(p, "tokenizer.ggml.pre", &pre)) return "BadTokenizer";
+    // llama.cpp gives both the same three splits (src/llama-vocab.cpp, LLAMA_VOCAB_PRE_TYPE_JOYAI_LLM
+    // and _DEEPSEEK3_LLM)
+    if (!str_eqz(pre, "joyai-llm") && !str_eqz(pre, "deepseek-v3")) return "UnsupportedPreTokenizer";
+    const GgufKv *tk = gguf_kv(p, "tokenizer.ggml.tokens"), *ty = gguf_kv(p, "tokenizer.ggml.token_type"),
+                 *mg = gguf_kv(p, "tokenizer.ggml.merges");
+    Str *toks, *merges;
+    size_t n, nm;
+    if (gguf_arr_strs(a, tk, &toks, &n) || gguf_arr_strs(a, mg, &merges, &nm)) return "BadTokenizer";
+    if (n == 0 || gguf_arr_len(ty) != n) return "BadTokenizer";
+    memset(t, 0, sizeof *t);
+    t->pre = PRE_DEEPSEEK;
+    bytes_to_unicode(t->byte_cp);
+    for (int k = 0; k < 512; k++) t->cp_byte[k] = -1;
+    for (int b = 0; b < 256; b++) t->cp_byte[t->byte_cp[b]] = (int16_t)b;
+    t->n_ids = n;
+    t->id_text = toks;
+    size_t ns = 0;
+    for (size_t i = 0; i < n; i++) {
+        int64_t k;
+        if (!gguf_arr_i64(ty, i, &k)) return "BadTokenizer";
+        // llama_token_type: 1 normal, 3 control, 4 user defined; 2 unknown, 5 unused and 6 byte
+        // tokens are not in this vocabulary
+        if (k == 1) strmap_put(&t->vocab, toks[i], id_val((uint32_t)i));
+        else if (k == 3 || k == 4) ns++;
+        else return "BadTokenizer";
     }
+    t->specials = ARENA_ARRAY(a, Special, ns ? ns : 1);
+    for (size_t i = 0; i < n; i++) {
+        int64_t k;
+        gguf_arr_i64(ty, i, &k);
+        if (k != 1) t->specials[t->n_specials++] = (Special){toks[i], (uint32_t)i};
+    }
+    for (size_t r = 0; r < nm; r++) {
+        strmap_put(&t->merges, merges[r], id_val((uint32_t)r));
+        t->max_merge_key = MAX(t->max_merge_key, merges[r].len);
+    }
+    index_specials(t);
+    mark_specials(a, t);
     return OK;
 }
 
@@ -225,7 +311,8 @@ bool tokenizer_token_id(const Tokenizer *t, Str text, uint32_t *id) {
 }
 
 static const Special *special_at(const Tokenizer *t, Str s) {
-    for (size_t k = 0; k < t->n_specials; k++)
+    uint8_t b = (uint8_t)s.ptr[0];
+    for (size_t k = t->sp_first[b]; k < t->sp_first[b + 1]; k++)
         if (str_starts(s, t->specials[k].text)) return &t->specials[k];
     return NULL;
 }
@@ -233,7 +320,8 @@ static const Special *special_at(const Tokenizer *t, Str s) {
 Err tokenizer_encode(const Tokenizer *t, Str text, VecU32 *out) {
     size_t seg_start = 0, i = 0;
     while (i < text.len) {
-        if (text.ptr[i] == '<') {
+        uint8_t b = (uint8_t)text.ptr[i];
+        if (t->sp_first[b] < t->sp_first[b + 1]) {
             const Special *s = special_at(t, str_sub(text, i, text.len));
             if (s) {
                 TRY(tokenizer_encode_text(t, str_sub(text, seg_start, i), out));
@@ -378,7 +466,9 @@ Err tokenizer_encode_text(const Tokenizer *t, Str raw, VecU32 *out) {
     Err err = OK;
     size_t pos = 0;
     while (pos < text.len) {
-        size_t end = t->pre == PRE_O200K ? tokenizer_next_piece_o200k(text, pos) : tokenizer_next_piece(text, pos);
+        size_t end = t->pre == PRE_O200K      ? tokenizer_next_piece_o200k(text, pos)
+                     : t->pre == PRE_DEEPSEEK ? tokenizer_next_piece_deepseek(text, pos)
+                                              : tokenizer_next_piece(text, pos);
         word.len = 0;
         for (size_t k = pos; k < end; k++) {
             char b[4];
@@ -399,11 +489,10 @@ Err tokenizer_encode_text(const Tokenizer *t, Str raw, VecU32 *out) {
 void tokenizer_decode_append(const Tokenizer *t, uint32_t id, Buf *out) {
     if (id >= t->n_ids) return;
     Str s = t->id_text[id];
-    for (size_t k = 0; k < t->n_specials; k++)
-        if (t->specials[k].id == id) {
-            buf_addstr(out, s);
-            return;
-        }
+    if (t->special_id[id]) {
+        buf_addstr(out, s);
+        return;
+    }
     // Utf8View.initUnchecked: the text is valid UTF-8 (it came from JSON)
     size_t i = 0;
     while (i < s.len) {
@@ -422,15 +511,14 @@ void tokenizer_decode_append(const Tokenizer *t, uint32_t id, Buf *out) {
 size_t tokenizer_token_bytes(const Tokenizer *t, uint32_t id, char *out, size_t cap) {
     if (id >= t->n_ids) return 0;
     Str s = t->id_text[id];
-    for (size_t k = 0; k < t->n_specials; k++)
-        if (t->specials[k].id == id) {
-            if (s.len > cap) {
-                memcpy(out, s.ptr, cap);
-                return cap + 1;
-            }
-            memcpy(out, s.ptr, s.len);
-            return s.len;
+    if (t->special_id[id]) {
+        if (s.len > cap) {
+            memcpy(out, s.ptr, cap);
+            return cap + 1;
         }
+        memcpy(out, s.ptr, s.len);
+        return s.len;
+    }
     size_t i = 0, o = 0;
     while (i < s.len) {
         int n = utf8_seq_len((uint8_t)s.ptr[i]);
@@ -663,4 +751,102 @@ size_t tokenizer_next_piece_o200k(Str s, size_t i) {
         return e;
     }
     return i + c0.len;
+}
+
+// ---- pre-tokenizer: DeepSeek's three splits -------------------------------------------------
+// The tokenizer.json of DeepSeek-V4.1 (deepseek-ai DeepSeek-V4.1-Flash-1017 08c8657; llama.cpp
+// "joyai-llm") splits the text three times, each step on the pieces of the one before, keeping
+// both the matches and the text between them as pieces (behavior Isolated):
+//   1 \p{N}{1,3}                        numbers, in groups of three from the left
+//   2 [\x{4e00}-\x{9fa5}\x{3040}-\x{309f}\x{30a0}-\x{30ff}]+   CJK ideographs, hiragana, katakana
+//   3 B1|B2|B3|B4|B5|B6 with
+//     B1 [!"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~][A-Za-z]+   B2 [^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+
+//     B3 ` ?[\p{P}\p{S}]+[\r\n]*`   B4 \s*[\r\n]+   B5 \s+(?!\S)   B6 \s+
+// Step 3 sees each piece of step 2 alone: (?!\S) holds at a piece's end, and text that no
+// alternative matches (control and format characters not before a letter) stays a piece of its
+// own between two matches. Every piece is found from its start alone, so this is the end of the
+// piece at i, i being 0 or the end of the previous piece.
+
+static bool ds_cjk(uint32_t cp) { return (cp >= 0x4e00 && cp <= 0x9fa5) || (cp >= 0x3040 && cp <= 0x30ff); }
+static bool ds_ps(uint32_t cp) {
+    Gc g = unicode_gc(cp);
+    return g == GC_P || g == GC_S;
+}
+static bool ds_ascii_punct(uint32_t cp) { return cp > 0x20 && cp < 0x7f && ds_ps(cp); }
+static bool ds_ascii_letter(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+// [^\r\n\p{L}\p{P}\p{S}]
+static bool ds_lead(uint32_t cp) { return !is_nl(cp) && !is_l(cp) && !ds_ps(cp); }
+
+// End of step 3's match at i in s (s ends at its piece's end), or 0 when none starts there.
+static size_t ds_match(Str s, size_t i) {
+    Cp c0, c;
+    cp_at(s, i, &c0);
+    // B1
+    if (ds_ascii_punct(c0.cp) && i + 1 < s.len && ds_ascii_letter(s.ptr[i + 1])) {
+        size_t e = i + 1;
+        while (e < s.len && ds_ascii_letter(s.ptr[e])) e++;
+        return e;
+    }
+    // B2: with the lead, then without (a lead mark makes the same run)
+    if (ds_lead(c0.cp) && cp_at(s, i + c0.len, &c) && is_lm(c.cp)) return run_of(s, i + c0.len, is_lm);
+    if (is_lm(c0.cp)) return run_of(s, i, is_lm);
+    // B3
+    {
+        size_t p = s.ptr[i] == ' ' ? i + 1 : i;
+        if (cp_at(s, p, &c) && ds_ps(c.cp)) {
+            size_t e = run_of(s, p, ds_ps);
+            while (e < s.len && (s.ptr[e] == '\r' || s.ptr[e] == '\n')) e += 1;
+            return e;
+        }
+    }
+    // B4: the space run up to its last newline
+    {
+        size_t e = i, last_nl = 0;
+        bool have_nl = false;
+        while (cp_at(s, e, &c) && unicode_space(c.cp)) {
+            e += c.len;
+            if (is_nl(c.cp)) {
+                last_nl = e;
+                have_nl = true;
+            }
+        }
+        if (have_nl) return last_nl;
+    }
+    // B5, then B6
+    if (unicode_space(c0.cp)) {
+        size_t e = i, prev = i;
+        while (cp_at(s, e, &c) && unicode_space(c.cp)) {
+            prev = e;
+            e += c.len;
+        }
+        if (e == s.len) return e;
+        if (prev > i) return prev;
+        return e;
+    }
+    return 0;
+}
+
+size_t tokenizer_next_piece_deepseek(Str s, size_t i) {
+    Cp c0, c;
+    cp_at(s, i, &c0);
+    // step 1: up to three numbers
+    if (is_n(c0.cp)) {
+        size_t e = i + c0.len;
+        for (int k = 1; k < 3 && cp_at(s, e, &c) && is_n(c.cp); k++) e += c.len;
+        return e;
+    }
+    // step 2: the piece of steps 1 and 2 that holds i (a CJK run, or a run of neither)
+    bool cjk = ds_cjk(c0.cp);
+    size_t end = i + c0.len;
+    while (cp_at(s, end, &c) && !is_n(c.cp) && ds_cjk(c.cp) == cjk) end += c.len;
+    Str seg = str_sub(s, 0, end);
+    // step 3: the match at i, else the text up to the next match
+    size_t e = ds_match(seg, i);
+    if (e > 0) return e;
+    e = i + c0.len;
+    while (e < end && ds_match(seg, e) == 0) {
+        cp_at(seg, e, &c);
+        e += c.len;
+    }
+    return e;
 }

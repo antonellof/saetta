@@ -847,6 +847,14 @@ static void budget_feed(Budget *b, uint32_t t) {
     else b->waited++;
 }
 
+// What the engine writes to close the reasoning at the budget: the text the chat template puts
+// between a reply's reasoning and its answer; empty for a template the budget does not cover.
+static Str think_close_text(ChatFormat f) {
+    if (chat_is_qwen(f)) return S("\n</think>\n\n");
+    if (f == CHAT_DSV41) return S("</think>");
+    return S("");
+}
+
 // The token rule of a speculation round with a budget and no grammar: the budget's token when it
 // writes one, else the rule of the round without it (argmax, or SampleChooser's).
 typedef struct {
@@ -1339,6 +1347,7 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
     Splitter *spl = &w->split;
     spl->thinking = thinking;
     spl->inkling = model_info(e->m)->chat == CHAT_INKLING;
+    spl->dsml = model_info(e->m)->chat == CHAT_DSV41;
     spl->arena = a;
     spl->stops = stops;
     spl->n_stops = n_stops;
@@ -1386,9 +1395,9 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
     // thinking_token_budget above 0 on a reply that opens in the reasoning (Qwen chat format; 0 closed
     // it in the prompt)
     Budget bud = {0};
-    if (rn->has_budget && rn->think_budget > 0 && thinking && chat_is_qwen(model_info(e->m)->chat)) {
+    if (rn->has_budget && rn->think_budget > 0 && thinking && think_close_text(model_info(e->m)->chat).len > 0) {
         VecU32 cl = {0};
-        if (!tokenizer_encode(e->tok, S("\n</think>\n\n"), &cl) && cl.len > 0) {
+        if (!tokenizer_encode(e->tok, think_close_text(model_info(e->m)->chat), &cl) && cl.len > 0) {
             bud = (Budget){.on = true, .left = rn->think_budget, .nclose = cl.len, .tok = e->tok};
             bud.close = arena_dup(a, cl.ptr, cl.len * sizeof *cl.ptr);
         }
@@ -1547,7 +1556,9 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
         // Inkling 2: the JSON calls of its special-token blocks (toolcall_inkling)
         split_finish(spl);
         parsed = (Parsed){str_trim(buf_str(&spl->ink.content)), spl->ink.calls, spl->ink.n_calls};
-    } else
+    } else if (spl->dsml)
+        parsed = toolcall_parse_dsml(a, str_trim(split_answer(spl)), tools);
+    else
         parsed = toolcall_parse(a, str_trim(split_answer(spl)), tools);
     if (parsed.n_calls > 0) finish = "tool_calls";
     dbg("request: %zu prompt tokens (%zu reused) in %lld ms, %zu generated in %lld ms (%s tok/s, %zu passes), finish %s%s, "
@@ -2164,12 +2175,17 @@ static Err handle(Engine *e, Arena *a, Conn *c, Req *h, Str body, Fmt fmt, Work 
     if (rn.has_budget && rn.think_budget == 0 && forced.len == 0 && chat_is_qwen(model_info(e->m)->chat) &&
         str_ends(prompt, S("<think>\n")))
         prompt = str(arena_printf(a, "%.*s\n</think>\n\n", (int)prompt.len, prompt.ptr));
+    // DeepSeek-V4.1: the assistant header of chat mode ("</think>" in place of "<think>")
+    const bool dsv41 = model_info(e->m)->chat == CHAT_DSV41;
+    if (rn.has_budget && rn.think_budget == 0 && dsv41 && str_ends(prompt, S("<think>")))
+        prompt = str(arena_printf(a, "%.*s</think>", (int)(prompt.len - 7), prompt.ptr));
     // the only tokenizer error (TokenNotInVocab: byte-level BPE covers every byte) is the
     // tokenizer's, not the request's
     w->status = 500;
     TRY(tokenizer_encode(e->tok, prompt, &w->ids));
     w->status = 400;
-    bool thinking = forced.len == 0 && str_ends(prompt, S("<think>\n")) && !str_ends(prompt, S("</think>\n\n"));
+    bool thinking = forced.len == 0 && (dsv41 ? str_ends(prompt, S("<think>")) && !str_ends(prompt, S("</think>"))
+                                              : str_ends(prompt, S("<think>\n")) && !str_ends(prompt, S("</think>\n\n")));
     size_t asked = rn.max_tokens;
     Sampling sp = rn.sp;
     // SAETTA_BENCH_GREEDY=1, for benchmarks only (tools/code/session_bench.py): greedy decoding
@@ -2577,7 +2593,8 @@ static Err engine_open(Arena *arena, const char *dir, const char *const *loras, 
     }
     e->tok = tok;
     qgen_prng_init(&e->rng, (uint64_t)(int64_t)wall_ns());
-    if (chat_is_qwen(model_info(m)->chat) && !tokenizer_token_id(tok, S("</think>"), &e->think_end)) return "BadTokenizer";
+    if ((chat_is_qwen(model_info(m)->chat) || model_info(m)->chat == CHAT_DSV41) && !tokenizer_token_id(tok, S("</think>"), &e->think_end))
+        return "BadTokenizer";
     // message starts (src/chat.c writes "<|im_start|>" before each message): the checkpoints' candidates
     e->im_start = UINT32_MAX;
     if (chat_is_qwen(model_info(m)->chat) && !tokenizer_token_id(tok, S("<|im_start|>"), &e->im_start)) e->im_start = UINT32_MAX;
@@ -2598,6 +2615,17 @@ static Err engine_open(Arena *arena, const char *dir, const char *const *loras, 
     e->n_conv = 1;
     e->active = 0;
     for (size_t i = 0; i < MAX_CONV; i++) e->conv_lora[i] = -1;
+    // the model's own template defaults (DeepSeek-V4.1: reasoning effort 50), under the server's
+    // --default-chat-template-kwargs and each request's own values
+    const char *mkw = model_info(m)->chat_kwargs;
+    if (mkw) {
+        JValue *mk;
+        if (json_parse(arena, str(mkw), false, &mk) || mk->kind != J_OBJECT) return "BadKwargs";
+        if (!kwd) kwd = json_new(arena, J_OBJECT);
+        for (size_t i = 0; i < mk->obj.len; i++)
+            if (!json_get(kwd, arena_strndup(arena, mk->obj.items[i].key.ptr, mk->obj.items[i].key.len)))
+                json_put(arena, kwd, mk->obj.items[i].key, mk->obj.items[i].val);
+    }
     e->kwargs_default = kwd;
     turns_init(&e->turns);
     pthread_mutex_init(&e->feed_mu, NULL);

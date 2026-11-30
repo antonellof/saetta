@@ -17,6 +17,7 @@
 
 #include "gguf.h"
 #include "hash.h"
+#include "gguf_pack.h"
 #include "json.h"
 #include "metal/shim.h"
 #include "model.h"
@@ -47,6 +48,19 @@ static const char *const hf_files[] = {"config.json", "tokenizer.json", "tokeniz
 
 // Inkling 2 Mini's drafter: one file of the official BF16 release
 static const char *const dspark_files[] = {"mtp.safetensors", NULL};
+
+// DeepSeek-V4.1 Coder: the IQ2_XXS shards, the Engram table (the shards' missing sixth, gguf_pack.h),
+// the template and the card (not the vision projector)
+static const char *const dsv41_files[] = {"README.md",
+                                          "chat_template.jinja",
+                                          "DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf",
+                                          "expert-selection/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-IQ2_XXS.kept-experts.json",
+                                          "IQ2_XXS/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-IQ2_XXS-00001-of-00006.gguf",
+                                          "IQ2_XXS/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-IQ2_XXS-00002-of-00006.gguf",
+                                          "IQ2_XXS/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-IQ2_XXS-00003-of-00006.gguf",
+                                          "IQ2_XXS/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-IQ2_XXS-00004-of-00006.gguf",
+                                          "IQ2_XXS/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-IQ2_XXS-00005-of-00006.gguf",
+                                          NULL};
 
 const DownloadPack download_packs[DOWNLOAD_NPACKS] = {
     {.name = "coder", .title = "Qwen3.8-Flash-Next Coder", .disk_gb = 80, .min_ram_gb = 96, .repo = "mbrown-uno/Qwen3.8-Flash-Next-GSQ-RCO-Coder-MLX", .rev = "50fa68c5e9cebf53276d8eae8af594fa8b3de9e4", .note = "256 experts, pruned for code, 76 GB"},
@@ -106,13 +120,35 @@ const DownloadPack download_packs[DOWNLOAD_NPACKS] = {
      .rev = "19504d912fa8fc7622bf6b1de3db5d5d890b1f02", .note = "Ornith-1.5-35B-A3B, 35B MoE, 3B active, 4-bit, 20 GB"},
     {.name = "ornith-122b", .title = "Ornith-1.5-122B", .disk_gb = 70, .min_ram_gb = 96, .repo = "ornith-ai/Ornith-1.5-122B-MLX-4bit",
      .rev = "06a57aba4fbae218efc9716bcdf7d6b3035331c8", .note = "Ornith-1.5-122B, 122B MoE, 4-bit, 70 GB"},
+    // DeepSeek-V4.1-Flash-1017 GSQ-RCO Coder (ISTA-DASLab, MIT): the GGUF read in place (gguf_pack.h),
+    // 192 of 384 experts, 72 GB of weights (96 GB Macs, fit.h) and the 111 GB Engram table read by row
+    // from the SSD; experimental (SAETTA_EXPERIMENTAL=1): prefill runs as decode steps for now
+    {.name = "deepseek-v41-coder", .title = "DeepSeek-V4.1-Flash Coder", .disk_gb = 190, .min_ram_gb = 96,
+     .repo = "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF", .rev = "54229d38d588a66d1c6cff08af7b281b9326c656",
+     .only = dsv41_files, .experimental = true,
+     .note = "DeepSeek-V4.1-Flash Coder (experimental), 192 experts, GGUF, 72 GB + 111 GB Engram table read from the SSD"},
 };
 
 // Idle timeout of a transfer (between bytes); a stalled connection fails and is retried.
 #define IDLE_TIMEOUT_S 300.0
 
+size_t download_npacks(void) {
+    const char *x = getenv("SAETTA_EXPERIMENTAL");
+    if (x && x[0] && strcmp(x, "0") != 0) return DOWNLOAD_NPACKS;
+    size_t n = DOWNLOAD_NPACKS;
+    while (n > 0 && download_packs[n - 1].experimental) n--;
+    return n;
+}
+
+bool download_dir_has_pack(Arena *a, const char *dir) {
+    if (file_exists(path_join(a, dir, "config.json"))) return true;
+    const char *arch;
+    uint64_t hidden;
+    return gguf_pack_arch(a, dir, &arch, &hidden) == OK;
+}
+
 const DownloadPack *download_find(const char *name) {
-    for (size_t i = 0; i < DOWNLOAD_NPACKS; i++)
+    for (size_t i = 0; i < download_npacks(); i++)
         if (strcmp(download_packs[i].name, name) == 0) return &download_packs[i];
     return NULL;
 }
@@ -137,8 +173,11 @@ Err download_pack_dir(Arena *a, const DownloadPack *p, char **out) {
 }
 
 const char *download_usage(void) {
-    return "usage: saetta download [coder|full|all|27b-8bit|27b-4bit|27b-pi|27b-turbo|27b-turbo-8bit|27b-coder390|27b-coder390-8bit|27b-fable5|27b-fable5-8bit|27b-qwopus|27b-qwopus-8bit|inkling|inkling-dspark|ornith-35b|ornith-122b] [--jobs N]   (default: coder with 96 GB of memory or more, 27b-turbo with 36, 27b-4bit with 32; all = coder and "
-           "full; into $SAETTA_MODELS, default ~/Models)\n";
+    if (download_npacks() < DOWNLOAD_NPACKS)
+        return "usage: saetta download [coder|full|all|27b-8bit|27b-4bit|27b-pi|27b-turbo|27b-turbo-8bit|27b-coder390|27b-coder390-8bit|27b-fable5|27b-fable5-8bit|27b-qwopus|27b-qwopus-8bit|inkling|inkling-dspark|ornith-35b|ornith-122b] [--jobs N]   (default: coder with 96 GB of memory or more, 27b-turbo with 36, 27b-4bit with 32; all = coder and "
+               "full; into $SAETTA_MODELS, default ~/Models)\n";
+    return "usage: saetta download [coder|full|all|27b-8bit|27b-4bit|27b-pi|27b-turbo|27b-turbo-8bit|27b-coder390|27b-coder390-8bit|27b-fable5|27b-fable5-8bit|27b-qwopus|27b-qwopus-8bit|inkling|inkling-dspark|ornith-35b|ornith-122b|deepseek-v41-coder] [--jobs N]   (default: coder with 96 GB of memory or more, 27b-turbo with 36, 27b-4bit with 32; all = coder and "
+           "full; into $SAETTA_MODELS, default ~/Models; deepseek-v41-coder is experimental, listed with SAETTA_EXPERIMENTAL=1)\n";
 }
 
 typedef struct {
@@ -829,7 +868,7 @@ static int adapter_cmp(const void *x, const void *y) {
 size_t download_adapters(Arena *a, DownloadAdapter **out) {
     size_t cap = 8, n = 0;
     DownloadAdapter *v = ARENA_ARRAY(a, DownloadAdapter, cap);
-    for (size_t i = 0; i < DOWNLOAD_NPACKS; i++) {
+    for (size_t i = 0; i < download_npacks(); i++) {
         const DownloadPack *p = &download_packs[i];
         if (p->min_ram_gb || !p->lora_name) continue; // models, and Inkling's drafter (no LoRA)
         char *dir;

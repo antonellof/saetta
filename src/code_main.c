@@ -2149,11 +2149,11 @@ static CodeUiModel *list_models(Arena *a, const Run *r, size_t *n, CodeUiModel *
     const uint64_t ram = fit_ram_bytes();
     // the downloaded packs' model ids, for the adapters without a pack that fits
     const char *have_id[DOWNLOAD_NPACKS] = {0};
-    for (size_t i = 0; i < DOWNLOAD_NPACKS; i++) {
+    for (size_t i = 0; i < download_npacks(); i++) {
         const DownloadPack *p = &download_packs[i];
         if (!p->min_ram_gb) continue; // adapters are listed under their base model
         char *dir;
-        bool have = !download_pack_dir(a, p, &dir) && file_exists(path_join(a, dir, "config.json"));
+        bool have = !download_pack_dir(a, p, &dir) && download_dir_has_pack(a, dir);
         CodeUiModel m = {.provider = "saetta", .id = p->name, .name = p->title ? p->title : p->name, .reasoning = true,
                          .context_window = 204800, .pack = true, .unavailable = !have,
                          .too_big = ram && ((uint64_t)p->min_ram_gb << 30) > ram, .disk_gb = p->disk_gb, .min_ram_gb = p->min_ram_gb};
@@ -2196,7 +2196,7 @@ static CodeUiModel *list_models(Arena *a, const Run *r, size_t *n, CodeUiModel *
         // the base pack it would run on: the current one when it fits, else the first that does
         const char *then = NULL;
         for (int pass = 0; pass < 2 && !then; pass++)
-            for (size_t i = 0; i < DOWNLOAD_NPACKS && !then; i++) {
+            for (size_t i = 0; i < download_npacks() && !then; i++) {
                 const DownloadPack *p = &download_packs[i];
                 if (!have_id[i] || (ram && ((uint64_t)p->min_ram_gb << 30) > ram) || (pass == 0 && !pack_is_current(a, r, p)))
                     continue;
@@ -2730,11 +2730,11 @@ static Err open_engine(Arena *a, Run *r, const char *arg, const char *ctx, bool 
     char *dir = (char *)arg;
     if (pk) TRY(download_pack_dir(a, pk, &dir));
     // a folder given by path (saetta start code passes one): the known pack in it, for its name
-    for (size_t i = 0; !pk && i < DOWNLOAD_NPACKS; i++) {
+    for (size_t i = 0; !pk && i < download_npacks(); i++) {
         char *d;
         if (!download_pack_dir(a, &download_packs[i], &d) && !strcmp(d, dir)) pk = &download_packs[i];
     }
-    if (!file_exists(path_join(a, dir, "config.json"))) {
+    if (!download_dir_has_pack(a, dir)) {
         dbg("saetta code: no model at %s%s%s\n", dir, pk ? "; download it with: saetta download " : "", pk ? arg : "");
         return "NoModel";
     }
@@ -2859,13 +2859,13 @@ static bool ask_yes(const char *q, bool dflt) {
 
 static bool pack_here(Arena *a, const DownloadPack *p) {
     char *dir;
-    return !download_pack_dir(a, p, &dir) && file_exists(path_join(a, dir, "config.json"));
+    return !download_pack_dir(a, p, &dir) && download_dir_has_pack(a, dir);
 }
 
 // The best downloaded pack that fits this Mac (saetta start's choice), or NULL.
 static const DownloadPack *downloaded_pack(Arena *a) {
     uint64_t ram = fit_ram_bytes();
-    for (size_t i = 0; i < DOWNLOAD_NPACKS; i++) {
+    for (size_t i = 0; i < download_npacks(); i++) {
         const DownloadPack *p = &download_packs[i];
         if (!p->min_ram_gb || (ram && ((uint64_t)p->min_ram_gb << 30) > ram)) continue;
         if (pack_here(a, p)) return p;

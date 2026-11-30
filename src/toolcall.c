@@ -169,6 +169,107 @@ Parsed toolcall_parse(Arena *a, Str text, const JValue *tools) {
     return r;
 }
 
+// ---- DeepSeek-V4.1 -----------------------------------------------------------------------
+
+#define DSML "\xef\xbd\x9c" "DSML\xef\xbd\x9c"
+const Str toolcall_dsml_open = S("<" DSML " calls>");
+static const Str ds_invoke = S("<" DSML " invoke");
+static const Str ds_invoke_end = S("</" DSML " invoke>");
+static const Str ds_param = S("<" DSML " parameter");
+static const Str ds_param_end = S("</" DSML " parameter>");
+
+ptrdiff_t toolcall_dsml_start(Str text) { return str_find(text, toolcall_dsml_open, 0); }
+
+// The value of attribute key (` key="..."`) in the tag text t, without escapes (the template
+// writes names raw); false when absent or unterminated.
+static bool ds_attr(Str t, const char *key, Str *out) {
+    char pat[32];
+    int n = snprintf(pat, sizeof pat, "%s=\"", key);
+    ptrdiff_t k = str_find(t, str_n(pat, (size_t)n), 0);
+    if (k < 0) return false;
+    size_t vs = (size_t)k + (size_t)n;
+    ptrdiff_t e = str_find_char(t, '"', vs);
+    if (e < 0) return false;
+    *out = str_sub(t, vs, (size_t)e);
+    return true;
+}
+
+// The first of DSML's tags at or after p (a parameter or invoke opener, an invoke closer, the
+// calls closer), or text.len.
+static size_t ds_next_tag(Str text, size_t p) {
+    static const Str *const tags[] = {&ds_param, &ds_invoke, &ds_invoke_end};
+    size_t best = text.len;
+    for (size_t k = 0; k < COUNT(tags); k++) {
+        ptrdiff_t f = str_find(text, *tags[k], p);
+        if (f >= 0 && (size_t)f < best) best = (size_t)f;
+    }
+    ptrdiff_t f = str_find(text, S("</" DSML " calls>"), p);
+    if (f >= 0 && (size_t)f < best) best = (size_t)f;
+    return best;
+}
+
+Parsed toolcall_parse_dsml(Arena *a, Str text, const JValue *tools) {
+    ptrdiff_t s0 = toolcall_dsml_start(text);
+    if (s0 < 0) return (Parsed){text, NULL, 0};
+    VEC(Call) calls = {0};
+    VecStr seen = {0};
+    Buf args = {0};
+    size_t pos = (size_t)s0 + toolcall_dsml_open.len;
+    ptrdiff_t f;
+    while ((f = str_find(text, ds_invoke, pos)) >= 0) {
+        size_t hs = (size_t)f + ds_invoke.len;
+        ptrdiff_t he = str_find_char(text, '>', hs);
+        if (he < 0) break;
+        Str name;
+        bool named = ds_attr(str_sub(text, hs, (size_t)he), "name", &name);
+        size_t p = (size_t)he + 1;
+        size_t end = text.len;
+        ptrdiff_t ie = str_find(text, ds_invoke_end, p);
+        // the invoke's body ends at its closer, or at the next invoke when the closer is missing
+        ptrdiff_t ni = str_find(text, ds_invoke, p);
+        if (ie >= 0) end = (size_t)ie;
+        if (ni >= 0 && (size_t)ni < end) end = (size_t)ni;
+        args.len = 0;
+        seen.len = 0;
+        buf_addc(&args, '{');
+        ptrdiff_t q;
+        while ((q = str_find(str_sub(text, 0, end), ds_param, p)) >= 0) {
+            size_t ts = (size_t)q + ds_param.len;
+            ptrdiff_t te = str_find_char(str_sub(text, 0, end), '>', ts);
+            if (te < 0) break;
+            Str tag = str_sub(text, ts, (size_t)te), key, isstr = S("true");
+            size_t vs = (size_t)te + 1;
+            ptrdiff_t ve = str_find(str_sub(text, 0, end), ds_param_end, vs);
+            size_t vend = ve >= 0 ? (size_t)ve : ds_next_tag(str_sub(text, 0, end), vs);
+            p = ve >= 0 ? (size_t)ve + ds_param_end.len : vend;
+            if (!ds_attr(tag, "name", &key) || !plausible_name(key)) continue;
+            (void)ds_attr(tag, "string", &isstr);
+            bool dup = false;
+            for (size_t k = 0; k < seen.len; k++) dup = dup || str_eq(seen.ptr[k], key);
+            if (dup) continue;
+            vec_push(&seen, key);
+            if (seen.len > 1) buf_addc(&args, ',');
+            chat_json_string(&args, key);
+            buf_addc(&args, ':');
+            Str v = str_sub(text, vs, vend);
+            Kind kind = str_eqz(isstr, "false") ? KIND_JSON : param_type(tools, name, key) == KIND_JSON ? KIND_UNKNOWN : KIND_STRING;
+            typed_value(a, &args, v, kind);
+        }
+        buf_addc(&args, '}');
+        if (named && name.len > 0)
+            vec_push(&calls, ((Call){name, str_n(arena_dup(a, args.ptr, args.len + 1), args.len)}));
+        pos = ie >= 0 && (ni < 0 || ie < ni) ? (size_t)ie + ds_invoke_end.len : end;
+    }
+    Str content = str_sub(text, 0, (size_t)s0);
+    while (content.len > 0 && is_ws(content.ptr[content.len - 1])) content.len -= 1;
+    Parsed r = {content, NULL, calls.len};
+    if (calls.len) r.calls = arena_dup(a, calls.ptr, calls.len * sizeof(Call));
+    vec_free(&calls);
+    vec_free(&seen);
+    buf_free(&args);
+    return r;
+}
+
 // ---- Inkling 2 ---------------------------------------------------------------------------
 
 static const Str ink_model = S("<|message_model|>");

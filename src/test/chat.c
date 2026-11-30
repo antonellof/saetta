@@ -22,3 +22,34 @@ TEST(chat_json_string_replaces_invalid_utf8) {
     EXPECT_STR(js(&b, S("\xff\n")), S("\"\xef\xbf\xbd\\n\""));
     buf_free(&b);
 }
+
+// DeepSeek-V4.1: the OpenAI effort names the template does not know, mapped as llama.cpp maps them
+// (minimal: low 50, medium: the default 75, xhigh: max 100); and the effort line in thinking mode only.
+TEST(dsv41_reasoning_effort_aliases) {
+    Arena a = {0};
+    static const struct {
+        const char *body, *want;
+    } cases[] = {
+        {"{\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"reasoning_effort\":\"minimal\"}", "Reasoning Effort: 50 "},
+        {"{\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"reasoning_effort\":\"medium\"}", "Reasoning Effort: 75 "},
+        {"{\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"chat_template_kwargs\":{\"reasoning_effort\":\"xhigh\"}}", "Reasoning Effort: 100 "},
+        {"{\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"reasoning_effort\":42}", "Reasoning Effort: 42 "},
+    };
+    for (size_t i = 0; i < COUNT(cases); i++) {
+        JValue *req;
+        EXPECT_OK(json_parse(&a, str(cases[i].body), false, &req));
+        Str p;
+        EXPECT_OK(chat_render_as(&a, CHAT_DSV41, req, &p));
+        EXPECT(str_find(p, str(cases[i].want), 0) >= 0);
+    }
+    JValue *req;
+    EXPECT_OK(json_parse(&a, S("{\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"chat_template_kwargs\":{\"enable_thinking\":false}}"),
+                         false, &req));
+    Str p;
+    EXPECT_OK(chat_render_as(&a, CHAT_DSV41, req, &p));
+    EXPECT_STR(p, S("<\xef\xbd\x9c" "begin\xe2\x96\x81of\xe2\x96\x81sentence\xef\xbd\x9c><\xef\xbd\x9c" "User\xef\xbd\x9c>x<\xef\xbd\x9c"
+                    "Assistant\xef\xbd\x9c></think>"));
+    EXPECT_OK(json_parse(&a, S("{\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"reasoning_effort\":\"huge\"}"), false, &req));
+    EXPECT_ERR(chat_render_as(&a, CHAT_DSV41, req, &p), "BadReasoningEffort");
+    arena_reset(&a);
+}

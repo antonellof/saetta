@@ -116,6 +116,9 @@ saetta download inkling-dspark && SAETTA_DSPARK=1 saetta start code --pack inkli
 saetta download ornith-35b && saetta start code --pack ornith-35b
 saetta download ornith-122b && saetta start code --pack ornith-122b
 
+# Experimental: DeepSeek-V4.1-Flash Coder (96 GB+, 190 GB of disk), listed only with SAETTA_EXPERIMENTAL=1; prompts are read slowly for now
+SAETTA_EXPERIMENTAL=1 saetta download deepseek-v41-coder && SAETTA_EXPERIMENTAL=1 saetta start code --pack deepseek-v41-coder
+
 # Any Qwen3.8-27B GGUF, imported into a pack (the folder holds the model's config.json and tokenizer)
 saetta import my-finetune.gguf ~/Models/my-finetune && saetta start code --pack ~/Models/my-finetune
 

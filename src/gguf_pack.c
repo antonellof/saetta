@@ -467,6 +467,30 @@ Err gguf_pack_arch(Arena *a, const char *dir, const char **arch, uint64_t *hidde
     return e;
 }
 
+Err gguf_pack_meta(Arena *a, const char *dir, Pack *out) {
+    ShardList sl;
+    TRY(find_shards(a, dir, &sl));
+    size_t len;
+    const uint8_t *bytes = sx_map_file(path_join(a, dir, sl.names[0]), &len);
+    if (!bytes) return "MapFailed";
+    Shard sh;
+    Err e = parse_header(a, bytes, len, true, &sh);
+    if (e) {
+        sx_unmap_file(bytes, len);
+        return e;
+    }
+    GgufMeta *meta = ARENA_NEW(a, GgufMeta);
+    meta->kv = sh.kv;
+    meta->nkv = sh.nkv;
+    for (size_t k = 0; k < sh.nkv; k++) strmap_put(&meta->index, sh.kv[k].key, &sh.kv[k]);
+    meta->data0 = ARENA_ARRAY(a, uint64_t, 1);
+    meta->data0[0] = sh.data0;
+    *out = (Pack){.dir = dir, .nfiles = 1, .gguf = meta};
+    out->files = ARENA_ARRAY(a, MappedFile, 1);
+    out->files[0] = (MappedFile){.name = sl.names[0], .bytes = bytes, .len = len};
+    return OK;
+}
+
 // ---- metadata ---------------------------------------------------------------------------------
 
 const GgufKv *gguf_kv(const Pack *p, const char *key) {

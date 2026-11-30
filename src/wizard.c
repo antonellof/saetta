@@ -215,8 +215,8 @@ static bool exists(const char *path) {
 static bool downloaded(Arena *a, const DownloadPack *p) {
     char *dir;
     if (download_pack_dir(a, p, &dir)) return false;
-    return exists(path_join(a, dir, "config.json")) &&
-           (exists(path_join(a, dir, "model.safetensors")) || exists(path_join(a, dir, "model.safetensors.index.json")));
+    if (!exists(path_join(a, dir, "config.json"))) return download_dir_has_pack(a, dir); // a GGUF pack's shards
+    return exists(path_join(a, dir, "model.safetensors")) || exists(path_join(a, dir, "model.safetensors.index.json"));
 }
 
 // Whether `name` runs from PATH.

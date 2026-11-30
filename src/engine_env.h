@@ -37,6 +37,7 @@ static const char *const engine_env_other[] = {
     "SAETTA_QGEN_BENCH", "SAETTA_RAM_GB",      "SAETTA_SPIN",         "SAETTA_TIMING",       "SAETTA_VERIFY_DUMP",  "SAETTA_VERIFY_DUMP_FREE",
     "SAETTA_VERIFY_FREE_RUN", "SAETTA_VERIFY_LAYERS",
     "SAETTA_PREREAD",
+    "SAETTA_EXPERIMENTAL", // which download entries are listed (download.c)
     "SAETTA_MTP_FULL",
     "SAETTA_QGEN_EXPERTS",
     "SAETTA_DSV41_PACK", // qgen-bench: the DeepSeek-V4.1 pack its dense-linear rows read

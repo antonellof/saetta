@@ -65,6 +65,10 @@ Err gguf_pack_open(Arena *a, const char *dir, Pack *out);
 // gguf_pack_open, "GgufNoArchitecture".
 Err gguf_pack_arch(Arena *a, const char *dir, const char **arch, uint64_t *hidden);
 
+// The metadata alone of the GGUF pack in dir: its first shard mapped (and kept mapped), no tensors
+// (the tokenizer of `saetta tokenize` without mapping the weights). Errors: as gguf_pack_arch.
+Err gguf_pack_meta(Arena *a, const char *dir, Pack *out);
+
 // The pair key of p's metadata; NULL when absent or p is not a GGUF pack.
 const GgufKv *gguf_kv(const Pack *p, const char *key);
 // Scalars, converted: an integer or bool (non-negative for _u64), a float (f32, or f64 rounded

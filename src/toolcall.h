@@ -32,6 +32,26 @@ ptrdiff_t toolcall_start(Str text);
 // content and names point into text.
 Parsed toolcall_parse(Arena *a, Str text, const JValue *tools);
 
+// ---- DeepSeek-V4.1 -----------------------------------------------------------------------
+// DSML (the pack's chat_template.jinja; encoding/encoding.py of deepseek-ai DeepSeek-V4.1-Flash-1017
+// 08c8657, parse_tool_calls):
+//   CONTENT\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name="NAME">\n
+//   <｜DSML｜ parameter name="KEY" string="true|false">VALUE</｜DSML｜ parameter>\n...</｜DSML｜ invoke>\n
+//   ...</｜DSML｜ calls>
+// A value is written as is (no escaping, no framing newline). string="true": a string; "false":
+// JSON (a number, a boolean, an array, an object), taken as written when it parses, else kept as
+// a string. A string="true" value of a parameter the tool's schema types as non-string (integer,
+// array, ...) is read as JSON when it parses to such a value (a model that mislabels a number).
+// Lenient where the reference raises: a repeated parameter keeps its first value, a missing
+// closer ends a value at the next tag or the text's end, an invoke without a name is skipped.
+
+// Byte index of the first DSML calls opener ("<｜DSML｜ calls>") in text, or -1.
+ptrdiff_t toolcall_dsml_start(Str text);
+// The DSML opener, for a streaming split to hold back its partial tail.
+extern const Str toolcall_dsml_open;
+// Splits text (the answer after reasoning) into content and DSML tool calls; as toolcall_parse.
+Parsed toolcall_parse_dsml(Arena *a, Str text, const JValue *tools);
+
 // ---- Inkling 2 ---------------------------------------------------------------------------
 // An Inkling 2 reply is a run of blocks framed by special tokens (tokenizer_config.json
 // response_template; vLLM's unified Inkling parser, rust/src/parser/src/unified/inkling.rs at

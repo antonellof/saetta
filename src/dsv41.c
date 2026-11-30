@@ -20,8 +20,9 @@
 // Every activation is f32; the KV rows and compressed rows too (the oracle's goldens are
 // float64 rows; llama.cpp's f16 caches are not simulated).
 //
-// Not implemented: chunked prefill, speculation, sessions beyond one conversation, the
-// tokenizer and serving (docs/deepseek-v41.md steps 4-7, saetta_private).
+// Not implemented: chunked prefill, speculation, sessions beyond one conversation and prefix reuse
+// (docs/deepseek-v41.md steps 4 and 7, saetta_private). Served (tokenizer from the GGUF, the
+// template in src/chat.c, DSML tool calls in src/toolcall.c) with each request read from the start.
 #include "model.h"
 
 #include <math.h>
@@ -1059,10 +1060,12 @@ const char *model_lora_name(const Model *m, size_t i) { (void)m, (void)i; return
 size_t session_kv_elem(const Session *s) { (void)s; return 4; }
 size_t session_kv_bytes(const Session *s, size_t cap) { (void)s, (void)cap; return 0; }
 Err session_grow(Session *s, Gpu *g, size_t cap) { (void)g; return cap <= s->cap ? OK : NI; }
-Err session_save_checkpoint(Session *s, const uint32_t *toks, size_t n) { (void)s, (void)toks, (void)n; return NI; }
+// No restore points yet (docs/deepseek-v41.md step 7): the server's saves keep nothing, and as
+// session_reusable finds nothing to continue, every request starts over (session_reset).
+Err session_save_checkpoint(Session *s, const uint32_t *toks, size_t n) { (void)s, (void)toks, (void)n; return OK; }
 Err session_save_checkpoint_at(Session *s, size_t slot, const uint32_t *toks, size_t n) {
     (void)s, (void)slot, (void)toks, (void)n;
-    return NI;
+    return OK;
 }
 size_t session_reusable(Session *s, const uint32_t *prompt, size_t n) { (void)s, (void)prompt, (void)n; return 0; }
 size_t session_conv_bytes(const Session *s, size_t cap) { (void)s, (void)cap; return 0; }
@@ -1095,5 +1098,7 @@ const ModelArch dsv41_arch = MODEL_ARCH_TABLE({
     .n_eos = 1,
     .max_positions = CONFIG_MAX_POSITION_EMBEDDINGS,
     .no_spec = true,
-    .no_serve = true,
+    .chat = CHAT_DSV41,
+    // the effort ISTA-DASLab measured this pack at (its README); the template's own default is 75
+    .chat_kwargs = "{\"reasoning_effort\": 50}",
 });

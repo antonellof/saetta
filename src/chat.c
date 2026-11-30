@@ -1,4 +1,5 @@
-// Chat prompt rendering for the Qwen3.8-Flash-Next, Ornith-1.5 and Inkling 2 templates (see chat.h).
+// Chat prompt rendering for the Qwen3.8-Flash-Next, Ornith-1.5, Inkling 2 and DeepSeek-V4.1 templates (see
+// chat.h).
 #include "chat.h"
 
 #include <inttypes.h>
@@ -727,9 +728,573 @@ static Err render_inkling(Arena *a, const JValue *req, Buf *o) {
     return err;
 }
 
+// ---- DeepSeek-V4.1 -----------------------------------------------------------------------
+// The pack's chat_template.jinja (ISTA-DASLab DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF 54229d3,
+// from Unsloth's, itself the official encoding/encoding.py of deepseek-ai DeepSeek-V4.1-Flash-1017
+// 08c8657 written in jinja) as jinja2 renders it: tool messages merged into user turns as
+// <tool_result> blocks (consecutive user turns too), tool results ordered as the calls that
+// asked for them, top-level tools declared on a leading system turn, tool calls written in DSML
+// (`<｜DSML｜ invoke name="..">`, `<｜DSML｜ parameter name=".." string="true|false">`), the
+// reasoning of assistant turns after the last user turn kept (all of them when a turn declares
+// tools: drop_thinking is then off), reasoning effort as a number in the first turn. Kwargs
+// (chat_template_kwargs; enable_thinking and reasoning_effort also at the request's top level):
+// thinking_mode ("thinking", the default, or "chat"), enable_thinking, thinking, drop_thinking,
+// reasoning_effort (1 to 100, or low 50, high 75 (the default), max 100; also the OpenAI names
+// minimal, medium and xhigh, mapped as llama.cpp maps them for this template: low, the default,
+// max), response_format. Images are refused (no vision here).
+
+static const char ds_img[] = "<\xef\xbd\x9c" "deepseek_image\xef\xbd\x9c>";
+#define DS_DSML "\xef\xbd\x9c" "DSML\xef\xbd\x9c"
+static const char ds_tools_head[] =
+    "## Tools\n\nYou have access to a set of tools to help answer the user's question. You can invoke tools by writing a "
+    "\"<" DS_DSML " calls>\" block like the following:\n\n<" DS_DSML " calls>\n<" DS_DSML " invoke name=\"$TOOL_NAME\">\n<" DS_DSML
+    " parameter name=\"$PARAMETER_NAME\" string=\"true|false\">$PARAMETER_VALUE</" DS_DSML " parameter>\n...\n</" DS_DSML
+    " invoke>\n<" DS_DSML " invoke name=\"$TOOL_NAME2\">\n...\n</" DS_DSML " invoke>\n</" DS_DSML
+    " calls>\n\nString parameters should be specified as is and set `string=\"true\"`. For all other types (numbers, booleans, "
+    "arrays, objects), pass the value in JSON format and set `string=\"false\"`.\n\nIf thinking_mode is enabled (triggered by "
+    "<think>), you MUST output your complete reasoning inside <think>...</think> BEFORE any tool calls or final response.\n\n"
+    "Otherwise, output directly after </think> with tool calls or final response.\n\n### Available Tool Schemas\n\n";
+static const char ds_tools_tail[] = "\n\nYou MUST strictly follow the above defined tool name and parameter schemas to invoke tool calls.\n";
+
+typedef enum { DB_TEXT, DB_IMAGE, DB_TOOL, DB_OTHER } DsBlockKind;
+typedef struct {
+    DsBlockKind kind;
+    Str text;           // DB_TEXT: the text; DB_OTHER: the type
+    const JValue *tc;   // DB_TOOL: the result (a string, a list of parts, or NULL for "")
+    Str id;             // DB_TOOL: tool_use_id
+    size_t order;       // DB_TOOL: the index of the call it answers
+} DsBlock;
+
+typedef struct {
+    Str role;
+    const JValue *m;     // the request's message (NULL for a merged tool result or the added system turn)
+    DsBlock *b;          // user turns: their blocks
+    size_t nb;
+    const JValue *tools; // system turns: the tools they declare (NULL: none)
+    const JValue *rf;    // system turns: response_format
+} DsMsg;
+
+static bool ds_has_img(Str s) { return str_find(s, str(ds_img), 0) >= 0; }
+
+// `x or ""` for a text: absent, null or "" is "", another string itself; anything else is refused.
+static Err ds_text(const JValue *v, Str *out) {
+    if (!truthy(v)) *out = S("");
+    else if (v->kind == J_STRING) *out = v->s;
+    else return "BadContent";
+    return OK;
+}
+
+static Str ds_type(const JValue *b) { return json_strs(json_get(b, "type")); }
+
+// A content list's text: text parts and image placeholders joined by "\n\n" (other parts dropped).
+static Err ds_join_parts(const JValue *c, Buf *o) {
+    bool first = true;
+    for (size_t i = 0; i < c->arr.len; i++) {
+        const JValue *b = c->arr.items[i];
+        Str ty = ds_type(b), t;
+        if (str_eqz(ty, "text")) TRY(ds_text(json_get(b, "text"), &t));
+        else if (str_eqz(ty, "image") || str_eqz(ty, "image_url")) return "VisionUnsupported";
+        else continue;
+        if (!first) buf_adds(o, "\n\n");
+        buf_addstr(o, t);
+        first = false;
+    }
+    return OK;
+}
+
+// A message's content as the render step reads it: a string, or a list's parts joined.
+static Err ds_content(Arena *a, const JValue *c, Str *out) {
+    if (c && c->kind == J_ARRAY) {
+        Buf o = {0};
+        Err e = ds_join_parts(c, &o);
+        if (!e) *out = str_n(arena_dup(a, o.ptr ? o.ptr : "", o.len), o.len);
+        buf_free(&o);
+        return e;
+    }
+    return ds_text(c, out);
+}
+
+// User blocks from a content list (or content_blocks).
+static Err ds_blocks(const JValue *list, DsBlock *out, size_t *n) {
+    for (size_t i = 0; i < list->arr.len; i++) {
+        const JValue *b = list->arr.items[i];
+        if (b->kind != J_OBJECT) return "BadContent";
+        Str ty = ds_type(b);
+        DsBlock d = {0};
+        if (str_eqz(ty, "text")) {
+            d.kind = DB_TEXT;
+            TRY(ds_text(json_get(b, "text"), &d.text));
+        } else if (str_eqz(ty, "image") || str_eqz(ty, "image_url")) {
+            return "VisionUnsupported";
+        } else if (str_eqz(ty, "tool_result")) {
+            d.kind = DB_TOOL;
+            const JValue *c = json_get(b, "content");
+            if (c && c->kind != J_STRING && c->kind != J_ARRAY) return "BadContent";
+            d.tc = c;
+            d.id = json_strs(json_get(b, "tool_use_id"));
+        } else {
+            d.kind = DB_OTHER;
+            d.text = ty;
+        }
+        out[(*n)++] = d;
+    }
+    return OK;
+}
+
+static bool ds_real_user(const DsMsg *m) {
+    if (!m->b || m->nb == 0) return true;
+    for (size_t i = 0; i < m->nb; i++)
+        if (m->b[i].kind == DB_TEXT || m->b[i].kind == DB_IMAGE) return true;
+    return false;
+}
+
+static const JValue *ds_get(const DsMsg *m, const char *key) { return m->m ? get(m->m, key) : NULL; }
+
+// qualified_name(name, ns): "ns::name", or name alone.
+static Err ds_qname(Arena *a, Str name, const JValue *ns, Str *out) {
+    Str nss = {0};
+    bool has_ns = false;
+    if (ns && ns->kind == J_OBJECT) ns = get(ns, "name");
+    if (ns) {
+        if (ns->kind != J_STRING) return "BadTool";
+        nss = ns->s;
+        has_ns = true;
+    }
+    ptrdiff_t k = str_find(name, S("::"), 0);
+    if (k >= 0) {
+        Str pre = str_sub(name, 0, (size_t)k);
+        if (has_ns && !str_eq(nss, pre)) return "BadTool";
+        nss = pre;
+        has_ns = true;
+        name = str_sub(name, (size_t)k + 2, name.len);
+    }
+    if (str_find(name, S("::"), 0) >= 0 || (has_ns && str_find(nss, S("::"), 0) >= 0)) return "BadTool";
+    *out = has_ns ? str(arena_printf(a, "%.*s::%.*s", (int)nss.len, nss.ptr, (int)name.len, name.ptr)) : name;
+    return OK;
+}
+
+static Err ds_render_tools(Arena *a, const JValue *tools, Buf *o) {
+    if (tools->kind != J_ARRAY) return "BadTool";
+    buf_adds(o, ds_tools_head);
+    for (size_t i = 0; i < tools->arr.len; i++) {
+        const JValue *tool = tools->arr.items[i];
+        if (tool->kind != J_OBJECT) return "BadTool";
+        const JValue *fn = json_get(tool, "function") ? json_get(tool, "function") : tool;
+        if (fn->kind != J_OBJECT) return "BadTool";
+        const JValue *ns = get(tool, "namespace");
+        if (!ns) ns = get(fn, "namespace");
+        const JValue *nm = json_get(fn, "name");
+        if (!nm || nm->kind != J_STRING) return "BadTool";
+        Str qn;
+        TRY(ds_qname(a, nm->s, ns, &qn));
+        const JValue *nsd = ns && ns->kind == J_OBJECT ? get(ns, "description") : NULL;
+        if (nsd && nsd->kind != J_STRING) return "BadTool";
+        bool nsdesc = nsd && nsd->s.len > 0;
+        if (i > 0) buf_addc(o, '\n');
+        buf_addc(o, '{');
+        bool first = true;
+        for (size_t k = 0; k < fn->obj.len; k++) {
+            const JMember *e = &fn->obj.items[k];
+            if (str_eqz(e->key, "namespace")) continue;
+            if (!first) buf_adds(o, ", ");
+            first = false;
+            chat_json_string(o, e->key);
+            buf_adds(o, ": ");
+            if (str_eqz(e->key, "name")) chat_json_string(o, qn);
+            else if (str_eqz(e->key, "description") && nsdesc) {
+                Str fd;
+                TRY(ds_text(e->val, &fd));
+                chat_json_string(o, str(arena_printf(a, "%.*s\n%.*s", (int)nsd->s.len, nsd->s.ptr, (int)fd.len, fd.ptr)));
+            } else chat_to_json(o, e->val);
+        }
+        if (!json_get(fn, "description") && nsdesc) {
+            if (!first) buf_adds(o, ", ");
+            buf_adds(o, "\"description\": ");
+            chat_json_string(o, str(arena_printf(a, "%.*s\n", (int)nsd->s.len, nsd->s.ptr)));
+        }
+        buf_addc(o, '}');
+    }
+    buf_adds(o, ds_tools_tail);
+    return OK;
+}
+
+// The reasoning effort's number: an integer 1..100, its decimal spelling, low / high / max, or
+// the OpenAI names minimal (low), medium (the default) and xhigh (max). Default: high, 75.
+static Err ds_effort(const JValue *req, int *out) {
+    const JValue *e = kwarg(req, "reasoning_effort");
+    *out = 75;
+    if (!e) return OK;
+    if (e->kind == J_STRING) {
+        Str s = e->s;
+        if (str_eqz(s, "low") || str_eqz(s, "minimal")) *out = 50;
+        else if (str_eqz(s, "high") || str_eqz(s, "medium")) *out = 75;
+        else if (str_eqz(s, "max") || str_eqz(s, "xhigh")) *out = 100;
+        else {
+            // (reasoning_effort | int | string) == reasoning_effort: the canonical spelling only
+            if (s.len == 0 || s.len > 3 || (s.ptr[0] == '0')) return "BadReasoningEffort";
+            int v = 0;
+            for (size_t i = 0; i < s.len; i++) {
+                if (s.ptr[i] < '0' || s.ptr[i] > '9') return "BadReasoningEffort";
+                v = v * 10 + (s.ptr[i] - '0');
+            }
+            if (v < 1 || v > 100) return "BadReasoningEffort";
+            *out = v;
+        }
+        return OK;
+    }
+    int64_t v;
+    if (e->kind == J_INTEGER) v = e->i;
+    else if (e->kind == J_NUMBER_STRING) {
+        Str s = e->s;
+        size_t i = s.len > 0 && s.ptr[0] == '-' ? 1 : 0;
+        if (i == s.len || s.len > 4) return "BadReasoningEffort"; // a float spelling, or out of range
+        v = 0;
+        for (; i < s.len; i++) {
+            if (s.ptr[i] < '0' || s.ptr[i] > '9') return "BadReasoningEffort";
+            v = v * 10 + (s.ptr[i] - '0');
+        }
+        if (s.ptr[0] == '-') v = -v;
+    } else return "BadReasoningEffort";
+    if (v < 1 || v > 100) return "BadReasoningEffort";
+    *out = (int)v;
+    return OK;
+}
+
+// A tool call's DSML invoke block.
+static Err ds_call(Arena *a, const JValue *tc, Buf *o) {
+    if (tc->kind != J_OBJECT) return "BadToolCall";
+    const JValue *fn = json_get(tc, "function") ? json_get(tc, "function") : tc;
+    if (fn->kind != J_OBJECT) return "BadToolCall";
+    const JValue *nm = json_get(fn, "name");
+    if (!nm || nm->kind != J_STRING) return "BadToolCall";
+    const JValue *ns = get(tc, "namespace");
+    if (!truthy(ns)) ns = get(fn, "namespace");
+    Str qn;
+    if (ds_qname(a, nm->s, ns, &qn)) return "BadToolCall";
+    const JValue *args = json_get(fn, "arguments");
+    if (!args) return "BadToolCall";
+    // OpenAI sends arguments as a JSON string; the template iterates a mapping, and puts anything
+    // else under the key "arguments"
+    if (args->kind == J_STRING && args->s.len > 0) {
+        JValue *p;
+        if (json_parse(a, args->s, false, &p)) return "BadToolCall";
+        args = p;
+    }
+    buf_adds(o, "<" DS_DSML " invoke name=\"");
+    buf_addstr(o, qn);
+    buf_adds(o, "\">\n");
+    JMember one = {S("arguments"), (JValue *)args};
+    const JMember *ms = args->kind == J_OBJECT ? args->obj.items : &one;
+    size_t n = args->kind == J_OBJECT ? args->obj.len : 1;
+    for (size_t k = 0; k < n; k++) {
+        if (k > 0) buf_addc(o, '\n');
+        bool s = ms[k].val->kind == J_STRING;
+        buf_adds(o, "<" DS_DSML " parameter name=\"");
+        buf_addstr(o, ms[k].key);
+        buf_adds(o, s ? "\" string=\"true\">" : "\" string=\"false\">");
+        if (s) buf_addstr(o, ms[k].val->s);
+        else chat_to_json(o, ms[k].val);
+        buf_adds(o, "</" DS_DSML " parameter>");
+    }
+    buf_adds(o, "\n</" DS_DSML " invoke>");
+    return OK;
+}
+
+static const struct {
+    const char *task, *token;
+} ds_tasks[] = {{"action", "<\xef\xbd\x9c" "action\xef\xbd\x9c>"}, {"query", "<\xef\xbd\x9c" "query\xef\xbd\x9c>"},
+                {"authority", "<\xef\xbd\x9c" "authority\xef\xbd\x9c>"}, {"domain", "<\xef\xbd\x9c" "domain\xef\xbd\x9c>"},
+                {"title", "<\xef\xbd\x9c" "title\xef\xbd\x9c>"}, {"read_url", "<\xef\xbd\x9c" "read_url\xef\xbd\x9c>"}};
+
+static Err render_dsv41(Arena *a, const JValue *req, Buf *o) {
+    const JValue *msgs = get(req, "messages");
+    if (!msgs || msgs->kind != J_ARRAY) return "NoMessages";
+    const JValue *ctk = get(req, "chat_template_kwargs");
+    // thinking mode
+    bool thinking = true;
+    const JValue *tm = get(ctk, "thinking_mode");
+    if (tm) {
+        if (tm->kind != J_STRING || !(str_eqz(tm->s, "thinking") || str_eqz(tm->s, "chat"))) return "BadThinkingMode";
+        thinking = str_eqz(tm->s, "thinking");
+    } else if (kwarg(req, "enable_thinking")) {
+        thinking = truthy(kwarg(req, "enable_thinking"));
+    } else {
+        const JValue *th = get(ctk, "thinking");
+        if (th && th->kind != J_STRING) thinking = truthy(th);
+    }
+    const JValue *dt = get(ctk, "drop_thinking");
+    bool drop = dt ? truthy(dt) : true;
+    int budget;
+    TRY(ds_effort(req, &budget));
+    const JValue *tools = get(req, "tools");
+    const JValue *rf = get(ctk, "response_format");
+
+    // 1. tool results and consecutive user turns merged into user turns of blocks
+    size_t nm = msgs->arr.len, nbmax = 0;
+    for (size_t i = 0; i < nm; i++) {
+        const JValue *m = msgs->arr.items[i];
+        const JValue *cb = get(m, "content_blocks"), *c = get(m, "content");
+        nbmax += cb && cb->kind == J_ARRAY ? cb->arr.len : c && c->kind == J_ARRAY ? c->arr.len : 1;
+    }
+    DsBlock *blocks = ARENA_ARRAY(a, DsBlock, nbmax + 1);
+    size_t nb = 0;
+    DsMsg *M = ARENA_ARRAY(a, DsMsg, nm + 2);
+    size_t n = 1; // M[0] is kept for a leading system turn the tools may need
+    for (size_t i = 0; i < nm; i++) {
+        const JValue *m = msgs->arr.items[i];
+        if (m->kind != J_OBJECT) return "BadRole";
+        Str r = role(m);
+        const JValue *c = get(m, "content");
+        const JValue *cb = get(m, "content_blocks");
+        if (str_eqz(r, "tool") && truthy(cb) && !(c && c->kind == J_STRING)) c = cb;
+        if (c && c->kind == J_STRING && ds_has_img(c->s)) return "BadContent";
+        const JValue *rc = get(m, "reasoning_content");
+        if (!rc) rc = get(m, "thinking");
+        if (rc && rc->kind == J_STRING && ds_has_img(rc->s)) return "BadContent";
+        DsMsg *prev = n > 1 ? &M[n - 1] : NULL;
+        if (str_eqz(r, "tool")) {
+            if (c && c->kind != J_STRING && c->kind != J_ARRAY) return "BadContent";
+            DsBlock t = {.kind = DB_TOOL, .tc = c, .id = json_strs(get(m, "tool_call_id"))};
+            if (prev && prev->b) {
+                // the blocks of the turn before are the last ones written: append in place
+                blocks[nb++] = t;
+                prev->nb++;
+            } else {
+                blocks[nb] = t;
+                M[n++] = (DsMsg){.role = S("user"), .b = &blocks[nb], .nb = 1};
+                nb++;
+            }
+        } else if (str_eqz(r, "user")) {
+            size_t b0 = nb;
+            if (cb) {
+                if (cb->kind != J_ARRAY) return "BadContent";
+                TRY(ds_blocks(cb, blocks, &nb));
+            } else if (c && c->kind == J_ARRAY) {
+                TRY(ds_blocks(c, blocks, &nb));
+            } else {
+                Str t;
+                TRY(ds_text(c, &t));
+                blocks[nb++] = (DsBlock){.kind = DB_TEXT, .text = t};
+            }
+            if (prev && prev->b && !get(prev->m, "task")) {
+                // appended in place: the turn before is the last one whose blocks were written (its
+                // object stays, so a later message's "task" is not read, as dict(prev, ...) keeps prev's)
+                prev->nb += nb - b0;
+            } else {
+                M[n++] = (DsMsg){.role = r, .m = m, .b = &blocks[b0], .nb = nb - b0};
+            }
+        } else {
+            M[n++] = (DsMsg){.role = r, .m = m};
+        }
+    }
+    // top-level tools and response_format on the leading system turn (a new empty one if needed)
+    size_t start = 1;
+    if (truthy(tools) || rf) {
+        if (!(n > 1 && str_eqz(M[1].role, "system"))) {
+            M[0] = (DsMsg){.role = S("system")};
+            start = 0;
+        }
+        DsMsg *f = &M[start];
+        f->tools = truthy(ds_get(f, "tools")) ? ds_get(f, "tools") : tools;
+        f->rf = truthy(ds_get(f, "response_format")) ? ds_get(f, "response_format") : rf;
+    }
+    M += start;
+    n -= start;
+    for (size_t i = 0; i < n; i++) {
+        if (!M[i].tools && truthy(ds_get(&M[i], "tools"))) M[i].tools = ds_get(&M[i], "tools");
+        if (!M[i].rf && truthy(ds_get(&M[i], "response_format"))) M[i].rf = ds_get(&M[i], "response_format");
+    }
+
+    // 2. tool results in the order of the calls of the assistant turn before them
+    VecStr ids = {0};
+    for (size_t i = 0; i < n; i++) {
+        DsMsg *m = &M[i];
+        const JValue *tcs = str_eqz(m->role, "assistant") ? ds_get(m, "tool_calls") : NULL;
+        if (truthy(tcs)) {
+            if (tcs->kind != J_ARRAY) {
+                vec_free(&ids);
+                return "BadToolCall";
+            }
+            ids.len = 0;
+            for (size_t k = 0; k < tcs->arr.len; k++) {
+                const JValue *tc = tcs->arr.items[k];
+                const JValue *id = get(tc, "id");
+                if (!truthy(id)) id = get(get(tc, "function"), "id");
+                vec_push(&ids, truthy(id) && id->kind == J_STRING ? id->s : S(""));
+            }
+        } else if (str_eqz(m->role, "user") && m->nb > 0) {
+            size_t nt = 0;
+            for (size_t k = 0; k < m->nb; k++) {
+                DsBlock *b = &m->b[k];
+                if (b->kind != DB_TOOL) continue;
+                nt++;
+                b->order = 0;
+                for (size_t j = 0; j < ids.len; j++)
+                    if (ids.ptr[j].len > 0 && str_eq(ids.ptr[j], b->id)) b->order = j;
+            }
+            if (nt > 1 && ids.len > 0) {
+                // a stable sort of the tool results by order, put back into their slots
+                DsBlock *t = ARENA_ARRAY(a, DsBlock, nt);
+                size_t q = 0;
+                for (size_t k = 0; k < m->nb; k++)
+                    if (m->b[k].kind == DB_TOOL) t[q++] = m->b[k];
+                for (size_t x = 1; x < nt; x++) {
+                    DsBlock y = t[x];
+                    size_t j = x;
+                    while (j > 0 && t[j - 1].order > y.order) {
+                        t[j] = t[j - 1];
+                        j--;
+                    }
+                    t[j] = y;
+                }
+                q = 0;
+                for (size_t k = 0; k < m->nb; k++)
+                    if (m->b[k].kind == DB_TOOL) m->b[k] = t[q++];
+            }
+        }
+    }
+    vec_free(&ids);
+
+    // the last user turn (users and later systems, not turns of tool results alone); declared tools
+    // turn drop_thinking off
+    ptrdiff_t last_user = -1;
+    bool has_tools = false;
+    for (size_t i = 0; i < n; i++) {
+        if ((str_eqz(M[i].role, "user") || (str_eqz(M[i].role, "system") && i > 0)) && ds_real_user(&M[i])) last_user = (ptrdiff_t)i;
+        if (M[i].tools) has_tools = true;
+    }
+    bool drop_eff = drop && !has_tools;
+    if (thinking && drop_eff) {
+        // messages of other roles before the last user turn are dropped
+        static const char *const keep[] = {"user", "system", "tool", "latest_reminder", "direct_search_results", "assistant"};
+        size_t k = 0;
+        for (size_t i = 0; i < n; i++) {
+            bool kept = (ptrdiff_t)i >= last_user;
+            for (size_t j = 0; j < COUNT(keep) && !kept; j++) kept = str_eqz(M[i].role, keep[j]);
+            if (kept) M[k++] = M[i];
+        }
+        if (k != n) {
+            n = k;
+            last_user = -1;
+            for (size_t i = 0; i < n; i++)
+                if ((str_eqz(M[i].role, "user") || (str_eqz(M[i].role, "system") && i > 0)) && ds_real_user(&M[i])) last_user = (ptrdiff_t)i;
+        }
+    }
+
+    // 3. the turns
+    buf_adds(o, "<\xef\xbd\x9c" "begin\xe2\x96\x81of\xe2\x96\x81sentence\xef\xbd\x9c>");
+    for (size_t i = 0; i < n; i++) {
+        const DsMsg *m = &M[i];
+        Str r = m->role;
+        Str content = S("");
+        if (!str_eqz(r, "user")) TRY(ds_content(a, ds_get(m, "content"), &content));
+        if (i == 0) {
+            if (thinking || str_eqz(r, "system")) buf_adds(o, "<\xef\xbd\x9c" "System\xef\xbd\x9c>");
+            if (thinking)
+                buf_printf(o, "Reasoning Effort: %d (range 1-100, the higher the value, the more thorough the reasoning)\n\n", budget);
+        }
+        if (str_eqz(r, "system")) {
+            if (i > 0) buf_adds(o, "<\xef\xbd\x9c" "System\xef\xbd\x9c>");
+            buf_addstr(o, content);
+            if (m->tools) {
+                buf_adds(o, "\n\n");
+                TRY(ds_render_tools(a, m->tools, o));
+            }
+            if (m->rf) {
+                buf_adds(o, "\n\n## Response Format:\n\nYou MUST strictly adhere to the following schema to reply:\n");
+                chat_to_json(o, m->rf);
+            }
+        } else if (str_eqz(r, "user")) {
+            buf_adds(o, "<\xef\xbd\x9c" "User\xef\xbd\x9c>");
+            for (size_t k = 0; k < m->nb; k++) {
+                const DsBlock *b = &m->b[k];
+                if (k > 0) buf_adds(o, "\n\n");
+                if (b->kind == DB_TEXT) {
+                    if (ds_has_img(b->text)) return "BadContent";
+                    buf_addstr(o, b->text);
+                } else if (b->kind == DB_TOOL) {
+                    buf_adds(o, "<tool_result>");
+                    if (b->tc && b->tc->kind == J_ARRAY) {
+                        for (size_t j = 0; j < b->tc->arr.len; j++) {
+                            const JValue *s = b->tc->arr.items[j];
+                            Str ty = ds_type(s);
+                            if (j > 0) buf_adds(o, "\n\n");
+                            if (str_eqz(ty, "text")) {
+                                const JValue *tx = json_get(s, "text");
+                                if (tx && tx->kind != J_STRING) return "BadContent";
+                                Str t = tx ? tx->s : S("");
+                                if (ds_has_img(t)) return "BadContent";
+                                buf_addstr(o, t);
+                            } else if (str_eqz(ty, "image") || str_eqz(ty, "image_url")) {
+                                return "VisionUnsupported";
+                            } else {
+                                buf_adds(o, "[Unsupported ");
+                                buf_addstr(o, ty);
+                                buf_addc(o, ']');
+                            }
+                        }
+                    } else if (b->tc) {
+                        buf_addstr(o, b->tc->s);
+                    }
+                    buf_adds(o, "</tool_result>");
+                } else {
+                    buf_adds(o, "[Unsupported ");
+                    buf_addstr(o, b->text);
+                    buf_addc(o, ']');
+                }
+            }
+        } else if (str_eqz(r, "latest_reminder")) {
+            buf_adds(o, "<\xef\xbd\x9c" "latest_reminder\xef\xbd\x9c>");
+            buf_addstr(o, content);
+        } else if (str_eqz(r, "assistant")) {
+            bool prev_task = i > 0 && ds_get(&M[i - 1], "task");
+            if (thinking && !prev_task && (!drop_eff || (ptrdiff_t)i > last_user)) {
+                const JValue *rc = ds_get(m, "reasoning_content");
+                if (!rc) rc = ds_get(m, "thinking");
+                Str t;
+                TRY(ds_text(rc, &t));
+                buf_addstr(o, t);
+                buf_adds(o, "</think>");
+            }
+            buf_addstr(o, content);
+            const JValue *tcs = ds_get(m, "tool_calls");
+            if (truthy(tcs)) {
+                if (tcs->kind != J_ARRAY) return "BadToolCall";
+                buf_adds(o, "\n\n<" DS_DSML " calls>\n");
+                for (size_t k = 0; k < tcs->arr.len; k++) {
+                    if (k > 0) buf_addc(o, '\n');
+                    TRY(ds_call(a, tcs->arr.items[k], o));
+                }
+                buf_adds(o, "\n</" DS_DSML " calls>");
+            }
+            if (!truthy(ds_get(m, "wo_eos"))) buf_adds(o, "<\xef\xbd\x9c" "end\xe2\x96\x81of\xe2\x96\x81sentence\xef\xbd\x9c>");
+        } else {
+            return "BadRole";
+        }
+        // the turn's end: the assistant header after the last turn, or before an assistant turn
+        bool last = i + 1 == n;
+        if (last || str_eqz(M[i + 1].role, "assistant") || str_eqz(M[i + 1].role, "latest_reminder")) {
+            const JValue *task = ds_get(m, "task");
+            if (task) {
+                size_t k = 0;
+                while (k < COUNT(ds_tasks) && !(task->kind == J_STRING && str_eqz(task->s, ds_tasks[k].task))) k++;
+                if (k == COUNT(ds_tasks)) return "BadTask";
+                if (k == 0) buf_adds(o, thinking ? "<\xef\xbd\x9c" "Assistant\xef\xbd\x9c><think>" : "<\xef\xbd\x9c" "Assistant\xef\xbd\x9c></think>");
+                buf_adds(o, ds_tasks[k].token);
+            } else if (str_eqz(r, "user") || (str_eqz(r, "system") && i > 0)) {
+                buf_adds(o, "<\xef\xbd\x9c" "Assistant\xef\xbd\x9c>");
+                buf_adds(o, thinking && (!drop_eff || (ptrdiff_t)i >= last_user) ? "<think>" : "</think>");
+            }
+        }
+    }
+    return OK;
+}
+
 Err chat_render_as(Arena *a, ChatFormat f, const JValue *req, Str *out) {
     Buf o = {0};
-    Err err = f == CHAT_INKLING ? render_inkling(a, req, &o) : render_q(a, req, &o, f == CHAT_QWEN35 || f == CHAT_QWEN35_PY, f == CHAT_QWEN35_PY);
+    Err err = f == CHAT_INKLING ? render_inkling(a, req, &o)
+              : f == CHAT_DSV41 ? render_dsv41(a, req, &o)
+                                : render_q(a, req, &o, f == CHAT_QWEN35 || f == CHAT_QWEN35_PY, f == CHAT_QWEN35_PY);
     if (!err) *out = str_n(arena_dup(a, o.ptr ? o.ptr : "", o.len + 1), o.len);
     buf_free(&o);
     return err;

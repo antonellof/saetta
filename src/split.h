@@ -16,6 +16,9 @@ typedef struct {
     // toolcall_inkling scan over the new bytes of each token (no allocation per token; the
     // arena, set by the caller, holds the tool calls' strings), instead of the </think> split.
     bool inkling;
+    // A DeepSeek-V4.1 reply: tool calls in DSML (toolcall_parse_dsml); the reasoning also ends where
+    // a calls block opens without </think> (llama.cpp's thinking end tags for this template).
+    bool dsml;
     Arena *arena;
     InkScan ink;
     size_t stop_from; // content bytes already searched for stop strings

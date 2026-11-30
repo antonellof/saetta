@@ -47,6 +47,8 @@ static const char *const hf_files[] = {"config.json", "tokenizer.json", "tokeniz
 
 // Inkling 2 Mini's drafter: one file of the official BF16 release
 static const char *const dspark_files[] = {"mtp.safetensors", NULL};
+// a PEFT adapter at the repo's root (not the vLLM copy in vllm/ or the card's images)
+static const char *const adapter_files[] = {"adapter_config.json", "adapter_model.safetensors", "README.md", NULL};
 
 const DownloadPack download_packs[DOWNLOAD_NPACKS] = {
     {.name = "coder", .title = "Qwen3.8-Flash-Next Coder", .disk_gb = 80, .min_ram_gb = 96, .repo = "mbrown-uno/Qwen3.8-Flash-Next-GSQ-RCO-Coder-MLX", .rev = "50fa68c5e9cebf53276d8eae8af594fa8b3de9e4", .note = "256 experts, pruned for code, 76 GB"},
@@ -99,6 +101,11 @@ const DownloadPack download_packs[DOWNLOAD_NPACKS] = {
     {.name = "inkling-dspark", .title = "Inkling 2 Mini DSpark drafter", .disk_gb = 1, .min_ram_gb = 0,
      .repo = "thinkingmachines/Inkling-2-Mini", .rev = "b85c3cfa615fc413cc9af3379f491b963f3b586a", .only = dspark_files,
      .dir = "thinkingmachines/Inkling-2-Mini-DSpark", .note = "speculative decoding for inkling (DSpark block drafter), 0.6 GB"},
+    // harness-hub's pi adapter for Inkling 2 Mini (Apache-2.0): LoRA r 32 on the attention's q, k,
+    // v, o, F32, 54 MB; trained at reasoning effort high (the template's default)
+    {.name = "inkling-pi", .title = "Inkling 2 Mini pi adapter", .disk_gb = 1, .repo = "harness-hub/Inkling-2-Mini-pi-adapted",
+     .rev = "14b5b5ad446a7686eb9cc9f0accfc4e7e4cb0ec2", .only = adapter_files, .note = "LoRA adapter for the pi agent on Inkling 2 Mini, 54 MB",
+     .lora_name = "inkling-pi", .lora_base = "thinkingmachines/Inkling-2-Mini"},
     // Ornith-1.5 (ornith-ai, MIT): the official MLX conversions, affine 4-bit group 64 (routers
     // 8-bit); 19.5 GB of weights for the 35B-A3B (32 GB Macs), 69.6 GB for the 122B with its
     // unused vision tower (96 GB, fit.h). Neither carries the MTP head.
@@ -137,7 +144,7 @@ Err download_pack_dir(Arena *a, const DownloadPack *p, char **out) {
 }
 
 const char *download_usage(void) {
-    return "usage: saetta download [coder|full|all|27b-8bit|27b-4bit|27b-pi|27b-turbo|27b-turbo-8bit|27b-coder390|27b-coder390-8bit|27b-fable5|27b-fable5-8bit|27b-qwopus|27b-qwopus-8bit|inkling|inkling-dspark|ornith-35b|ornith-122b] [--jobs N]   (default: coder with 96 GB of memory or more, 27b-turbo with 36, 27b-4bit with 32; all = coder and "
+    return "usage: saetta download [coder|full|all|27b-8bit|27b-4bit|27b-pi|27b-turbo|27b-turbo-8bit|27b-coder390|27b-coder390-8bit|27b-fable5|27b-fable5-8bit|27b-qwopus|27b-qwopus-8bit|inkling|inkling-dspark|inkling-pi|ornith-35b|ornith-122b] [--jobs N]   (default: coder with 96 GB of memory or more, 27b-turbo with 36, 27b-4bit with 32; all = coder and "
            "full; into $SAETTA_MODELS, default ~/Models)\n";
 }
 

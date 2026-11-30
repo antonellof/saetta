@@ -142,6 +142,8 @@ static size_t check_meta(const Pack *pack, FILE *out) {
         {"deepseek41.engram.pad_token_id", CONFIG_ENGRAM_PAD},
         {"tokenizer.ggml.eos_token_id", CONFIG_EOS_TOKEN_ID},
         {"deepseek41.rope.scaling.original_context_length", (uint64_t)DSV41A_YARN_ORIG},
+        {"deepseek41.expert_weights_norm", 1},
+        {"deepseek41.context_length", CONFIG_MAX_POSITION_EMBEDDINGS},
     };
     size_t bad = 0;
     for (size_t i = 0; i < COUNT(u); i++) {
@@ -192,6 +194,11 @@ static size_t check_meta(const Pack *pack, FILE *out) {
             fprintf(out, "  METADATA %s differs from config_dsv41.h\n", arr[i].key);
             bad++;
         }
+    }
+    Str rt;
+    if (!gguf_kv_str(pack, "deepseek41.rope.scaling.type", &rt) || !str_eqz(rt, "yarn")) {
+        fprintf(out, "  METADATA deepseek41.rope.scaling.type: want yarn\n");
+        bad++;
     }
     static const char *const clamps[2] = {"deepseek41.swiglu_clamp_exp", "deepseek41.swiglu_clamp_shexp"};
     for (size_t i = 0; i < 2; i++) {
@@ -330,19 +337,21 @@ struct Model {
     sx_buffer *rlog, *ids, *rw, *h, *yr, *hs, *ys, *erows, *ekv, *tok;
     sx_buffer *idx, *cnt, *asc; // index lists [8][512] u32, counts [8], attention scores [64][640]
     sx_buffer *dummy, *logits;
-    // SAETTA_DSV41_FORCE=<golden dir> (verification): x_layers.f32 [T][40][4][5120], hc_pre.f32
-    // [T][40][4] and routes.u8 [40][T][6] of a golden that dumps every position; layer l > 0 of the
-    // token at t < force_n starts from the oracle's streams and pre-mix of layer l - 1, and every
-    // layer of such a token uses the oracle's experts.
+    // SAETTA_DSV41_FORCE=<golden dir> (verification): x_layers.f32 [T][40][4][5120] and hc_pre.f32
+    // [T][40][4] of a golden that dumps every position; layer l > 0 of the token at t < force_n
+    // starts from the oracle's streams and pre-mix of layer l - 1 (force_on).
+    // SAETTA_DSV41_ROUTES=<golden dir> (or FORCE): routes.u8 [40][T][6]; every layer of the token at
+    // t < routes_n uses the oracle's experts (replay_on), the weights its own scores of them.
     sx_buffer *fx, *fpre_g, *froutes;
-    size_t force_n;
-    bool force_on;
-    // SAETTA_DSV41_DEBUG=<layer>:<pos>:<file> (diagnostic): that layer's intermediates at that
-    // position written to file after the step: streams in [20480], xa, attention f, streams after
+    size_t force_n, routes_n;
+    bool force_on, replay_on;
+    // SAETTA_DSV41_DEBUG=<layer>:<pos>:<file> (diagnostic; breaks the per-token rule when set: a
+    // file write in that step): the file opened at load, that layer's intermediates at that
+    // position written to it after the step: streams in [20480], xa, attention f, streams after
     // the attention post [20480], xf, routed yr, shared ys, MoE f [5120 each], ids [6] u32, rw [6]
     sx_buffer *dbgb;
     long dbg_layer, dbg_pos;
-    const char *dbg_file;
+    FILE *dbg_file;
 };
 
 // The per-session state: the base Session first (the engine sees only it).
@@ -574,15 +583,45 @@ static Err load_engram(Arena *a, Model *m) {
     if (!t || t->dtype != DTYPE_IQ4_NL || t->rank != 2 || t->shape[1] != CONFIG_ENGRAM_DIM) return "MissingTensor";
     m->etab = pack_data(pack, t);
     m->etab_rows = t->shape[0];
-    const size_t last = COUNT(m->eoff) - 1;
-    if (m->eoff[last] + m->eprime[last] > m->etab_rows) return "Dsv41EngramMeta";
+    // every head's bucket range inside the table, the ranges in order (the oracle asserts they tile
+    // it): a row id is offset + hash % prime, so this bounds every read of the table
+    for (size_t i = 0; i < COUNT(m->eoff); i++) {
+        if (m->eoff[i] > m->etab_rows || m->eprime[i] > m->etab_rows - m->eoff[i]) return "Dsv41EngramMeta";
+        if (i && m->eoff[i] < m->eoff[i - 1] + m->eprime[i - 1]) return "Dsv41EngramMeta";
+    }
     return OK;
 }
 
-// SAETTA_DSV41_FORCE=<golden dir>: the oracle's streams, pre-mixes and routes (see Model).
+// SAETTA_DSV41_ROUTES=<golden dir>: the oracle's experts of every token (routes.u8 [40][n][6]) into
+// froutes [n][40][8].
+static Err load_routes(Model *m, const char *dir) {
+    char *rb;
+    size_t rl;
+    char path[1024];
+    snprintf(path, sizeof path, "%s/routes.u8", dir);
+    TRY(read_file(path, (size_t)1 << 30, &rb, &rl));
+    const size_t n = rl / (NLAYERS * TOPK);
+    Err e = n == 0 || rl != n * NLAYERS * TOPK ? "GoldenSizeMismatch" : OK;
+    if (!e) e = gpu_new_buffer(m->g, n * NLAYERS * 32, &m->froutes);
+    if (!e) {
+        uint32_t *r = sx_buffer_contents(m->froutes);
+        const uint8_t *src = (const uint8_t *)rb;
+        for (size_t l = 0; l < NLAYERS; l++)
+            for (size_t t = 0; t < n; t++)
+                for (size_t k = 0; k < TOPK; k++) {
+                    if (src[(l * n + t) * TOPK + k] >= NE) e = "BadExpertId";
+                    r[(t * NLAYERS + l) * 8 + k] = src[(l * n + t) * TOPK + k];
+                }
+        m->routes_n = n;
+    }
+    free(rb);
+    return e;
+}
+
+// SAETTA_DSV41_FORCE=<golden dir>: the oracle's streams and pre-mixes (see Model); its routes too.
 static Err load_force(Model *m, const char *dir) {
-    char *xb, *pb, *rb;
-    size_t xl, pl, rl;
+    char *xb, *pb;
+    size_t xl, pl;
     char path[1024];
     snprintf(path, sizeof path, "%s/x_layers.f32", dir);
     TRY(read_file(path, (size_t)1 << 33, &xb, &xl));
@@ -592,34 +631,19 @@ static Err load_force(Model *m, const char *dir) {
         free(xb);
         return e;
     }
-    snprintf(path, sizeof path, "%s/routes.u8", dir);
-    e = read_file(path, (size_t)1 << 30, &rb, &rl);
-    if (e) {
-        free(xb);
-        free(pb);
-        return e;
-    }
     const size_t n = xl / (NLAYERS * HCW * 4);
-    if (n == 0 || xl != n * NLAYERS * HCW * 4 || pl != n * NLAYERS * HC * 4 || rl != n * NLAYERS * TOPK) e = "GoldenSizeMismatch";
+    if (n == 0 || xl != n * NLAYERS * HCW * 4 || pl != n * NLAYERS * HC * 4) e = "GoldenSizeMismatch";
+    if (!e && !m->froutes) e = load_routes(m, dir);
+    if (!e && m->routes_n != n) e = "GoldenSizeMismatch";
     if (!e) e = gpu_new_buffer(m->g, xl, &m->fx);
     if (!e) e = gpu_new_buffer(m->g, n * NLAYERS * 16, &m->fpre_g);
-    if (!e) e = gpu_new_buffer(m->g, n * NLAYERS * 32, &m->froutes);
     if (!e) {
         memcpy(sx_buffer_contents(m->fx), xb, xl);
         memcpy(sx_buffer_contents(m->fpre_g), pb, pl);
-        uint32_t *r = sx_buffer_contents(m->froutes); // [T][40][8]
-        const uint8_t *src = (const uint8_t *)rb;     // [40][T][6]
-        for (size_t l = 0; l < NLAYERS; l++)
-            for (size_t t = 0; t < n; t++)
-                for (size_t k = 0; k < TOPK; k++) {
-                    if (src[(l * n + t) * TOPK + k] >= NE) e = "BadExpertId";
-                    r[(t * NLAYERS + l) * 8 + k] = src[(l * n + t) * TOPK + k];
-                }
         m->force_n = n;
     }
     free(xb);
     free(pb);
-    free(rb);
     return e;
 }
 
@@ -652,13 +676,19 @@ Err model_load(Arena *a, const Pack *pack, Gpu *g, Model **out) {
         char *e1, *e2;
         m->dbg_layer = strtol(dd, &e1, 10);
         m->dbg_pos = *e1 == ':' ? strtol(e1 + 1, &e2, 10) : -1;
-        m->dbg_file = *e1 == ':' && *e2 == ':' ? e2 + 1 : NULL;
+        m->dbg_file = *e1 == ':' && *e2 == ':' ? fopen(e2 + 1, "wb") : NULL;
+        if (*e1 == ':' && *e2 == ':' && !m->dbg_file) return "OpenFailed";
         if (m->dbg_file) TRY(gpu_new_buffer(g, (2 * HCW + 6 * H + 16 + TOPK * FF) * 4, &m->dbgb));
+    }
+    const char *rd = getenv("SAETTA_DSV41_ROUTES");
+    if (rd && *rd) {
+        TRY(load_routes(m, rd));
+        m->replay_on = true;
     }
     const char *fd = getenv("SAETTA_DSV41_FORCE");
     if (fd && *fd) {
         TRY(load_force(m, fd));
-        m->force_on = true;
+        m->force_on = m->replay_on = true;
         dbg("model: SAETTA_DSV41_FORCE: the oracle's layer inputs and experts from %s for the first %zu positions\n", fd,
             m->force_n);
     }
@@ -842,6 +872,7 @@ static Err step(Model *m, Session *s, uint32_t token, sx_buffer *trace, size_t t
     if (pos >= s->cap) return "ContextFull";
     if (token >= VOCAB) return "BadToken";
     const bool forced = m->force_on && m->fx && pos < m->force_n;
+    const bool replay = m->replay_on && m->froutes && pos < m->routes_n;
     // host inputs: the token (4 copies: one embedding row per stream), the Engram rows, the
     // index-list counts of sources that see no compressed row yet
     int32_t *tk = sx_buffer_contents(m->tok);
@@ -872,7 +903,7 @@ static Err step(Model *m, Session *s, uint32_t token, sx_buffer *trace, size_t t
         if (dbg) enc_copy(m, c, B(m->st), AT(m->dbgb, (HCW + 2 * H) * 4), HCW);
         enc_mixer(m, c, L->hcf_fn, L->hcf_scale, L->hcf_base, m->fpre, m->fpost, m->fcomb);
         enc_cnorm(m, c, m->apre, L->ffn_norm, m->xf);
-        enc_moe(m, c, l, (uint32_t)pos, forced);
+        enc_moe(m, c, l, (uint32_t)pos, replay);
         if (dbg) {
             enc_copy(m, c, B(m->xf), AT(m->dbgb, (2 * HCW + 2 * H) * 4), H);
             enc_copy(m, c, B(m->yr), AT(m->dbgb, (2 * HCW + 3 * H) * 4), H);
@@ -893,12 +924,11 @@ static Err step(Model *m, Session *s, uint32_t token, sx_buffer *trace, size_t t
         dbg("command buffer: %s\n", err);
         return "GpuFailed";
     }
+    // diagnostic only: this write (a syscall in step) breaks the per-token rule, and happens only
+    // with SAETTA_DSV41_DEBUG set, at the one position it names
     if (m->dbgb && (long)pos == m->dbg_pos) {
-        FILE *f = fopen(m->dbg_file, "wb");
-        if (f) {
-            fwrite(sx_buffer_contents(m->dbgb), 1, sx_buffer_length(m->dbgb), f);
-            fclose(f);
-        }
+        fwrite(sx_buffer_contents(m->dbgb), 1, sx_buffer_length(m->dbgb), m->dbg_file);
+        fflush(m->dbg_file);
     }
     for (size_t k = CONFIG_ENGRAM_NGRAM - 2; k > 0; k--) d->hist[k] = d->hist[k - 1];
     d->hist[0] = token;
@@ -932,8 +962,11 @@ void model_prof_reset(void) {}
 void model_prof_report(size_t tokens) { (void)tokens; }
 
 size_t dsv41_force_positions(const Model *m) { return m->arch == &dsv41_arch ? m->force_n : 0; }
-void dsv41_set_force(Model *m, bool on) {
-    if (m->arch == &dsv41_arch) m->force_on = on && m->fx;
+size_t dsv41_route_positions(const Model *m) { return m->arch == &dsv41_arch ? m->routes_n : 0; }
+void dsv41_set_mode(Model *m, bool force, bool replay) {
+    if (m->arch != &dsv41_arch) return;
+    m->force_on = force && m->fx;
+    m->replay_on = replay && m->froutes;
 }
 
 void dsv41_last_routes(const Model *m, uint32_t out[NLAYERS * TOPK]) {

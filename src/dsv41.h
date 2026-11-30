@@ -9,11 +9,16 @@
 
 #include "model.h"
 
-// Positions the forced data covers (0: none loaded).
+// With SAETTA_DSV41_ROUTES=<golden dir> (any golden; FORCE implies it) the model reads only the
+// oracle's expert choices (routes.u8) of every token: replay.
+//
+// Positions the forced streams and the replayed routes cover (0: none loaded).
 size_t dsv41_force_positions(const Model *m);
-// Forced mode on (the default once loaded) or off (free run on the engine's own streams and
-// experts).
-void dsv41_set_force(Model *m, bool on);
+size_t dsv41_route_positions(const Model *m);
+// force: layer inputs from the oracle's streams; replay: the oracle's experts (each only where
+// loaded). Both on after load when loaded; both off: the free run on the engine's own streams
+// and experts.
+void dsv41_set_mode(Model *m, bool force, bool replay);
 // The experts the routers used at the last step, [40][6] in selection order.
 void dsv41_last_routes(const Model *m, uint32_t out[40 * 6]);
 

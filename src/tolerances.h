@@ -190,13 +190,30 @@
 //   every argmax outside near ties equal. A wiring error moves a layer by 1e-2 or more.
 #define TOL_DSV41_FORCE_LAYER_REL 5e-5f // f32
 #define TOL_DSV41_FORCE_KL 1e-9         // f64
-// - functional (free run on the engine's own experts): greedy argmax agreement outside near ties
-//   (TOL_ARGMAX_MARGIN), gated from TOL_DSV41_AGREE_MIN_POSITIONS such positions. Measured 1459 of
-//   1459 on the 1,500-token golden (and 41 of 41 near ties; KL worst 9.2e-12), with 8 of 60,000
-//   router sets different from the oracle's, all at margins under 1e-3; such a flip can move the
-//   tokens after it, so 0.99 rather than 1.
+// - replay (every golden: the engine's own streams through every layer and token, on the oracle's
+//   experts, so no router flips): worst relative L2 of a layer's streams at the dumped positions
+//   and worst logits KL. Measured 1.8e-5 (24 tokens, layer 39 at position 9, as above) and 8.5e-6
+//   (1,500 tokens), KL 9.2e-12 on both, so 1e-4 and 1e-9; every argmax outside near ties equal.
+//   On the long golden this is the gate of the indexer's scores, the top-512 selection and the
+//   window's wrap: injected faults (2026-11-30) fail it with 38 to 40 layers above the bound and KL
+//   above 1e-9 (visible rows off by one either way: KL 5.8e-3 and 9.8e-1; 127 window keys instead
+//   of 128: KL 2.5e-3). Top-512 ties taken from the higher index pass both goldens (no tie at the
+//   512th score in them); the unit tests dsv41_attn_topk and dsv41_attn_cand catch that one.
+#define TOL_DSV41_REPLAY_LAYER_REL 1e-4f // f32
+#define TOL_DSV41_REPLAY_KL 1e-9         // f64
+// - functional (free run on the engine's own experts, as served): greedy argmax agreement outside
+//   near ties (TOL_ARGMAX_MARGIN), gated from TOL_DSV41_AGREE_MIN_POSITIONS such positions, and a
+//   loose worst KL. Measured 1459 of 1459 on the 1,500-token golden (41 of 41 near ties; KL worst
+//   9.2e-12), with 8 of 60,000 router sets different from the oracle's, all at margins under 1e-3
+//   and none moving a dumped position. What one flip costs (injected, 2026-11-30): the 6th expert
+//   swapped for the 7th at layer 15 of a dumped token (margin 8e-5) moves that token's layers
+//   15-39 by 5e-3 to 1.4e-2 (KL 3.2e-9); at layer 1 of token 20 (margin 9e-4) it changes the
+//   trajectory: 3,024 router sets differ after it, drift up to 9e-2 at later dumped positions,
+//   KL 2.3e-2, argmax 1455 of 1459. So no drift gate here, KL at most 5e-2 (one early flip, with
+//   2x), argmax 0.99.
 #define TOL_DSV41_ARGMAX_AGREE 0.99 // f64
 #define TOL_DSV41_AGREE_MIN_POSITIONS 1000
+#define TOL_DSV41_FREE_KL 5e-2 // f64
 
 // Qwen3.8-27B prompt attention on the accelerators (src/kernels/dense_attn.metal attn_fl_6_q8),
 // GPU against attn27_ref with the kernel's roundings mirrored (half q, each probability

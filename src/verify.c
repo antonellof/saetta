@@ -320,8 +320,14 @@ static Err verify_dsv4(Arena *a, FILE *out, const Pack *pack, const char *pack_d
 // - forced, on a golden that dumps every position (SAETTA_DSV41_FORCE): each layer from the
 //   oracle's own input streams and lagged pre-mix, with the oracle's experts; per layer the worst
 //   relative L2 error of its output streams over the positions (TOL_DSV41_FORCE_LAYER_REL), the
-//   worst logits KL (TOL_DSV41_FORCE_KL), every greedy argmax outside near ties equal; prefill
-//   (successive decode steps) bit-identical to decode;
+//   worst logits KL (TOL_DSV41_FORCE_KL), every greedy argmax outside near ties equal;
+// - replay, on every golden: the engine's own streams with the oracle's experts, per-layer drift
+//   (TOL_DSV41_REPLAY_LAYER_REL), KL and argmax;
+// - the chunked prefill (what serve runs on a prompt) in the forced and replay modes, in exact
+//   chunks of 7, 100 and 333 tokens (odd boundaries split ratio-2 pairs; chunks shorter than the
+//   128-row window) and the model's chunk size: per layer against the oracle and against the
+//   decode pass on the same experts, KL and argmax (TOL_DSV41_PREFILL_*); run twice, bit-identical;
+//   and a functional chunked pass under the free run's gates;
 // - functional, on every golden (free run, the engine's own streams and experts): greedy argmax
 //   agreement outside near ties (TOL_DSV41_ARGMAX_AGREE, gated from TOL_DSV41_AGREE_MIN_POSITIONS
 //   such positions), KL at the dumped positions, per-layer drift and the routers' differences
@@ -346,8 +352,10 @@ typedef struct {
     size_t route_diff, route_diff_near; // free run: layer-token sets differing from the oracle's (near: margin < 1e-3)
 } D41Run;
 
+// keep_x, keep_lg (may be NULL): the streams [npos][layers][width] and logits [npos][vocab] at
+// the dumped positions, for the chunked prefill's comparison with decode.
 static Err d41_pass(Arena *a, FILE *out, Model *m, Session *s, const DsGolden *G, const uint8_t *routes, const float *margins,
-                    bool forced, bool replay, D41Run *r) {
+                    bool forced, bool replay, D41Run *r, float *keep_x, float *keep_lg) {
     const size_t L = G->layers, W = G->width, V = G->vocab;
     float *trace = ARENA_ARRAY(a, float, L * W);
     r->worst = ARENA_ARRAY(a, double, L);
@@ -397,6 +405,8 @@ static Err d41_pass(Arena *a, FILE *out, Model *m, Session *s, const DsGolden *G
             r->worst_kl = fmax(r->worst_kl, k);
             r->sum_kl += k;
             if (df) fwrite(trace, sizeof(float), L * W, df);
+            if (keep_x) memcpy(keep_x + pi * L * W, trace, L * W * sizeof(float));
+            if (keep_lg) memcpy(keep_lg + pi * V, logits, V * sizeof(float));
         }
         const JValue *ref = G->top2->arr.items[t];
         const size_t best = argmax_scan(logits, V), want = (size_t)json_get(ref, "argmax")->i;
@@ -453,6 +463,129 @@ static Err read_u8(Arena *a, const char *dir, const char *name, size_t n, const 
     return OK;
 }
 
+// ---- the chunked prefill (dsv41_prefill_verify), what serve runs on a prompt --------------------
+
+typedef struct {
+    const DsGolden *G;
+    const size_t *pidx;  // [ntok]: the dumped index of a position, npos if none
+    const float *dec_lg; // decode's logits at the dumped positions (the same experts), or NULL
+    D41Run *r;
+    double dec_kl;       // worst KL(decode || chunked) at the dumped positions
+    FILE *out;
+} D41ChunkCtx;
+
+static Err d41_chunk_logits(void *ctx, size_t pos0, size_t T, const float *logits) {
+    D41ChunkCtx *x = ctx;
+    const DsGolden *G = x->G;
+    const size_t V = G->vocab;
+    char b1[64];
+    for (size_t t = 0; t < T; t++) {
+        const size_t pos = pos0 + t;
+        if (pos >= G->ntok) return "GoldenSizeMismatch";
+        const float *lg = logits + t * V;
+        const size_t pi = x->pidx[pos];
+        if (pi < G->npos) {
+            const double k = kl(G->ls + pi * V, lg, V);
+            x->r->worst_kl = fmax(x->r->worst_kl, k);
+            x->r->sum_kl += k;
+            if (x->dec_lg) x->dec_kl = fmax(x->dec_kl, kl(x->dec_lg + pi * V, lg, V));
+        }
+        const JValue *ref = G->top2->arr.items[pos];
+        const size_t best = argmax_scan(lg, V), want = (size_t)json_get(ref, "argmax")->i;
+        const double margin = jf(json_get(ref, "top1")) - jf(json_get(ref, "top2"));
+        if (margin < TOL_ARGMAX_MARGIN) {
+            x->r->ties++;
+            x->r->tie_agree += best == want;
+        } else {
+            x->r->nontie++;
+            x->r->agree += best == want;
+            if (best != want) {
+                fmt_fixed(b1, sizeof b1, margin, 4);
+                fprintf(x->out, "argmax differs at position %zu: engine %zu, reference %zu (margin %s)\n", pos, best, want, b1);
+            }
+        }
+    }
+    return OK;
+}
+
+// The golden's prompt through the chunked prefill in chunks of `chunk` tokens: per-layer error of
+// the streams at the dumped positions against the oracle (r) and, with dec_x / dec_lg, against
+// decode's streams and logits on the same experts (dec_rel [layers] worst, *dec_kl worst).
+static Err d41_chunk_pass(Arena *a, FILE *out, Model *m, Session *s, Gpu *g, const DsGolden *G, size_t chunk, bool forced,
+                          bool replay, const float *dec_x, const float *dec_lg, D41Run *r, double *dec_rel, double *dec_kl) {
+    const size_t L = G->layers, W = G->width;
+    r->worst = ARENA_ARRAY(a, double, L);
+    r->sum = ARENA_ARRAY(a, double, L);
+    r->worst_pos = ARENA_ARRAY(a, size_t, L);
+    for (size_t li = 0; li < L; li++) r->worst[li] = r->sum[li] = 0, r->worst_pos[li] = 0, dec_rel[li] = 0;
+    uint32_t *tokens = ARENA_ARRAY(a, uint32_t, G->ntok);
+    size_t *pidx = ARENA_ARRAY(a, size_t, G->ntok), *cpos = ARENA_ARRAY(a, size_t, G->npos);
+    for (size_t t = 0; t < G->ntok; t++) tokens[t] = (uint32_t)G->toks->arr.items[t]->i, pidx[t] = G->npos;
+    for (size_t i = 0; i < G->npos; i++) {
+        cpos[i] = (size_t)G->poss->arr.items[i]->i;
+        if (cpos[i] >= G->ntok) return "GoldenPositions";
+        pidx[cpos[i]] = i;
+    }
+    sx_buffer *cb;
+    TRY(gpu_new_buffer(g, G->npos * L * W * 4, &cb));
+    session_reset(s);
+    dsv41_set_mode(m, forced, replay);
+    D41ChunkCtx cx = {G, pidx, dec_lg, r, 0, out};
+    Err err = dsv41_prefill_verify(m, s, tokens, G->ntok, chunk, cpos, G->npos, cb, d41_chunk_logits, &cx);
+    if (!err) {
+        const float *x = gpu_floats(cb);
+        for (size_t pi = 0; pi < G->npos; pi++)
+            for (size_t li = 0; li < L; li++) {
+                const float *row = x + (pi * L + li) * W;
+                const double v = rel_l2(row, G->xs + (pi * L + li) * W, W);
+                r->sum[li] += v;
+                if (v > r->worst[li]) r->worst[li] = v, r->worst_pos[li] = cpos[pi];
+                if (dec_x) dec_rel[li] = fmax(dec_rel[li], rel_l2(row, dec_x + (pi * L + li) * W, W));
+            }
+        r->npos_seen = G->npos;
+        *dec_kl = cx.dec_kl;
+    }
+    sx_buffer_release(cb);
+    return err;
+}
+
+// Chunk sizes the passes run: 7 (ratio-2 pairs split at odd positions), 100 (a chunk shorter than
+// the 128-row window: rows of two earlier chunks in a query's window), 333 (odd boundaries past
+// the window), each when the golden is longer and takes at most 64 chunks; and the model's own
+// size (serve's chunks), last.
+static size_t d41_chunk_sizes(const Model *m, size_t ntok, size_t out[4]) {
+    static const size_t cand[3] = {7, 100, 333};
+    size_t n = 0;
+    for (size_t i = 0; i < 3; i++)
+        if (cand[i] < ntok && ntok / cand[i] <= 64) out[n++] = cand[i];
+    out[n++] = dsv41_chunk_rows(m);
+    return n;
+}
+
+// Prints and gates one chunked pass; returns whether it passed.
+static bool d41_chunk_report(FILE *out, const DsGolden *G, const D41Run *r, const double *dec_rel, double dec_kl,
+                             bool have_dec, float layer_bound, double kl_bound) {
+    char b1[64], b2[64];
+    d41_report(out, G, r, layer_bound, false);
+    size_t lbad = 0, wl = 0;
+    for (size_t li = 0; li < G->layers; li++) {
+        lbad += r->worst[li] > layer_bound;
+        if (dec_rel[li] > dec_rel[wl]) wl = li;
+    }
+    const bool kbad = r->worst_kl > kl_bound, abad = r->agree != r->nontie;
+    bool ok = !lbad && !kbad && !abad;
+    if (have_dec) {
+        const bool dbad = dec_rel[wl] > TOL_DSV41_PREFILL_DEC_REL, dkbad = dec_kl > TOL_DSV41_PREFILL_DEC_KL;
+        fprintf(out, "chunked vs decode steps (the same experts): worst layer rel L2 %s (layer %zu), logits KL(decode||chunked) worst %s%s\n",
+                e3d(b1, dec_rel[wl]), wl, e3d(b2, dec_kl), dbad || dkbad ? "  FAIL" : "");
+        ok = ok && !dbad && !dkbad;
+    }
+    if (lbad || kbad || abad)
+        fprintf(out, "chunked: %zu layers above the bound%s%s  FAIL\n", lbad, kbad ? ", KL above its bound" : "",
+                abad ? ", argmax differs" : "");
+    return ok;
+}
+
 static Err verify_dsv41(Arena *a, FILE *out, const Pack *pack, const char *pack_dir, const DsGolden *G, bool *okp) {
     const bool forced = G->npos == G->ntok && !getenv("SAETTA_VERIFY_FREE_RUN");
     const uint8_t *routes = NULL;
@@ -485,10 +618,17 @@ static Err verify_dsv41(Arena *a, FILE *out, const Pack *pack, const char *pack_
     char b1[64], b2[64], b3[64];
     bool ok = true;
     const size_t L = G->layers, W = G->width;
+    float *fdec_x = NULL, *fdec_lg = NULL; // the forced decode pass's streams and logits
+    float *rdec_x = NULL, *rdec_lg = NULL; // the replay decode pass's
+    size_t csz[4];
+    const size_t ncsz = d41_chunk_sizes(m, G->ntok, csz);
+    double *dec_rel = ARENA_ARRAY(a, double, L), dec_kl = 0;
     if (forced) {
         fprintf(out, "mode: forced (every layer on the oracle's input streams and experts)\n");
         D41Run r = {0};
-        err = d41_pass(a, out, m, s, G, routes, margins, true, true, &r);
+        fdec_x = ARENA_ARRAY(a, float, G->npos * L * W);
+        fdec_lg = ARENA_ARRAY(a, float, G->npos * G->vocab);
+        err = d41_pass(a, out, m, s, G, routes, margins, true, true, &r, fdec_x, fdec_lg);
         if (!err) {
             d41_report(out, G, &r, TOL_DSV41_FORCE_LAYER_REL, false);
             for (size_t li = 0; li < L; li++) ok = ok && r.worst[li] <= TOL_DSV41_FORCE_LAYER_REL;
@@ -496,35 +636,35 @@ static Err verify_dsv41(Arena *a, FILE *out, const Pack *pack, const char *pack_
             ok = ok && !kbad && !abad;
             if (kbad || abad) fprintf(out, "forced: %s%s  FAIL\n", kbad ? "KL above its bound " : "", abad ? "argmax differs" : "");
         }
-        // determinism: the same steps run again (as model_prefill, which is successive decode steps
-        // here, not a path of its own) give the same streams at the last position, bit for bit
+        // the chunked prefill on the oracle's input streams and experts, against the oracle and
+        // against the decode steps above
+        for (size_t ci = 0; ci < ncsz && !err; ci++) {
+            fprintf(out, "mode: forced, prefill in chunks of %zu\n", csz[ci]);
+            D41Run rc = {0};
+            err = d41_chunk_pass(a, out, m, s, &g, G, csz[ci], true, true, fdec_x, fdec_lg, &rc, dec_rel, &dec_kl);
+            if (!err)
+                ok = d41_chunk_report(out, G, &rc, dec_rel, dec_kl, true, TOL_DSV41_PREFILL_FORCE_LAYER_REL,
+                                      TOL_DSV41_PREFILL_FORCE_KL) && ok;
+        }
+        // determinism: the chunked prefill run twice gives the same streams, bit for bit
         if (!err) {
-            float *dec = ARENA_ARRAY(a, float, L * W);
             uint32_t *tokens = ARENA_ARRAY(a, uint32_t, G->ntok);
             for (size_t t = 0; t < G->ntok; t++) tokens[t] = (uint32_t)G->toks->arr.items[t]->i;
-            sx_buffer *tb = NULL;
+            sx_buffer *tb[2] = {NULL, NULL};
             float *plog;
-            err = gpu_new_buffer(&g, L * G->ntok * W * 4, &tb);
-            session_reset(s);
-            if (!err) err = model_prefill(m, s, tokens, G->ntok, tb, &plog);
-            if (!err) {
+            for (int k = 0; k < 2 && !err; k++) {
+                err = gpu_new_buffer(&g, L * G->ntok * W * 4, &tb[k]);
                 session_reset(s);
-                s->trace = NULL;
-                for (size_t t = 0; t + 1 < G->ntok && !err; t++) err = model_step(m, s, tokens[t], &plog);
-                s->trace = dec;
-                s->trace_len = L * W;
-                if (!err) err = model_step(m, s, tokens[G->ntok - 1], &plog);
-                s->trace = NULL;
-                s->trace_len = 0;
-                size_t ndiff = 0;
-                const float *tr = gpu_floats(tb);
-                for (size_t li = 0; li < L && !err; li++)
-                    ndiff += memcmp(tr + (li * G->ntok + G->ntok - 1) * W, dec + li * W, W * sizeof(float)) != 0;
-                ok = ok && ndiff == 0;
-                fprintf(out, "determinism: a repeat run's last-position streams %s (%zu of %zu layers differ)%s\n",
-                        ndiff ? "differ" : "bit-identical", ndiff, L, ndiff ? "  FAIL" : "");
+                if (!err) err = model_prefill(m, s, tokens, G->ntok, tb[k], &plog);
             }
-            if (tb) sx_buffer_release(tb);
+            if (!err) {
+                const int nd = memcmp(gpu_floats(tb[0]), gpu_floats(tb[1]), L * G->ntok * W * 4) != 0;
+                ok = ok && !nd;
+                fprintf(out, "determinism: the chunked prefill run twice gives %s streams at every layer and position%s\n",
+                        nd ? "different" : "bit-identical", nd ? "  FAIL" : "");
+            }
+            for (int k = 0; k < 2; k++)
+                if (tb[k]) sx_buffer_release(tb[k]);
         }
     }
     // replay: the engine's own streams through every layer and token, on the oracle's experts (no
@@ -533,7 +673,9 @@ static Err verify_dsv41(Arena *a, FILE *out, const Pack *pack, const char *pack_
     if (!err) {
         fprintf(out, "mode: replay (free run on the engine's own streams, the oracle's experts)\n");
         D41Run r = {0};
-        err = d41_pass(a, out, m, s, G, routes, margins, false, true, &r);
+        rdec_x = ARENA_ARRAY(a, float, G->npos * L * W);
+        rdec_lg = ARENA_ARRAY(a, float, G->npos * G->vocab);
+        err = d41_pass(a, out, m, s, G, routes, margins, false, true, &r, rdec_x, rdec_lg);
         if (!err) {
             d41_report(out, G, &r, TOL_DSV41_REPLAY_LAYER_REL, false);
             size_t dbad = 0;
@@ -545,11 +687,36 @@ static Err verify_dsv41(Arena *a, FILE *out, const Pack *pack, const char *pack_
                         abad ? ", argmax differs" : "");
         }
     }
+    // replay through the chunked prefill: each chunk size against the oracle and the decode replay
+    for (size_t ci = 0; ci < ncsz && !err; ci++) {
+        fprintf(out, "mode: replay, prefill in chunks of %zu\n", csz[ci]);
+        D41Run rc = {0};
+        err = d41_chunk_pass(a, out, m, s, &g, G, csz[ci], false, true, rdec_x, rdec_lg, &rc, dec_rel, &dec_kl);
+        if (!err)
+            ok = d41_chunk_report(out, G, &rc, dec_rel, dec_kl, true, TOL_DSV41_PREFILL_REPLAY_LAYER_REL,
+                                  TOL_DSV41_PREFILL_REPLAY_KL) && ok;
+    }
+    // functional through serve's chunks: the engine's own experts
+    if (!err) {
+        const size_t ch = csz[ncsz - 1];
+        fprintf(out, "mode: functional, prefill in chunks of %zu\n", ch);
+        D41Run rc = {0};
+        err = d41_chunk_pass(a, out, m, s, &g, G, ch, false, false, NULL, NULL, &rc, dec_rel, &dec_kl);
+        if (!err) {
+            d41_report(out, G, &rc, 0, false);
+            const double frac = rc.nontie ? (double)rc.agree / (double)rc.nontie : 1.0;
+            const bool gated = rc.nontie >= TOL_DSV41_AGREE_MIN_POSITIONS;
+            const bool abad = gated && frac < TOL_DSV41_ARGMAX_AGREE, kbad = rc.worst_kl > TOL_DSV41_FREE_KL;
+            ok = ok && !abad && !kbad;
+            fprintf(out, "functional, chunked: KL%s%s\n", kbad ? " above its bound  FAIL" : " within its bound",
+                    abad ? ", argmax agreement under its bound  FAIL" : gated ? ", argmax agreement within its bound" : ", argmax not gated");
+        }
+    }
     // functional: the engine's own experts, as served; one near-tie flip can change the trajectory
     if (!err) {
         fprintf(out, "mode: functional (free run on the engine's own streams and experts)\n");
         D41Run r = {0};
-        err = d41_pass(a, out, m, s, G, routes, margins, false, false, &r);
+        err = d41_pass(a, out, m, s, G, routes, margins, false, false, &r, NULL, NULL);
         if (!err) {
             d41_report(out, G, &r, 0, true);
             const double frac = r.nontie ? (double)r.agree / (double)r.nontie : 1.0;
@@ -575,7 +742,11 @@ static Err verify_dsv41(Arena *a, FILE *out, const Pack *pack, const char *pack_
         fprintf(out, "replay: drift %s, KL %s; ", b1, b2);
         verify_fmt_e(b1, sizeof b1, TOL_DSV41_FREE_KL, false, -1);
         fmt_fixed(b2, sizeof b2, TOL_DSV41_ARGMAX_AGREE * 100, 1);
-        fprintf(out, "functional: KL %s, argmax %s%%; argmax all equal outside near ties in forced and replay)\n", b1, b2);
+        fprintf(out, "functional: KL %s, argmax %s%%; argmax all equal outside near ties in forced and replay; ", b1, b2);
+        verify_fmt_e(b1, sizeof b1, TOL_DSV41_PREFILL_FORCE_LAYER_REL, true, -1);
+        verify_fmt_e(b2, sizeof b2, TOL_DSV41_PREFILL_REPLAY_LAYER_REL, true, -1);
+        verify_fmt_e(b3, sizeof b3, TOL_DSV41_PREFILL_DEC_REL, true, -1);
+        fprintf(out, "chunked prefill: forced layer %s, replay layer %s, vs decode %s)\n", b1, b2, b3);
     }
     gpu_deinit(&g);
     if (err) return err;

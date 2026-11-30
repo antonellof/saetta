@@ -22,4 +22,16 @@ void dsv41_set_mode(Model *m, bool force, bool replay);
 // The experts the routers used at the last step, [40][6] in selection order.
 void dsv41_last_routes(const Model *m, uint32_t out[40 * 6]);
 
+// Chunked prefill for verification: tokens from s->pos in chunks of exactly `chunk` tokens, the
+// last shorter (clamped to dsv41_chunk_rows), the residual streams after every layer at the
+// absolute positions cpos[0..ncpos) copied into cbuf [ncpos][40][20480] (cbuf may be NULL), and
+// cb (may be NULL) called after each chunk with the logits of every position, in pieces: logits
+// [T][vocab] of positions pos0 .. pos0 + T - 1 (valid during the call). force and replay
+// apply to a chunk whose positions they cover entirely.
+typedef Err (*Dsv41LogitsCb)(void *ctx, size_t pos0, size_t T, const float *logits);
+Err dsv41_prefill_verify(Model *m, Session *s, const uint32_t *tokens, size_t n, size_t chunk, const size_t *cpos,
+                         size_t ncpos, sx_buffer *cbuf, Dsv41LogitsCb cb, void *ctx);
+// The prefill chunk size the model was loaded with (SAETTA_DSV41_CHUNK); 0 for another model.
+size_t dsv41_chunk_rows(const Model *m);
+
 #endif

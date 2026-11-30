@@ -246,6 +246,10 @@ Err gpu_dispatch_cost(Gpu *g, size_t n, size_t serial_threads, double *secs) {
 }
 
 Err gpu_pipeline(Gpu *g, const char *source, const char *name, sx_pipeline **out) {
+    return gpu_pipeline_fc(g, source, name, NULL, 0, out);
+}
+
+Err gpu_pipeline_fc(Gpu *g, const char *source, const char *name, const uint32_t *fc, size_t nfc, sx_pipeline **out) {
     // Tensor-op (neural accelerator) kernels only on GPUs with neural accelerators (Apple10: M5
     // and later), where they are verified; older GPUs take every model's simdgroup paths, as when
     // the tensor-op kernels do not compile. SAETTA_NO_ACCEL=1 forces the simdgroup paths anywhere,
@@ -261,7 +265,7 @@ Err gpu_pipeline(Gpu *g, const char *source, const char *name, sx_pipeline **out
     }
     char err[2048];
     err[0] = 0;
-    *out = sx_pipeline_from_source(g->dev, source, name, err, sizeof err);
+    *out = sx_pipeline_from_source_fc(g->dev, source, name, fc, nfc, err, sizeof err);
     if (!*out) {
         dbg("kernel %s: %s\n", name, err);
         return "CompileFailed";

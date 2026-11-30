@@ -220,4 +220,20 @@
 // trajectory; the f32 oracle on its own routes 3.5e-4), 2e-8 to 1e-5 on the 24-token goldens.
 #define TOL_MOE_OWN_LAST_KL 5e-2 // f64
 
+// Ternary Bonsai 2.5 27B kernels (src/kernels/bonsai*.metal, src/test/bonsai.c), max error relative
+// to the largest reference value, measured 2026-11-30 (random tensors and the pack's modules).
+// The f64 reference transform against explicit Sylvester matrices (blocks 2 to 1024): 2.1e-16; the
+// oracle's selftest uses the same 1e-14.
+#define TOL_BONSAI_REF_WHT 1e-14 // f64
+// GPU rotation (f32 butterflies) against H(s x) / 32 as an f64 matrix product: 1.1e-7, its group
+// sums 2.0e-7; the embedding gather is exact (0) on random and real rows. About 10x headroom.
+#define TOL_BONSAI_WHT_REL 2e-6 // f64
+// Decode matvec, random, T = 1..8: lane kernel (bonsai_mv, every tiling) 3.1e-7, simdgroup-matrix
+// kernel (bonsai_mvm, one f32 accumulator per output over the whole input) 3.2e-6; rotation + matvec
+// on real modules against the oracle's lin() in f64: 3.3e-7. f32 summation order only.
+#define TOL_BONSAI_MV_REL 2e-5 // f64
+// Prompt matmuls against f64 on the half-rounded input: tensor ops 2.3e-6, simdgroup 4.1e-6 (real
+// down_proj, in 17408). The weights are exact in half; the same bound as TOL_QMM_REL.
+#define TOL_BONSAI_MM_REL 5e-5 // f64
+
 #endif

@@ -14,6 +14,7 @@ static const char *fx(char *buf, size_t cap, double x, int prec) {
 #include <string.h>
 
 #include "attn27.h"
+#include "bonsai.h"
 #include "dsv4_moe.h"
 #include "ops.h"
 
@@ -778,6 +779,7 @@ Err qgen_bench(Arena *a, FILE *out) {
     if (only && strcmp(only, "plain") == 0) return plain_bench(&x, out);
     if (only && strcmp(only, "experts") == 0) return experts_bench(&x, out);
     if (only && strcmp(only, "gdn") == 0) return gdn_bench(&x, out);
+    if (only && strcmp(only, "bonsai") == 0) return bonsai_bench(&x, out);
     static const uint32_t cfgs[3][2] = {{4, 32}, {4, 64}, {5, 64}};
     static const size_t shapes[2][2] = {{6144, 2560}, {2560, 10240}}; // out x in
     sx_buffer *xb, *yb;
@@ -907,5 +909,6 @@ Err qgen_bench(Arena *a, FILE *out) {
     TRY(dsv4_bench(&x, out));
     TRY(attn27_bench(a, out, NULL, 0)); // Qwen3.8-27B prompt attention (src/attn27.h)
     TRY(plain_bench(&x, out));          // prompt matmuls without tensor ops
+    TRY(bonsai_bench(&x, out));         // Ternary Bonsai 2.5 27B kernels (src/bonsai.h)
     return OK;
 }

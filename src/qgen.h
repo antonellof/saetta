@@ -49,7 +49,7 @@ uint32_t qgen_unpack(const uint8_t *row, size_t row_len, size_t i, size_t bits);
 // (dsv4_moe.h, T = 1 and 4, GB/s of expert weights and scales), then the Qwen3.8-27B prompt
 // attention (attn27_bench, src/attn27.h), then the prompt matmuls of GPUs without tensor ops
 // (every qmm_plain.metal variant against the f32 kernels; SAETTA_QGEN_BENCH=plain runs only
-// these; SAETTA_QGEN_BENCH=experts: the prompt-chunk routed experts at the Flash-Next shapes,
+// these; SAETTA_QGEN_BENCH=bonsai: only the Ternary Bonsai kernels, src/bonsai.h; SAETTA_QGEN_BENCH=experts: the prompt-chunk routed experts at the Flash-Next shapes,
 // the qmmh kernels against qmoe_mpp.metal's, SAETTA_QGEN_EXPERTS=<name,...> to pick). Prints its
 // table to out (flushed per line).
 Err qgen_bench(Arena *a, FILE *out);

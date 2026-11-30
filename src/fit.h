@@ -15,7 +15,8 @@
 // Physical memory in bytes (hw.memsize; SAETTA_RAM_GB=N acts as a Mac with N GB).
 uint64_t fit_ram_bytes(void);
 
-// Bytes of the pack's mapped weight files.
+// Bytes of the pack's mapped weight files the GPU holds (host files, a GGUF pack's Engram table
+// read by row on the CPU, MappedFile.host, are not counted: they are neither wrapped nor resident).
 uint64_t fit_pack_bytes(const Pack *pack);
 
 // Prints the download packs that fit a Mac with `ram` bytes.
@@ -23,7 +24,8 @@ void fit_suggest(uint64_t ram);
 
 // Bytes of tensors the CPU reads a row at a time from the mapped files (Flash-Next's n-gram
 // table, 29.8 GiB in the full pack): clean file pages macOS can reclaim, so the context budget
-// does not count them although Metal's allocated size does.
+// does not count them although Metal's allocated size does. Host files (fit_pack_bytes) are in
+// neither, so their tables are not counted here.
 uint64_t fit_pack_paged_bytes(const Pack *pack);
 
 // "NotEnoughMemory" (after a message naming the memory it needs) when the pack's weights plus

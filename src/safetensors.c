@@ -3,11 +3,12 @@
 
 #include "json.h"
 
-static const char *const dtype_strs[DTYPE_COUNT] = {"BF16", "F16", "F32", "U32", "I64", "U8", "I32", "F8_E4M3", "F8_E8M0", "I8"};
-static const char *const dtype_names[DTYPE_COUNT] = {"bf16", "f16", "f32", "u32", "i64", "u8", "i32", "f8_e4m3", "f8_e8m0", "i8"};
+static const char *const dtype_strs[DTYPE_SAFETENSORS_COUNT] = {"BF16", "F16", "F32", "U32", "I64", "U8", "I32", "F8_E4M3", "F8_E8M0", "I8"};
+static const char *const dtype_names[DTYPE_COUNT] = {"bf16", "f16", "f32", "u32", "i64", "u8", "i32", "f8_e4m3", "f8_e8m0", "i8",
+                                                     "q8_0", "q4_k", "q5_k", "q6_k", "iq2_xxs", "iq2_xs", "iq4_nl", "iq1_m"};
 
 bool dtype_from_string(Str s, DType *out) {
-    for (int i = 0; i < DTYPE_COUNT; i++)
+    for (int i = 0; i < DTYPE_SAFETENSORS_COUNT; i++)
         if (str_eqz(s, dtype_strs[i])) {
             *out = (DType)i;
             return true;
@@ -21,8 +22,30 @@ size_t dtype_size(DType d) {
     case DTYPE_F32: case DTYPE_U32: case DTYPE_I32: return 4;
     case DTYPE_I64: return 8;
     case DTYPE_U8: case DTYPE_F8_E4M3: case DTYPE_F8_E8M0: case DTYPE_I8: return 1;
+    default: return 0; // the block types
     }
-    return 0;
+}
+
+size_t dtype_block_elems(DType d) {
+    switch (d) {
+    case DTYPE_Q8_0: case DTYPE_IQ4_NL: return 32;
+    case DTYPE_Q4_K: case DTYPE_Q5_K: case DTYPE_Q6_K: case DTYPE_IQ2_XXS: case DTYPE_IQ2_XS: case DTYPE_IQ1_M: return 256;
+    default: return 1;
+    }
+}
+
+size_t dtype_block_bytes(DType d) {
+    switch (d) {
+    case DTYPE_Q8_0: return 34;
+    case DTYPE_Q4_K: return 144;
+    case DTYPE_Q5_K: return 176;
+    case DTYPE_Q6_K: return 210;
+    case DTYPE_IQ2_XXS: return 66;
+    case DTYPE_IQ2_XS: return 74;
+    case DTYPE_IQ4_NL: return 18;
+    case DTYPE_IQ1_M: return 56;
+    default: return dtype_size(d);
+    }
 }
 
 const char *dtype_name(DType d) { return (unsigned)d < DTYPE_COUNT ? dtype_names[d] : "?"; }

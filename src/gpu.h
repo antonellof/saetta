@@ -17,7 +17,7 @@ typedef struct {
 
 typedef struct {
     sx_device *dev;
-    sx_buffer **file_buffers; // one per pack file, then the files added with gpu_add_file
+    sx_buffer **file_buffers; // one per pack file (NULL for a host file, weights.h), then the files added with gpu_add_file
     size_t nfile_buffers;
     // Streamed packs only: per pack file, its segments in file order (NULL otherwise, and
     // then file_buffers[i] wraps the whole file).

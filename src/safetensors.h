@@ -9,14 +9,26 @@
 
 // Order and names as the Zig enum (dtype_name gives the tag name, e.g. "bf16").
 // F8_E4M3 (e4m3fn), F8_E8M0 (power-of-two scales) and I8 (here: two FP4 e2m1 values per byte)
-// are DeepSeek-V4's formats.
-typedef enum { DTYPE_BF16, DTYPE_F16, DTYPE_F32, DTYPE_U32, DTYPE_I64, DTYPE_U8, DTYPE_I32, DTYPE_F8_E4M3, DTYPE_F8_E8M0, DTYPE_I8 } DType;
-#define DTYPE_COUNT 10
+// are DeepSeek-V4's formats. The ones after DTYPE_I8 are ggml's block types, found only in GGUF
+// packs (src/gguf_pack.h): a tensor is whole blocks of dtype_block_elems values along its last
+// (innermost) dimension, dtype_block_bytes bytes each.
+typedef enum {
+    DTYPE_BF16, DTYPE_F16, DTYPE_F32, DTYPE_U32, DTYPE_I64, DTYPE_U8, DTYPE_I32, DTYPE_F8_E4M3, DTYPE_F8_E8M0, DTYPE_I8,
+    DTYPE_Q8_0, DTYPE_Q4_K, DTYPE_Q5_K, DTYPE_Q6_K, DTYPE_IQ2_XXS, DTYPE_IQ2_XS, DTYPE_IQ4_NL, DTYPE_IQ1_M,
+} DType;
+#define DTYPE_COUNT 18
+#define DTYPE_SAFETENSORS_COUNT 10 // the types a safetensors header may name (BF16 .. I8)
 
-// "BF16", "F16", "F32", "U32", "I64", "U8", "I32", "F8_E4M3", "F8_E8M0", "I8"; false for any other string.
+// "BF16", "F16", "F32", "U32", "I64", "U8", "I32", "F8_E4M3", "F8_E8M0", "I8"; false for any other
+// string (the block types included: safetensors has none).
 bool dtype_from_string(Str s, DType *out);
-size_t dtype_size(DType d);   // bytes per element
-const char *dtype_name(DType d); // lowercase tag name: "bf16", "f16", ...
+size_t dtype_size(DType d);   // bytes per element; 0 for the block types
+const char *dtype_name(DType d); // lowercase tag name: "bf16", "f16", ..., "q5_k", "iq2_xxs"
+// Values and bytes per block: 1 and dtype_size for the element types; for the block types (from
+// ggml-common.h) Q8_0 32 values in 34 bytes, Q4_K 256/144, Q5_K 256/176, Q6_K 256/210, IQ2_XXS
+// 256/66, IQ2_XS 256/74, IQ4_NL 32/18, IQ1_M 256/56.
+size_t dtype_block_elems(DType d);
+size_t dtype_block_bytes(DType d);
 
 #define SAFETENSORS_MAX_RANK 5 // the vision patch embedding is rank 5
 

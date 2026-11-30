@@ -81,6 +81,12 @@ Err gpu_init(Arena *a, const Pack *pack, Gpu *out) {
     uint32_t *nseg = stream ? ARENA_ARRAY(a, uint32_t, nf) : NULL;
     for (size_t i = 0; i < pack->nfiles; i++) {
         const MappedFile *f = &pack->files[i];
+        // read by the CPU only (weights.h): no buffer, so it is neither resident nor counted by Metal
+        if (f->host) {
+            bufs[i] = NULL;
+            if (stream) segs[i] = NULL, nseg[i] = 0;
+            continue;
+        }
         if (stream) {
             TRY(wrap_segments(a, dev, pack, i, &segs[i], &nseg[i]));
             bufs[i] = nseg[i] ? segs[i][0].buf : NULL;
@@ -162,6 +168,7 @@ Err gpu_warm_except(Gpu *g, const Pack *pack, const char *skip) {
             // touching it would read 10.9 GB at every start for nothing
             if (always && str_starts(key, S("mtp."))) continue;
             const TensorInfo *t = val;
+            if (t->file < pack->nfiles && pack->files[t->file].host) continue; // CPU-only files have no buffer
             uint64_t first = t->offset / page * page;
             uint32_t pages = (uint32_t)((t->offset + t->nbytes - first + page - 1) / page);
             uint32_t p[2] = {pages, (uint32_t)(page / 4)};
@@ -170,6 +177,7 @@ Err gpu_warm_except(Gpu *g, const Pack *pack, const char *skip) {
         }
     } else {
         for (size_t i = 0; i < g->nfile_buffers; i++) {
+            if (i >= g->nseg_files && !g->file_buffers[i]) continue; // a host file (gpu_init)
             uint32_t nb = i < g->nseg_files ? g->nseg[i] : 1;
             for (uint32_t j = 0; j < nb; j++) {
                 sx_buffer *b = i < g->nseg_files ? g->segs[i][j].buf : g->file_buffers[i];

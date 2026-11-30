@@ -39,6 +39,12 @@ typedef struct {
 void dsv41_gate_up_ref(const Dsv41Expert *e, const float *x, float *h, size_t dim, size_t inter);
 // d[dim] = down h, h [inter] (one expert, before its route weight).
 void dsv41_down_ref(const Dsv41Expert *e, const float *h, float *d, size_t dim, size_t inter);
+// The prompt matmul's products (src/kernels/dsv41_moe_mpp.metal, dsv41_moe.metal dsv41_pf_*): as
+// the two above with every weight (ggml's f32 value) and every input rounded to half first, round
+// to nearest even; the sums still in f64, rounded once to f32. h is not rounded (the kernels store
+// it in half: compare in half ulps).
+void dsv41_gate_up_ref_half(const Dsv41Expert *e, const float *x, float *h, size_t dim, size_t inter);
+void dsv41_down_ref_half(const Dsv41Expert *e, const float *h, float *d, size_t dim, size_t inter);
 // y[dim] = sum over k < n, in order, of d[k][i] * w[k], each product and each sum rounded to f32
 // (starting from 0 + d[0] * w[0]).
 void dsv41_wsum_ref(const float *const *d, const float *w, size_t n, float *y, size_t dim);

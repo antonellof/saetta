@@ -461,14 +461,17 @@ static Err dsv4_bench(QgenCtx *x, FILE *out) {
     return OK;
 }
 
-// DeepSeek-V4.1-Flash routed experts (src/kernels/dsv41_moe.metal): gate_up + down of T tokens on
-// the pack's own expert blocks, reps per command buffer, each rep on other experts so that the
-// reps' weights (8 x 6 experts, 370-490 MB) exceed the system cache.
+// DeepSeek-V4.1-Flash routed experts (src/dsv41_moe.h, dsv41_moe_encode) on the pack's own expert
+// blocks: reps calls per command buffer, each rep on other ids so that the decode reps' weights
+// exceed the system cache.
 typedef struct {
-    sx_pipeline *gu, *dn;
-    sx_buffer *G, *U, *D, *x, *ids, *rw, *h, *y;
+    const Dsv41MoePipes *p;
+    Dsv41MoeW w;
+    sx_buffer *x, *ids, *rw, *y, *h1, *scr;
     uint32_t T;
     size_t reps;
+    bool plain;
+    unsigned parts; // 0: dsv41_moe_encode, else dsv41_moe_encode_parts
 } D41Run;
 
 static void d41_run(const void *ctx, sx_cmd *cmd) {
@@ -476,10 +479,12 @@ static void d41_run(const void *ctx, sx_cmd *cmd) {
     const size_t np = (size_t)r->T * DSV41_MOE_TOPK;
     for (size_t i = 0; i < r->reps; i++) {
         const sx_arg ids = {r->ids, i * np * 4, NULL, 0};
-        sx_arg a1[] = {gpu_buf_arg(r->G), gpu_buf_arg(r->U), gpu_buf_arg(r->x), ids, gpu_buf_arg(r->h), gpu_u32_arg(&r->T)};
-        sx_cmd_dispatch(cmd, r->gu, a1, COUNT(a1), DSV41_MOE_INTER / 8, np, 64);
-        sx_arg a2[] = {gpu_buf_arg(r->D), gpu_buf_arg(r->h), ids, gpu_buf_arg(r->rw), gpu_buf_arg(r->y), gpu_u32_arg(&r->T)};
-        sx_cmd_dispatch(cmd, r->dn, a2, COUNT(a2), DSV41_MOE_DIM / 16, 1, 128);
+        if (r->parts)
+            dsv41_moe_encode_parts(r->p, cmd, &r->w, gpu_buf_arg(r->x), (sx_arg){0}, ids, gpu_buf_arg(r->rw),
+                                   gpu_buf_arg(r->y), r->T, r->scr, 0, r->plain, r->parts);
+        else
+            dsv41_moe_encode(r->p, cmd, &r->w, gpu_buf_arg(r->x), (sx_arg){0}, ids, gpu_buf_arg(r->rw), gpu_buf_arg(r->y),
+                             r->T, r->scr, 0, gpu_buf_arg(r->h1), r->plain);
     }
 }
 
@@ -498,68 +503,177 @@ static bool d41_load(QgenCtx *x, const char *name, size_t ne, bool down, uint32_
     return ok;
 }
 
-// Per type combination present in the pack (first layer of each: 0, 7, 10, 11, 17, 23, 38, 39),
-// time per call of gate_up + down for one token (the _t1 kernels) and for a chunk of 8 tokens over
-// 16 experts, against the DRAM bound: the distinct experts' bytes at B_gpu = 509 GB/s (docs/ceiling.md,
-// gpu-bw median). Prints nothing when the shards are absent (SAETTA_DSV41_GGUF).
+// Layer il's experts [0, ne) into r->w; false when absent.
+static bool d41_layer(QgenCtx *x, int il, size_t ne, D41Run *r, Err *e) {
+    char name[3][64];
+    static const char *const which[3] = {"gate", "up", "down"};
+    for (int k = 0; k < 3; k++) snprintf(name[k], sizeof name[k], "blk.%d.ffn_%s_exps.weight", il, which[k]);
+    uint32_t gt = 0, ut = 0, dt = 0;
+    sx_buffer *G = NULL, *U = NULL, *D = NULL;
+    bool have = d41_load(x, name[0], ne, false, &gt, &G, e);
+    have = have && d41_load(x, name[1], ne, false, &ut, &U, e);
+    have = have && d41_load(x, name[2], ne, true, &dt, &D, e);
+    if (!have) {
+        sx_buffer *b[] = {G, U, D};
+        for (size_t i = 0; i < 3; i++)
+            if (b[i]) sx_buffer_release(b[i]);
+        return false;
+    }
+    r->w = (Dsv41MoeW){gpu_buf_arg(G), gpu_buf_arg(U), gpu_buf_arg(D), gt, dt};
+    return true;
+}
+
+static void d41_layer_free(D41Run *r) {
+    sx_buffer *b[] = {r->w.gate.buffer, r->w.up.buffer, r->w.down.buffer};
+    for (size_t i = 0; i < 3; i++)
+        if (b[i]) sx_buffer_release(b[i]);
+    r->w = (Dsv41MoeW){0};
+}
+
+// Random ids of n tokens: 6 distinct of experts [0, ne) per token.
+static void d41_random_ids(QgenCtx *x, uint32_t *ids, size_t n, uint32_t ne) {
+    for (size_t t = 0; t < n; t++)
+        for (size_t k = 0; k < DSV41_MOE_TOPK; k++) {
+            uint32_t e;
+            bool dup;
+            do {
+                e = (uint32_t)(qgen_prng_next(&x->rng) % ne);
+                dup = false;
+                for (size_t j = 0; j < k; j++) dup |= ids[t * DSV41_MOE_TOPK + j] == e;
+            } while (dup);
+            ids[t * DSV41_MOE_TOPK + k] = e;
+        }
+}
+
+// Distinct experts per rep, averaged over the reps.
+static double d41_distinct(const uint32_t *ids, size_t reps, size_t np) {
+    double s = 0;
+    for (size_t i = 0; i < reps; i++) {
+        bool seen[DSV41_MOE_EXPERTS] = {0};
+        for (size_t p = 0; p < np; p++)
+            if (!seen[ids[i * np + p]]) seen[ids[i * np + p]] = true, s += 1;
+    }
+    return s / (double)reps;
+}
+
+// Decode calls of T tokens (reps per command buffer) against the DRAM bound: the distinct
+// experts' bytes at B_gpu = 509 GB/s (docs/ceiling.md, gpu-bw median).
+static Err d41_decode_line(QgenCtx *x, FILE *out, D41Run *r, int il, const char *dist) {
+    static const double B_GPU = 509e9;
+    const double eb = (double)(2 * dsv41_moe_expert_bytes(r->w.gu_type, false) + dsv41_moe_expert_bytes(r->w.dn_type, true));
+    const double distinct = d41_distinct(sx_buffer_contents(r->ids), r->reps, (size_t)r->T * DSV41_MOE_TOPK);
+    r->parts = 0;
+    double s;
+    TRY(timed(&x->g, r, d41_run, &s));
+    const double per = s / (double)r->reps, by = distinct * eb;
+    fprintf(out, "dsv41 experts L%-2d %-7s/%-7s %-9s T=%-2u %5.1f experts %8s us  %6s GB/s  bound %7s us (%3s%%)\n", il,
+            dsv41_iq_name(r->w.gu_type), dsv41_iq_name(r->w.dn_type), dist, r->T, distinct, FX(per * 1e6, 2),
+            FX(by / per / 1e9, 1), FX(by / B_GPU * 1e6, 2), FX(by / B_GPU / per * 100, 0));
+    fflush(out);
+    return OK;
+}
+
+// (1) Decode, per type combination of the pack (layers 0, 7, 10, 11, 17, 23, 38, 39, 48 experts
+// loaded): T = 1, and T = 2, 4, 8 with each rep's tokens drawing 6 of 16 experts (several tokens
+// per expert). (2) On layers 0, 10, 39 with all 192 experts: decode T = 2 to 32 with random top-6
+// of 192, and the prompt matmul at T = 512, 2048, 4096 (random top-6 of 192), time per layer and
+// TFLOP/s against F_f16 = 63.4 (docs/ceiling.md), on both paths, with the time of each stage on
+// the tensor ops. Prints nothing when the shards are absent (SAETTA_DSV41_GGUF).
 static Err dsv41_moe_bench(QgenCtx *x, FILE *out) {
     enum { REPS = 8, NE = 48 };
     static const int layers[] = {0, 7, 10, 11, 17, 23, 38, 39};
-    static const double B_GPU = 509e9;
+    static const double F_F16 = 63.4e12;
+    Dsv41MoePipes P;
+    TRY(dsv41_moe_init(&x->g, &P));
+    D41Run r = {.p = &P, .reps = REPS};
+    const uint32_t TMAX = DSV41_MOE_MAX_T;
+    TRY(qgen_ctx_floats(x, (size_t)TMAX * DSV41_MOE_DIM, -2, 2, &r.x));
+    TRY(gpu_new_buffer(&x->g, (size_t)REPS * 32 * DSV41_MOE_TOPK * 4 + (size_t)TMAX * DSV41_MOE_TOPK * 4, &r.ids));
+    TRY(qgen_ctx_floats(x, (size_t)TMAX * DSV41_MOE_TOPK, 0.1f, 0.4f, &r.rw));
+    TRY(gpu_new_buffer(&x->g, (size_t)TMAX * DSV41_MOE_DIM * 4, &r.y));
+    TRY(gpu_new_buffer(&x->g, (size_t)DSV41_MOE_TOPK * DSV41_MOE_INTER * 4, &r.h1));
+    TRY(gpu_new_buffer(&x->g, dsv41_moe_scratch_bytes(TMAX), &r.scr));
+    Err e = OK;
     uint32_t seen[8][2];
     size_t nseen = 0;
-    D41Run r = {.reps = REPS};
-    TRY(qgen_ctx_floats(x, DSV41_MOE_MAXT * DSV41_MOE_DIM, -2, 2, &r.x));
-    TRY(gpu_new_buffer(&x->g, (size_t)REPS * DSV41_MOE_MAXT * DSV41_MOE_TOPK * 4, &r.ids));
-    TRY(qgen_ctx_floats(x, DSV41_MOE_MAXT * DSV41_MOE_TOPK, 0.1f, 0.4f, &r.rw));
-    TRY(gpu_new_buffer(&x->g, (size_t)DSV41_MOE_MAXT * DSV41_MOE_TOPK * DSV41_MOE_INTER * 4, &r.h));
-    TRY(gpu_new_buffer(&x->g, (size_t)DSV41_MOE_MAXT * DSV41_MOE_DIM * 4, &r.y));
-    Err e = OK;
     for (size_t li = 0; li < COUNT(layers) && !e; li++) {
-        char name[3][64];
-        static const char *const which[3] = {"gate", "up", "down"};
-        for (int k = 0; k < 3; k++) snprintf(name[k], sizeof name[k], "blk.%d.ffn_%s_exps.weight", layers[li], which[k]);
-        uint32_t gt, ut, dt;
-        r.G = r.U = r.D = NULL;
-        bool have = d41_load(x, name[0], NE, false, &gt, &r.G, &e);
-        have = have && d41_load(x, name[1], NE, false, &ut, &r.U, &e);
-        have = have && d41_load(x, name[2], NE, true, &dt, &r.D, &e);
+        if (!d41_layer(x, layers[li], NE, &r, &e)) continue;
         bool dup = false;
-        for (size_t s = 0; s < nseen; s++) dup |= seen[s][0] == gt && seen[s][1] == dt;
-        if (have && !dup && nseen < COUNT(seen)) {
-            seen[nseen][0] = gt, seen[nseen][1] = dt, nseen++;
-            const double eb = (double)(2 * dsv41_moe_expert_bytes(gt, false) + dsv41_moe_expert_bytes(dt, true));
-            for (int c = 0; c < 2 && !e; c++) {
-                char kn[48];
-                r.T = c == 0 ? 1 : DSV41_MOE_MAXT;
-                dsv41_moe_kernel(gt, "gate_up", c == 0, kn, sizeof kn);
-                e = qgen_ctx_pipe(x, dsv41_moe_src, kn, &r.gu);
-                dsv41_moe_kernel(dt, "down", c == 0, kn, sizeof kn);
-                if (!e) e = qgen_ctx_pipe(x, dsv41_moe_src, kn, &r.dn);
-                if (e) break;
-                // T = 1: rep i reads experts 6i..6i+5; T = 8: rep i's tokens draw 6 of experts 16(i%3)..+15
+        for (size_t s = 0; s < nseen; s++) dup |= seen[s][0] == r.w.gu_type && seen[s][1] == r.w.dn_type;
+        if (!dup && nseen < COUNT(seen)) {
+            seen[nseen][0] = r.w.gu_type, seen[nseen][1] = r.w.dn_type, nseen++;
+            static const uint32_t Ts[4] = {1, 2, 4, 8};
+            for (size_t ti = 0; ti < 4 && !e; ti++) {
+                r.T = Ts[ti];
                 uint32_t *ip = sx_buffer_contents(r.ids);
                 const size_t np = (size_t)r.T * DSV41_MOE_TOPK;
+                // T = 1: rep i reads experts 6i..6i+5; else rep i's tokens draw 6 of experts 16(i%3)..+15
                 for (size_t i = 0; i < REPS; i++)
                     for (size_t p = 0; p < np; p++)
                         ip[i * np + p] = r.T == 1 ? (uint32_t)(i * 6 + p)
                                                   : (uint32_t)(16 * (i % 3) + ((p / 6) * 5 + (p % 6) * 3) % 16);
-                const double distinct = r.T == 1 ? 6 : 16;
+                e = d41_decode_line(x, out, &r, layers[li], r.T == 1 ? "" : "16-shared");
+            }
+        }
+        d41_layer_free(&r);
+    }
+    static const int full[3] = {0, 10, 39};
+    for (size_t li = 0; li < 3 && !e; li++) {
+        if (!d41_layer(x, full[li], DSV41_MOE_EXPERTS, &r, &e)) continue;
+        static const uint32_t Ts[5] = {2, 4, 8, 16, 32};
+        for (size_t ti = 0; ti < 5 && !e; ti++) {
+            r.T = Ts[ti];
+            r.reps = REPS;
+            d41_random_ids(x, sx_buffer_contents(r.ids), REPS * (size_t)r.T, DSV41_MOE_EXPERTS);
+            e = d41_decode_line(x, out, &r, full[li], "random");
+            if (e || (r.T != 8 && r.T != 32)) continue;
+            // the stages alone (each reads what the full call left in the scratch)
+            static const unsigned st[4] = {DSV41_MOE_ROUTE, DSV41_MOE_GATE_UP, DSV41_MOE_DOWN, DSV41_MOE_COMBINE};
+            static const char *const sn[4] = {"route", "gate+up", "down", "combine"};
+            for (int k = 0; k < 4 && !e; k++) {
+                r.parts = st[k];
                 double s;
-                e = timed(&x->g, &r, d41_run, &s);
-                if (e) break;
-                const double per = s / REPS, by = distinct * eb;
-                fprintf(out, "dsv41 experts L%-2d %-7s/%-7s T=%u gate_up+down %7s us  %6s GB/s  bound %6s us (%4s%%)\n",
-                        layers[li], dsv41_iq_name(gt), dsv41_iq_name(dt), r.T, FX(per * 1e6, 2), FX(by / per / 1e9, 1),
-                        FX(by / B_GPU * 1e6, 2), FX(by / B_GPU / per * 100, 0));
+                if ((e = timed(&x->g, &r, d41_run, &s))) break;
+                fprintf(out, "    %-8s %9s us\n", sn[k], FX(s * 1e6 / REPS, 2));
+            }
+            r.parts = 0;
+            fflush(out);
+        }
+        static const uint32_t Tp[3] = {512, 2048, 4096};
+        for (size_t ti = 0; ti < 3 && !e; ti++) {
+            r.T = Tp[ti];
+            r.reps = 1;
+            d41_random_ids(x, sx_buffer_contents(r.ids), r.T, DSV41_MOE_EXPERTS);
+            const double flop = 2.0 * r.T * DSV41_MOE_TOPK * 3.0 * DSV41_MOE_INTER * DSV41_MOE_DIM;
+            for (int v = 0; v < 2 && !e; v++) {
+                if (v == 1 && !P.gux[0]) break;
+                r.plain = v == 0;
+                r.parts = 0;
+                double s;
+                if ((e = timed(&x->g, &r, d41_run, &s))) break;
+                fprintf(out, "dsv41 prompt experts L%-2d %-7s/%-7s T=%-4u %-10s %9s us  %6s TFLOP/s (%3s%% of F_f16)\n",
+                        full[li], dsv41_iq_name(r.w.gu_type), dsv41_iq_name(r.w.dn_type), r.T, v ? "tensor ops" : "simdgroup",
+                        FX(s * 1e6, 1), FX(flop / s / 1e12, 2), FX(flop / s / F_F16 * 100, 0));
+                fflush(out);
+                if (v == 0) continue;
+                static const unsigned st[5] = {DSV41_MOE_ROUTE, DSV41_MOE_HALF, DSV41_MOE_GATE_UP, DSV41_MOE_DOWN, DSV41_MOE_COMBINE};
+                static const char *const sn[5] = {"route", "to half", "gate+up", "down", "combine"};
+                for (int k = 0; k < 5 && !e; k++) {
+                    r.parts = st[k];
+                    if ((e = timed(&x->g, &r, d41_run, &s))) break;
+                    const double f = k == 2 ? flop * 2 / 3 : k == 3 ? flop / 3 : 0;
+                    fprintf(out, "    %-8s %9s us", sn[k], FX(s * 1e6, 1));
+                    if (f > 0) fprintf(out, "  %6s TFLOP/s", FX(f / s / 1e12, 2));
+                    fprintf(out, "\n");
+                }
+                r.parts = 0;
                 fflush(out);
             }
         }
-        sx_buffer *lb[] = {r.G, r.U, r.D};
-        for (size_t i = 0; i < 3; i++)
-            if (lb[i]) sx_buffer_release(lb[i]);
+        r.plain = false;
+        d41_layer_free(&r);
     }
-    sx_buffer *bufs[] = {r.x, r.ids, r.rw, r.h, r.y};
+    sx_buffer *bufs[] = {r.x, r.ids, r.rw, r.y, r.h1, r.scr};
     for (size_t i = 0; i < COUNT(bufs); i++) sx_buffer_release(bufs[i]);
     return e;
 }

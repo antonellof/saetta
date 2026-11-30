@@ -116,25 +116,29 @@ void dsv41_iq_dequant(uint32_t type, const uint8_t *blocks, float *y, size_t n) 
     }
 }
 
-// rows of [k] weights: out[r] = f32(sum in f64 of w[r][i] x[i])
-static void matvec(uint32_t type, const uint8_t *w, const float *x, float *out, size_t rows, size_t k) {
+// rows of [k] weights: out[r] = f32(sum in f64 of w[r][i] x[i]); hf: every weight and every x
+// rounded to half first (the prompt matmul's operands)
+static float to_half(float v) { return (float)(_Float16)v; }
+
+static void matvec(uint32_t type, const uint8_t *w, const float *x, float *out, size_t rows, size_t k, bool hf) {
     const size_t rb = k / 256 * dsv41_iq_block_bytes(type);
-    float *row = malloc(k * sizeof(float));
-    if (!row) abort();
+    float *row = malloc(k * sizeof(float)), *xs = malloc(k * sizeof(float));
+    if (!row || !xs) abort();
+    for (size_t i = 0; i < k; i++) xs[i] = hf ? to_half(x[i]) : x[i];
     for (size_t r = 0; r < rows; r++) {
         dsv41_iq_dequant(type, w + r * rb, row, k);
         double s = 0;
-        for (size_t i = 0; i < k; i++) s += (double)row[i] * (double)x[i];
+        for (size_t i = 0; i < k; i++) s += (double)(hf ? to_half(row[i]) : row[i]) * (double)xs[i];
         out[r] = (float)s;
     }
-    free(row);
+    free(row), free(xs);
 }
 
-void dsv41_gate_up_ref(const Dsv41Expert *e, const float *x, float *h, size_t dim, size_t inter) {
+static void gate_up(const Dsv41Expert *e, const float *x, float *h, size_t dim, size_t inter, bool hf) {
     float *g = malloc(inter * sizeof(float)), *u = malloc(inter * sizeof(float));
     if (!g || !u) abort();
-    matvec(e->gu_type, e->gate, x, g, inter, dim);
-    matvec(e->gu_type, e->up, x, u, inter, dim);
+    matvec(e->gu_type, e->gate, x, g, inter, dim, hf);
+    matvec(e->gu_type, e->up, x, u, inter, dim, hf);
     for (size_t i = 0; i < inter; i++) {
         const float gate = fminf(g[i], 10.0f);
         const float up = fminf(fmaxf(u[i], -10.0f), 10.0f);
@@ -143,8 +147,20 @@ void dsv41_gate_up_ref(const Dsv41Expert *e, const float *x, float *h, size_t di
     free(g), free(u);
 }
 
+void dsv41_gate_up_ref(const Dsv41Expert *e, const float *x, float *h, size_t dim, size_t inter) {
+    gate_up(e, x, h, dim, inter, false);
+}
+
+void dsv41_gate_up_ref_half(const Dsv41Expert *e, const float *x, float *h, size_t dim, size_t inter) {
+    gate_up(e, x, h, dim, inter, true);
+}
+
+void dsv41_down_ref_half(const Dsv41Expert *e, const float *h, float *d, size_t dim, size_t inter) {
+    matvec(e->dn_type, e->down, h, d, dim, inter, true);
+}
+
 void dsv41_down_ref(const Dsv41Expert *e, const float *h, float *d, size_t dim, size_t inter) {
-    matvec(e->dn_type, e->down, h, d, dim, inter);
+    matvec(e->dn_type, e->down, h, d, dim, inter, false);
 }
 
 void dsv41_wsum_ref(const float *const *d, const float *w, size_t n, float *y, size_t dim) {

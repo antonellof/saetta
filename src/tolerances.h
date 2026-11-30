@@ -85,6 +85,23 @@
 // T = 1, 3, 8): random blocks 1.7e-6 (h), 2.2e-7 (y), 3.9e-7 (end to end); the pack's experts of
 // layers 0, 7, 10, 11, 17, 23, 38, 39 (all eight type combinations) at most 3.5e-7. About 6x headroom.
 #define TOL_DSV41_MOE_REL 1e-5 // f64
+// The same kernels' chunks of 2 to 32 tokens (f32 throughout) are held to TOL_DSV41_MOE_REL as well:
+// measured 2026-11-30 at most 2.1e-6 (h, random blocks) and 3.8e-7 (the pack's eight combinations).
+// The routed-expert prompt matmul (T > 32; src/kernels/dsv41_moe_mpp.metal on tensor ops and
+// dsv41_moe.metal dsv41_pf_* on simdgroup matrices): weights decoded exactly and rounded once to
+// half, half x, h stored in half, f32 sums. Measured 2026-11-30 (src/test/dsv41_moe.c, T = 33 and
+// 200, random blocks and the pack's eight type combinations, both paths), max error relative to
+// the largest |value| of each pair or token:
+// h against the half products (f64 sums of half(w) half(x)): the rounding of h to half, at most
+// 2^-11 = 4.9e-4; measured 4.7e-4. About 2x headroom.
+#define TOL_DSV41_MOE_MM_H_REL 1e-3 // f64
+// Per-pair down outputs and y on the GPU's own h against the same half products: f32 summation
+// order only; tensor ops 1.5e-6, simdgroup 2.6e-6. The same bound as TOL_DSV41_DENSE_MM_REL (19x).
+#define TOL_DSV41_MOE_MM_REL 5e-5 // f64
+// y end to end against the exact f64 FFN (f32 x, ggml's f32 weights, f32 h): 9.0e-4 on random
+// blocks, 7.4e-4 on the pack (h alone: 5.5e-3 random, 1.2e-3 pack). The same bound as
+// TOL_DSV41_DENSE_MM_HALF_REL (about 5.5x headroom).
+#define TOL_DSV41_MOE_MM_HALF_REL 5e-3 // f64
 // DeepSeek-V4-Flash FP8 linears (src/kernels/dsv4_fp8.metal), GPU against the scalar
 // reference on the same activation codes (act_quant is bit-exact), max error relative to the
 // largest output. Products of e4m3 codes are exact in f32 and the scales are powers of two, so

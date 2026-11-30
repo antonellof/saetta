@@ -632,3 +632,83 @@ TEST(ink_chunk_boundaries) {
     }
     free(l0);
 }
+
+// A request that fails part way (DeepSeek's dsv41_failed_request_resume, on Inkling): a request
+// continues the reply's end (ck[1], the live state), its prompt read stops with an error after the
+// first chunk, another conversation runs, this one is swapped back, and the same prompt is retried
+// as the server routes it. The retry's logits and decoding equal a fresh session reading the same
+// tokens split where the retry restarts (Inkling's prompt chunks are exact only at multiples of 256
+// from an aligned start, so the fresh read splits at the same place). run_chunk drops ck[1] before
+// its first write; a chunk that finishes dropped it already (keep_points), so this case passes
+// without that line too: the line covers a chunk whose command buffer fails, which a test cannot
+// inject. Needs SAETTA_PACK (an Inkling pack).
+static Err ink_fail_done(void *ctx, size_t pos) {
+    (void)ctx, (void)pos;
+    return "ClientGone";
+}
+TEST(ink_failed_request_resume) {
+    const char *dir = getenv("SAETTA_PACK");
+    if (!dir) SKIP("SAETTA_PACK not set");
+    Arena a = {0};
+    Pack pack;
+    EXPECT_OK(pack_open(&a, dir, &pack));
+    // checked before loading: another model loaded again in this process can run out of its buffers
+    const ModelInfo *mi = model_info_for(&a, &pack);
+    if (!mi || mi->chat != CHAT_INKLING) SKIP("not an Inkling pack");
+    Gpu g;
+    EXPECT_OK(gpu_init(&a, &pack, &g));
+    Model *m;
+    EXPECT_OK(model_load(&a, &pack, &g, &m));
+    const size_t V = model_info(m)->vocab;
+    enum { NA = 2048, NG = 300, NX = 1500 };
+    static uint32_t p[NA + NG + NX], q[1200];
+    uint64_t lcg = 555;
+    for (size_t i = 0; i < NA + NG + NX; i++) {
+        lcg = lcg * 6364136223846793005ull + 1442695040888963407ull;
+        p[i] = 1000 + (uint32_t)((lcg >> 33) % 90000);
+    }
+    for (size_t i = 0; i < 1200; i++) q[i] = 2000 + (uint32_t)i;
+    Session *A, *F;
+    EXPECT_OK(session_create_cap(m, &g, true, 8192, 8192, &A));
+    EXPECT_OK(session_create_cap(m, &g, true, 8192, 8192, &F));
+    float *lg;
+    EXPECT_OK(model_prefill(m, A, p, NA - 1, NULL, &lg));
+    EXPECT_OK(session_save_checkpoint(A, p, NA - 1));
+    EXPECT_OK(model_prefill(m, A, p + NA - 1, 1, NULL, &lg));
+    for (size_t i = 0; i < NG; i++) {
+        p[NA + i] = model_argmax(lg, V);
+        if (i + 1 < NG) EXPECT_OK(model_step(m, A, p[NA + i], &lg));
+    }
+    const size_t N = NA + NG - 1, n = NA + NG + NX;
+    EXPECT_OK(session_save_checkpoint_at(A, 1, p, N));
+    EXPECT_EQ(session_reusable(A, p, n), N);
+    session_restore(A);
+    const size_t cut = 2560;
+    PrefillHook ph = {NULL, &cut, 1, ink_fail_done};
+    EXPECT_ERR(model_prefill_with(m, A, p + N, n - 1 - N, NULL, &ph, &lg), "ClientGone");
+    Conv held;
+    EXPECT_OK(session_new_conv(A, &g, 8192, &held));
+    session_swap_conv(A, &held);
+    session_reset(A);
+    EXPECT_OK(model_prefill(m, A, q, 1200, NULL, &lg));
+    session_swap_conv(A, &held);
+    const size_t r = session_reusable(A, p, n);
+    dbg("ink_failed_request_resume: the retry restarts at %zu (ck[0] %zu, ck[1] %zu)\n", r, A->ck[0].tokens.len, A->ck[1].tokens.len);
+    if (r > 0) session_restore(A);
+    else session_reset(A);
+    session_invalidate_from(A, r);
+    float *la, *lf;
+    EXPECT_OK(model_prefill(m, A, p + r, n - r, NULL, &la));
+    const uint64_t ha = row_hash(la, V);
+    if (r > 0) EXPECT_OK(model_prefill(m, F, p, r, NULL, &lf));
+    EXPECT_OK(model_prefill(m, F, p + r, n - r, NULL, &lf));
+    EXPECT_EQ(row_hash(lf, V), ha);
+    uint32_t t = model_argmax(la, V);
+    for (int i = 0; i < 32; i++) {
+        EXPECT_OK(model_step(m, A, t, &la));
+        const uint64_t h = row_hash(la, V);
+        EXPECT_OK(model_step(m, F, t, &lf));
+        EXPECT_EQ(row_hash(lf, V), h);
+        t = model_argmax(la, V);
+    }
+}

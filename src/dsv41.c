@@ -969,6 +969,15 @@ static void enc_moe(Model *m, sx_cmd *c, size_t l, uint32_t pos, bool forced) {
     DISP(c, m->p.add, H / 256, 1, 1, 256, B(m->yr), B(m->ys), B(m->f), gpu_u32_arg(&n));
 }
 
+// Before the live state moves (a step or a prefill writes the rings, the pair state and the rows at
+// the position): ck[1], the reply's end, has no copy of its own and holds only while it is the live
+// state, so it stops holding now, before the first write, whether the call then finishes or fails
+// (a failed request saves nothing, and a later swap or retry must not take the half-written state
+// for it). ck[0] keeps its copy and stays below the position.
+static void leave_reply_end(Session *s) {
+    if (s->ck[1].tokens.len) s->ck[1].tokens.len = 0;
+}
+
 // One token at s->pos, one command buffer. trace: the streams after each layer l go to row
 // (l * tstride + trow) of it ([.][20480] floats).
 static Err step(Model *m, Session *s, uint32_t token, sx_buffer *trace, size_t trow, size_t tstride) {
@@ -978,6 +987,7 @@ static Err step(Model *m, Session *s, uint32_t token, sx_buffer *trace, size_t t
     if (token >= VOCAB) return "BadToken";
     const bool forced = m->force_on && m->fx && pos < m->force_n;
     const bool replay = m->replay_on && m->froutes && pos < m->routes_n;
+    leave_reply_end(s);
     // host inputs: the token (4 copies: one embedding row per stream), the Engram rows, the
     // index-list counts of sources that see no compressed row yet
     int32_t *tk = sx_buffer_contents(m->tok);
@@ -1363,6 +1373,7 @@ static Err prefill_chunks(Model *m, Session *s, const uint32_t *tokens, size_t n
     if (d->nmask > CK_NMASK) return "ContextTooLarge";
     for (size_t i = 0; i < n; i++)
         if (tokens[i] >= VOCAB) return "BadToken";
+    leave_reply_end(s);
     uint32_t hist0[CONFIG_ENGRAM_NGRAM - 1];
     memcpy(hist0, d->hist, sizeof hist0);
     engram_chunk(m, sx_buffer_contents(k->erh[0]), tokens, 0, chunk_len(o, pos_start, n, chunk, 0), pos_start, hist0);

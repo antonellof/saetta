@@ -298,6 +298,66 @@ TEST(dsv41_conv_swap_exact) {
     d41_same_on(m, A, F, la, lf, failed_);
 }
 
+// A request that fails part way leaves no restore point that claims the half-read state: a request
+// continues the reply's end (ck[1], the live state, no copy) and its prompt read stops with an error
+// after the first chunk (as a client that leaves, a failed keep-alive write or a GPU error stop it
+// in the server: nothing is saved); another conversation runs, this one is swapped back, and the
+// same prompt is retried as the server routes it (session_reusable, then session_restore, or a read
+// from 0). The retry's state and logits equal a fresh read of the whole prompt. Before ck[1] was
+// dropped at the first write, the swap back set the position to ck[1] over the rings and pair state
+// of the failed read, and the retry continued there.
+static Err d41_fail_done(void *ctx, size_t pos) {
+    (void)ctx, (void)pos;
+    return "ClientGone";
+}
+TEST(dsv41_failed_request_resume) {
+    D41_MODEL(m);
+    Gpu *g = &d41.g;
+    const size_t V = model_info(m)->vocab;
+    enum { NA = 2001, NG = 100, NX = 1500 };
+    static uint32_t p[NA + NG + NX], q[1200];
+    d41_ids(p, NA + NG + NX, 555);
+    d41_ids(q, 1200, 556);
+    Session *A, *F;
+    EXPECT_OK(session_create_cap(m, g, false, 8192, 8192, &A));
+    EXPECT_OK(session_create_cap(m, g, false, 8192, 8192, &F));
+    float *lg;
+    EXPECT_OK(model_prefill(m, A, p, NA - 1, NULL, &lg));
+    EXPECT_OK(session_save_checkpoint(A, p, NA - 1));
+    EXPECT_OK(model_prefill(m, A, p + NA - 1, 1, NULL, &lg));
+    for (size_t i = 0; i < NG; i++) {
+        p[NA + i] = model_argmax(lg, V);
+        if (i + 1 < NG) EXPECT_OK(model_step(m, A, p[NA + i], &lg));
+    }
+    const size_t N = NA + NG - 1, n = NA + NG + NX;
+    EXPECT_OK(session_save_checkpoint_at(A, 1, p, N));
+    // the next request continues ck[1]; its read stops after the chunk that ends at the cut
+    EXPECT_EQ(session_reusable(A, p, n), N);
+    session_restore(A);
+    const size_t cut = N + 600;
+    PrefillHook ph = {NULL, &cut, 1, d41_fail_done};
+    EXPECT_ERR(model_prefill_with(m, A, p + N, n - 1 - N, NULL, &ph, &lg), "ClientGone");
+    EXPECT_EQ(A->pos, cut);
+    // another conversation, then this one back
+    Conv held;
+    EXPECT_OK(session_new_conv(A, g, 8192, &held));
+    session_swap_conv(A, &held);
+    session_reset(A);
+    EXPECT_OK(d41_read(m, A, q, 0, 1200, &lg));
+    session_swap_conv(A, &held);
+    // the retry, routed as the server routes it
+    const size_t r = session_reusable(A, p, n);
+    dbg("dsv41_failed_request_resume: the retry restarts at %zu (ck[0] %zu, ck[1] %zu)\n", r, A->ck[0].tokens.len,
+        A->ck[1].tokens.len);
+    if (r > 0) session_restore(A);
+    else session_reset(A);
+    session_invalidate_from(A, r);
+    float *la, *lf;
+    EXPECT_OK(d41_read(m, A, p, r, n, &la));
+    EXPECT_OK(d41_read(m, F, p, 0, n, &lf));
+    d41_same_on(m, A, F, la, lf, failed_);
+}
+
 // Past 16,384 tokens (the candidate stage at layer 20 acts; chunk boundaries move it from chunk to
 // chunk): a checkpoint at 16,501, a later read past it, then a restart there and new tokens, against
 // a fresh read of the whole prompt. Off unless SAETTA_TEST_LONG=1 (three reads of about 17K tokens).

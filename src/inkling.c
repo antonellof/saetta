@@ -1298,6 +1298,10 @@ static Err run_chunk(Model *m, Session *s, const uint32_t *toks, uint32_t T, sx_
                      bool all_logits) {
     InkSession *d = s;
     if (s->pos + T > s->cap) return "ContextFull";
+    // the live state is about to move: ck[1] (the reply's end, no copy of its own) stops holding
+    // before the first write, so a chunk that fails part way (a GPU error) leaves no restore point
+    // that claims the half-written state; keep_points below covers a chunk that finishes
+    s->ck[1].tokens.len = 0;
     // the reference's experts where it has them (verify)
     m->route_ref = m->routes && s->pos + T <= m->routes_rows;
     TRY(stage_tokens(m, toks, T));

@@ -142,7 +142,15 @@ constexpr size_t S_h = S_hh + FFN;
 #endif
 constexpr size_t S_lt = S_h + H; // LoRA t = A x, [LORA_MAX_RT]
 #define LORA_MAX_RT (3 * LORA_MAX_R)
+#if CONFIG_HADAMARD
+// Ternary Bonsai: a linear's rotated input (f32, up to FFN wide) and its group-of-128 sums
+static_assert(!CONFIG_MOE);
+constexpr size_t S_r = (S_lt + LORA_MAX_RT + 63) & ~(size_t)63;
+constexpr size_t S_rs = S_r + FFN;
+constexpr size_t S_total = S_rs + FFN / 128 + 64;
+#else
 constexpr size_t S_total = S_lt + LORA_MAX_RT;
+#endif
 
 // Prompt chunk scratch (floats).
 constexpr size_t B_X = 0;
@@ -191,7 +199,15 @@ constexpr size_t B_part = B_ffn_end; // attention partials [rows][HD+2]
 constexpr size_t B_xh = B_part + PART_ROWS * (HD + 2); // half copy of a matmul input
 constexpr size_t B_wh = B_xh + CH * XMAX / 2 + 16;     // f16 copy of one weight matrix
 constexpr size_t B_lt = B_wh + WMAX / 2 + 16; // LoRA t = A x, [CH][LORA_MAX_RT]
+#if CONFIG_HADAMARD
+// Ternary Bonsai: rotated inputs in f32 [CH][up to FFN] (every path but the accelerator one,
+// which takes them as half in B.xh) and their group-of-128 sums
+constexpr size_t B_r = (B_lt + CH * LORA_MAX_RT + 63) & ~(size_t)63;
+constexpr size_t B_rs = B_r + CH * FFN;
+constexpr size_t B_total = B_rs + CH * FFN / 128 + 64;
+#else
 constexpr size_t B_total = B_lt + CH * LORA_MAX_RT;
+#endif
 #if DENSE_ATTN_FAST
 // attn_fl's permuted half queries [NKV][T rounded up to 16][6][HD] live in B_xh
 static_assert((size_t)NKV * (CH + 16) * (NQ / NKV) * HD <= CH * FFN);
@@ -248,6 +264,9 @@ static Err vec(Arena *a, const Pack *pack, Params *P, const char *p, const char 
 static char *cat(Arena *a, const char *x, const char *y) { return arena_printf(a, "%s%s", x, y); }
 static void dequant_row(const Pack *pack, const Linear *l, size_t r, float *out);
 static Err load_mtp(Arena *a, const Pack *pack, Params *P, Mtp *mt);
+#if CONFIG_HADAMARD
+static Err bz_load(Arena *a, const Pack *pack, Gpu *g, Model *m);
+#endif
 
 static const char *const pipe_kernels[] = {
 #define MODEL_PIPE_KNAME(f, k) k,
@@ -374,8 +393,10 @@ Err model_load(Arena *arena, const Pack *pack, Gpu *g, Model **out) {
             G->slot = gi++;
             TRY(lin(arena, pack, p, "linear_attn.in_proj_qkv", &G->qkv));
             TRY(lin(arena, pack, p, "linear_attn.in_proj_z", &G->z));
+#if !CONFIG_HADAMARD // Bonsai: plain F32 matrices, as bf16 in Bz.ab_w (bz_load)
             TRY(lin(arena, pack, p, "linear_attn.in_proj_a", &G->a));
             TRY(lin(arena, pack, p, "linear_attn.in_proj_b", &G->b));
+#endif
             TRY(lin(arena, pack, p, "linear_attn.out_proj", &G->out));
             TRY(vec(arena, pack, P, p, "linear_attn.conv1d.weight", &G->conv));
             TRY(vec(arena, pack, P, p, "linear_attn.A_log", &G->a_log));
@@ -453,11 +474,15 @@ Err model_load(Arena *arena, const Pack *pack, Gpu *g, Model **out) {
         dbg("model: the reference's routes for %zu positions (verify)\n", n);
     }
 #endif
+#if CONFIG_HADAMARD
+    TRY(bz_load(arena, pack, g, m));
+#endif
     // the MTP draft head, when the pack has it (SAETTA_MTP=0 leaves it off); the MoE models'
-    // head (one attention + MoE layer) is not wired yet
+    // head (one attention + MoE layer) is not wired yet; Bonsai's ships as a sidecar file
+    // (mtp/mtp-v2-head.safetensors, 4-bit with f16 scales), not read
     const char *mv = getenv("SAETTA_MTP");
     if (CONFIG_MOE && pack_get(pack, S("mtp.fc.weight")) != NULL) dbg("model: the pack's MTP head is not used (MoE head not supported yet)\n");
-    if (!CONFIG_MOE && (mv ? mv[0] != '0' : true) && pack_get(pack, S("mtp.fc.weight")) != NULL) {
+    if (!CONFIG_MOE && !CONFIG_HADAMARD && (mv ? mv[0] != '0' : true) && pack_get(pack, S("mtp.fc.weight")) != NULL) {
         Mtp *mt = ARENA_NEW(arena, Mtp);
         TRY(load_mtp(arena, pack, &m->params, mt));
         TRY(gpu_new_buffer(g, (CH + 1) * H * 4, &m->mtp_hid));
@@ -490,10 +515,20 @@ static inline sx_arg offa(sx_arg a, size_t floats) {
 // ---- profiling (SAETTA_PROFILE=1: every dispatch in its own command buffer) -----------------
 
 // the pipelines outside m->p, named in the report (the rest of them stay "other")
+#if CONFIG_HADAMARD
+// Ternary Bonsai's kernels (Bz) after them, by kind
+enum { PROF_NX = 19 };
+#else
 enum { PROF_NX = 11 };
+#endif
 static const char *const prof_x_names[PROF_NX] = {"qmmh_4_32", "to_half", "dq_f16_4_32", "mmh_dense", "dq_bf16_f16",
                                                   "attn_fl_q6h", "attn_fl_6_q8", "dq_f16_gen", "qmmh_gen", "qmm_gen",
-                                                  "qmmp"};
+                                                  "qmmp"
+#if CONFIG_HADAMARD
+                                                  , "bonsai_mv", "bonsai_dq_f16", "bonsai_mmp", "bonsai_add_norm",
+                                                  "bonsai_swiglu", "bonsai_gnorm", "bonsai_rot", "bonsai_ab+embed"
+#endif
+};
 
 static struct {
     bool on;
@@ -525,16 +560,36 @@ static void prof_add(Model *m, sx_pipeline *p, double s) {
             return;
         }
     const Mpp *mp = m->mpp;
-    const sx_pipeline *xs[PROF_NX] = {mp ? mp->dense : NULL, mp ? mp->to_half : NULL, mp ? mp->dq : NULL,
+    const sx_pipeline *xs[11] = {mp ? mp->dense : NULL, mp ? mp->to_half : NULL, mp ? mp->dq : NULL,
                                       mp ? mp->mmh : NULL,   mp ? mp->dq_bf16 : NULL, mp ? mp->attn_q6h : NULL,
                                       mp ? mp->attn_fl : NULL, m->gen ? m->gen->dq : NULL,
                                       m->gen ? m->gen->qmmh : NULL, m->gen ? m->gen->qmm : NULL, m->qmmp};
-    for (size_t i = 0; i < PROF_NX; i++)
+    for (size_t i = 0; i < 11; i++)
         if (xs[i] && xs[i] == p) {
             prof.x_secs[i] += s;
             prof.x_count[i] += 1;
             return;
         }
+#if CONFIG_HADAMARD
+    const Bz *z = m->bz;
+    int k = -1;
+    for (size_t i = 0; z && i < BZ_NSET; i++) {
+        for (size_t t = 1; t <= KMAX; t++) k = z->mv[i][t] == p ? 11 : k;
+        for (size_t j = 0; j < 3; j++) {
+            k = z->dq[i][j] && z->dq[i][j] == p ? 12 : k;
+            k = z->mmp[i][j] && z->mmp[i][j] == p ? 13 : k;
+        }
+    }
+    for (size_t w = 0; z && w < BZ_NW; w++) k = z->rot[w] == p ? 17 : k;
+    if (z) {
+        k = p == z->add_norm ? 14 : p == z->swiglu ? 15 : p == z->gnorm ? 16 : p == z->ab || p == z->embed ? 18 : k;
+    }
+    if (k >= 0) {
+        prof.x_secs[k] += s;
+        prof.x_count[k] += 1;
+        return;
+    }
+#endif
     prof.other_secs += s;
     prof.other_count += 1;
 }
@@ -886,6 +941,150 @@ static void enc_lora(Enc *e, const LoraGroup *G, sx_arg x, size_t T, const sx_ar
     e->xh_set = false; // y may be the source of the cached half copy
 }
 
+#if CONFIG_HADAMARD
+// ---- Ternary Bonsai: rotated inputs and the 2-bit kernels (src/bonsai.h) -----------------------
+// Every packed linear y = Wq H(s x) / 32 (docs in src/bonsai.h): the kernel that produces x (the
+// residual add + RMSNorm, SwiGLU, the GDN gated norm; attention's gated output and the last row
+// before lm_head on their own) writes its rotation for the next linear (bonsai_dense.metal), as
+//   - f32 rows with their group-of-128 sums (bz_r, bz_rs) for the decode matvec, which serves 1 to
+//     KMAX rows (decode, verification chunks, short prompts) and every prompt chunk on the exact
+//     path (SAETTA_PREFILL_F32, verify), KMAX rows at a time; bz->mode rounds them to half first;
+//   - half rows in B.xh for a prompt chunk on the accelerators (f16 dequantization of the matrix to
+//     B.wh, then mmh_dense: exact weights, half inputs); on GPUs without tensor ops the f32 rows
+//     go to bonsai_mmp (half tiles).
+// The decode matvec is the lane kernel at every row count, so each row's arithmetic is the same at
+// T = 1 and in a verification chunk (SAETTA_BONSAI_MVM=1: the simdgroup-matrix kernel from 6 rows).
+
+static const struct {
+    size_t in, w;
+    size_t n[3];
+} bz_sets[BZ_NSET] = {
+    [BZ_GDN] = {H, BZ_W_H, {CONV, VD, 0}},
+    [BZ_ATTN] = {H, BZ_W_H, {2 * NQ * HD, NKV * HD, NKV * HD}},
+    [BZ_MLP] = {H, BZ_W_H, {FFN, FFN, 0}},
+    [BZ_LM] = {H, BZ_W_H, {VOCAB, 0, 0}},
+    [BZ_OUT] = {VD, BZ_W_VD, {H, 0, 0}},
+    [BZ_DOWN] = {FFN, BZ_W_FFN, {H, 0, 0}},
+};
+static const size_t bz_widths[BZ_NW] = {H, VD, FFN};
+static_assert(NQ * HD == VD); // o_proj and out_proj: one input width, one sign vector
+static_assert(H % 1024 == 0 && VD % 1024 == 0 && FFN % 1024 == 0 && H / 1024 <= 32);
+
+static BonsaiFc bz_fc(size_t set, uint32_t T, bool mvm) {
+    const size_t *n = bz_sets[set].n;
+    if (mvm) return bonsai_mv_fc((uint32_t)bz_sets[set].in, T, (uint32_t)n[0], (uint32_t)n[1], (uint32_t)n[2]);
+    return (BonsaiFc){(uint32_t)bz_sets[set].in, T, 4, 2, {(uint32_t)n[0], (uint32_t)n[1], (uint32_t)n[2]}};
+}
+
+static sx_arg bz_sign(const Model *m, size_t w) { return (sx_arg){m->bz->signs, m->bz->sign_off[w] * 4, NULL, 0}; }
+static sx_arg bz_r(Model *m, bool dec) { return dec ? sarg(m, S_r) : barg(m->bscratch, B_r); }
+static sx_arg bz_rs(Model *m, bool dec) { return dec ? sarg(m, S_rs) : barg(m->bscratch, B_rs); }
+// T rows go to a prompt matmul on the accelerators (half rotated rows in B.xh)
+static bool bz_half(const Model *m, size_t T) { return T > SMALL && m->fast_prefill; }
+static uint32_t bz_mode(const Model *m, size_t T) { return bz_half(m, T) ? 2 : m->bz->mode; }
+
+typedef struct {
+    uint32_t add, mode;
+    float eps;
+} BzNormP;
+
+// (add) x += y, then xa = rms(x) * w and its rotation (T rows of H).
+static void enc_bz_norm(Enc *e, sx_arg x, sx_arg y, bool add, Vec w, sx_arg xa, size_t T, bool dec) {
+    Model *m = e->m;
+    BzNormP p = {add, bz_mode(m, T), EPS};
+    sx_arg a[] = {x, y, barg(m->params.buf, w.off), xa, bz_sign(m, BZ_W_H), bz_r(m, dec), bz_rs(m, dec), barg(m->bscratch, B_xh),
+                  BYTES(p)};
+    D(e, m->bz->add_norm, a, T, 1, 32 * (H / 1024));
+}
+
+// The rotation of T rows of x of width bz_widths[w].
+static void enc_bz_rot(Enc *e, sx_arg x, size_t w, size_t T, bool dec) {
+    Model *m = e->m;
+    uint32_t mode = bz_mode(m, T);
+    sx_arg a[] = {x, bz_sign(m, w), bz_r(m, dec), bz_rs(m, dec), barg(m->bscratch, B_xh), BYTES(mode)};
+    D(e, m->bz->rot[w], a, bz_widths[w] / 1024, T, 32);
+}
+
+// silu(g) * u rotated for down_proj; keep: also unrotated in hh (a LoRA on down_proj).
+static void enc_bz_swiglu(Enc *e, sx_arg g, sx_arg u, sx_arg hh, bool keep, size_t T, bool dec) {
+    Model *m = e->m;
+    uint32_t p[2] = {bz_mode(m, T), keep};
+    sx_arg a[] = {g, u, bz_sign(m, BZ_W_FFN), bz_r(m, dec), bz_rs(m, dec), barg(m->bscratch, B_xh), hh, gpu_bytes_arg(p, 8)};
+    D(e, m->bz->swiglu, a, FFN / 1024, T, 32);
+}
+
+// The GDN gated norm of o (gate z) rotated for out_proj.
+static void enc_bz_gnorm(Enc *e, sx_arg o, sx_arg z, Vec w, size_t T, bool dec) {
+    Model *m = e->m;
+    BzNormP p = {0, bz_mode(m, T), EPS};
+    sx_arg a[] = {o, z, barg(m->params.buf, w.off), bz_sign(m, BZ_W_VD), bz_r(m, dec), bz_rs(m, dec), barg(m->bscratch, B_xh),
+                  BYTES(p)};
+    D(e, m->bz->gnorm, a, VD / 1024, T, 32);
+}
+
+// GDN in_proj_b and in_proj_a (unrotated, bf16) on T rows of xa.
+static void enc_bz_ab(Enc *e, const Gdn *G, sx_arg xa, size_t T, sx_arg yb, sx_arg ya) {
+    Model *m = e->m;
+    uint32_t d[2] = {(uint32_t)H, (uint32_t)NV};
+    sx_arg a[] = {(sx_arg){m->bz->ab_w, G->slot * 2 * NV * H * 2, NULL, 0}, xa, yb, ya, gpu_bytes_arg(d, 8)};
+    D(e, m->bz->ab, a, 2 * NV, T, 32);
+}
+
+// The embeddings of the T token ids in bz->ids (inverse rotation applied) into dst ([T][H]).
+static void enc_bz_embed(Enc *e, size_t T, sx_arg dst) {
+    Model *m = e->m;
+    uint32_t sh[2];
+    sx_arg a[] = {TARG(m->embed.weight, &sh[0]), TARG(m->embed.scales, &sh[1]), gpu_buf_arg(m->bz->ids), bz_sign(m, BZ_W_H), dst,
+                  gpu_bytes_arg(sh, 8)};
+    D(e, m->bz->embed, a, H / 1024, T, 32);
+}
+
+// ys[k] = lins[k] (a set of bz_sets[set], same input) on T rotated rows: f32 rows x with sums xs
+// on the decode matvec, else the prompt matmuls on B.xh (accelerators) or x (bonsai_mmp).
+static void enc_bz_lin(Enc *e, size_t set, const Linear *const *lins, size_t nl, size_t T, sx_arg x, sx_arg xs,
+                       const sx_arg *ys, size_t ny) {
+    Model *m = e->m;
+    const Bz *z = m->bz;
+    const size_t in = bz_sets[set].in;
+    (void)ny;
+    if (T <= SMALL || (!m->fast_prefill && !m->plain_half)) {
+        for (size_t t0 = 0; t0 < T; t0 += KMAX) {
+            const size_t tb = MIN((size_t)KMAX, T - t0);
+            uint32_t sh[6];
+            sx_arg a[12];
+            for (size_t k = 0; k < 3; k++) {
+                const size_t i = MIN(k, nl - 1);
+                a[2 * k] = TARG(lins[i]->weight, &sh[2 * k]);
+                a[2 * k + 1] = TARG(lins[i]->scales, &sh[2 * k + 1]);
+                a[8 + k] = offa(ys[i], t0 * lins[i]->out_features);
+            }
+            a[6] = offa(x, t0 * in);
+            a[7] = offa(xs, t0 * (in / 128));
+            a[11] = gpu_bytes_arg(sh, 24);
+            const BonsaiFc fc = bz_fc(set, (uint32_t)tb, z->mvm);
+            enc_d(e, z->mv[set][tb], a, 12, bonsai_mv_groups(&fc), 1, bonsai_mv_threads(&fc));
+        }
+        return;
+    }
+    for (size_t k = 0; k < nl; k++) {
+        const Linear *l = lins[k];
+        const uint32_t N = (uint32_t)l->out_features;
+        uint32_t sh[2];
+        if (m->fast_prefill) {
+            sx_arg a[] = {TARG(l->weight, &sh[0]), TARG(l->scales, &sh[1]), barg(m->bscratch, B_wh), gpu_bytes_arg(sh, 8)};
+            D1(e, z->dq[set][k], a, (size_t)N * in / 16);
+            uint32_t dims[3] = {(uint32_t)in, N, (uint32_t)T};
+            sx_arg b[] = {barg(m->bscratch, B_xh), barg(m->bscratch, B_wh), ys[k], gpu_bytes_arg(dims, 12)};
+            D(e, m->mpp->mmh, b, (N + 31) / 32, (T + 63) / 64, 32);
+        } else {
+            uint32_t TT = (uint32_t)T;
+            sx_arg a[] = {TARG(l->weight, &sh[0]), TARG(l->scales, &sh[1]), x, ys[k], BYTES(TT), gpu_bytes_arg(sh, 8)};
+            D(e, z->mmp[set][k], a, (N + 63) / 64, (T + 31) / 32, 128);
+        }
+    }
+}
+#endif
+
 // ---- blocks ---------------------------------------------------------------------------------
 
 static sx_arg src_gdn(const Session *s, size_t slot) {
@@ -904,6 +1103,10 @@ static void enc_gdn_t(Enc *e, const Gdn *G, Session *s, size_t T, sx_arg xa, sx_
     size_t o_qkv = dec ? S_qkv : B_qkv, o_z = dec ? S_z : B_z, o_gb = dec ? S_gb : B_gb, o_ga = dec ? S_ga : B_ga;
     size_t o_conv = dec ? S_conv : B_conv, o_o = dec ? S_o : B_o;
     (void)base;
+#if CONFIG_HADAMARD
+    enc_bz_lin(e, BZ_GDN, LINS(&G->qkv, &G->z), T, bz_r(m, dec), bz_rs(m, dec), ARGS(barg(b, o_qkv), barg(b, o_z)));
+    enc_bz_ab(e, G, xa, T, barg(b, o_gb), barg(b, o_ga));
+#else
     if (T == 1 && same_quant_all(LINS(&G->qkv, &G->z, &G->b, &G->a))) {
         enc_mv_multi_t(e, LINS(&G->qkv, &G->z, &G->b, &G->a), xa, ARGS(barg(b, o_qkv), barg(b, o_z), barg(b, o_gb), barg(b, o_ga)),
                        32, 1);
@@ -913,6 +1116,7 @@ static void enc_gdn_t(Enc *e, const Gdn *G, Session *s, size_t T, sx_arg xa, sx_
         enc_mm(e, &G->b, xa, barg(b, o_gb), T);
         enc_mm(e, &G->a, xa, barg(b, o_ga), T);
     }
+#endif
     uint32_t conv_slot = (uint32_t)(n_gdn * (KCONV - 1) * CONV);
     uint32_t n[4] = {(uint32_t)CONV, (uint32_t)T, s->spec, conv_slot};
     sx_arg a[] = {barg(b, o_qkv), barg(s->gdn_conv, G->slot * (KCONV - 1) * CONV), barg(m->params.buf, G->conv.off),
@@ -934,12 +1138,17 @@ static void enc_gdn_t(Enc *e, const Gdn *G, Session *s, size_t T, sx_arg xa, sx_
                   barg(s->sp_gdn, G->slot * NV * DK * DV),
                   src_gdn(s, G->slot)};
     D(e, m->p.gdn_step, d, DV / 16, NV, 64);
+#if CONFIG_HADAMARD
+    enc_bz_gnorm(e, barg(b, o_o), barg(b, o_z), G->norm, T, dec);
+    enc_bz_lin(e, BZ_OUT, LINS(&G->out), T, bz_r(m, dec), bz_rs(m, dec), ARGS(y));
+#else
     sx_arg f[] = {barg(b, o_o), barg(b, o_z), barg(m->params.buf, G->norm.off), BYTES(gp)};
     D(e, m->p.gdn_gnorm, f, T * NV, 1, DV);
     if (T == 1)
         enc_mv(e, &G->out, barg(b, o_o), y);
     else
         enc_mm(e, &G->out, barg(b, o_o), y, T);
+#endif
 }
 
 // Dense causal attention of T queries at pos0.. over the KV cache (all visible tokens), gated
@@ -1007,6 +1216,10 @@ static void enc_attn_t(Enc *e, const Attn *A, Session *s, size_t T, size_t pos0,
     size_t kv_row = NKV * HD;
     size_t kbase = A->slot * 2 * s->cap * kv_row;
     size_t vbase = kbase + s->cap * kv_row;
+#if CONFIG_HADAMARD
+    enc_bz_lin(e, BZ_ATTN, LINS(&A->q, &A->k, &A->v), T, bz_r(m, dec), bz_rs(m, dec),
+               ARGS(barg(b, o_qg), barg(b, o_kx), barg(b, o_vx)));
+#else
     if (T == 1 && same_quant_all(LINS(&A->q, &A->k, &A->v)))
         enc_mv_multi_t(e, LINS(&A->q, &A->k, &A->v), xa, ARGS(barg(b, o_qg), barg(b, o_kx), barg(b, o_vx)), 32, 1);
     else {
@@ -1014,6 +1227,7 @@ static void enc_attn_t(Enc *e, const Attn *A, Session *s, size_t T, size_t pos0,
         enc_mm(e, &A->k, xa, barg(b, o_kx), T);
         enc_mm(e, &A->v, xa, barg(b, o_vx), T);
     }
+#endif
     enc_lora(e, lora_group(m, li, LORA_QKV), xa, T, (const sx_arg[]){barg(b, o_qg), barg(b, o_kx), barg(b, o_vx)}, dec);
     // q / k norms (plain weights) and RoPE; per head the projection holds [query | gate]
     enc_norm(e, barg(b, o_qg), A->q_norm, barg(b, o_qn), T * NQ, HD, 2 * HD, HD, 0, false);
@@ -1023,10 +1237,15 @@ static void enc_attn_t(Enc *e, const Attn *A, Session *s, size_t T, size_t pos0,
     enc_kv_store(e, s, barg(b, o_kx), kbase + pos0 * kv_row, kv_row, T);
     enc_kv_store(e, s, barg(b, o_vx), vbase + pos0 * kv_row, kv_row, T);
     enc_attn_full(e, s, barg(b, o_qn), kv_arg(s, kbase), kv_arg(s, vbase), barg(b, o_qg + HD), barg(b, o_att), pos0, T);
+#if CONFIG_HADAMARD
+    enc_bz_rot(e, barg(b, o_att), BZ_W_VD, T, dec);
+    enc_bz_lin(e, BZ_OUT, LINS(&A->o), T, bz_r(m, dec), bz_rs(m, dec), ARGS(y));
+#else
     if (T == 1)
         enc_mv(e, &A->o, barg(b, o_att), y);
     else
         enc_mm(e, &A->o, barg(b, o_att), y, T);
+#endif
     enc_lora(e, lora_group(m, li, LORA_O), barg(b, o_att), T, (const sx_arg[]){y}, dec);
 }
 
@@ -1233,6 +1452,15 @@ static void enc_mlp_t(Enc *e, const Mlp *M, size_t T, sx_arg xa, sx_arg y, bool 
     Model *m = e->m;
     sx_buffer *b = dec ? m->scratch : m->bscratch;
     size_t o_g = dec ? S_g : B_g, o_u = dec ? S_u : B_u, o_hh = dec ? S_hh : B_hh;
+#if CONFIG_HADAMARD
+    enc_bz_lin(e, BZ_MLP, LINS(&M->gate, &M->up), T, bz_r(m, dec), bz_rs(m, dec), ARGS(barg(b, o_g), barg(b, o_u)));
+    enc_lora(e, lora_group(m, li, LORA_GU), xa, T, (const sx_arg[]){barg(b, o_g), barg(b, o_u)}, dec);
+    const LoraGroup *ld = lora_group(m, li, LORA_DOWN);
+    enc_bz_swiglu(e, barg(b, o_g), barg(b, o_u), barg(b, o_hh), ld != NULL, T, dec);
+    enc_bz_lin(e, BZ_DOWN, LINS(&M->down), T, bz_r(m, dec), bz_rs(m, dec), ARGS(y));
+    enc_lora(e, ld, barg(b, o_hh), T, (const sx_arg[]){y}, dec);
+    return;
+#endif
     if (T == 1 && same_quant_all(LINS(&M->gate, &M->up)))
         enc_mv_multi_t(e, LINS(&M->gate, &M->up), xa, ARGS(barg(b, o_g), barg(b, o_u)), 32, 1);
     else {
@@ -1274,13 +1502,21 @@ static void enc_layers(Enc *e, Session *s, size_t T, size_t pos0, sx_arg x, sx_a
             enc_gdn_t(e, L->gdn, s, T, xa, y, 0, dec);
         else
             enc_attn_t(e, L->attn, s, T, pos0, xa, y, dec, li);
+#if CONFIG_HADAMARD
+        enc_bz_norm(e, x, y, true, L->post_norm, xa, T, dec);
+#else
         enc_add_norm(e, x, y, L->post_norm, xa, T);
+#endif
 #if CONFIG_MOE
         enc_moe_t(e, &L->moe, T, xa, y, dec, li, pos0);
 #else
         enc_mlp_t(e, &L->mlp, T, xa, y, dec, li);
 #endif
+#if CONFIG_HADAMARD
+        enc_bz_norm(e, x, y, true, li + 1 < NLAYERS ? m->layers[li + 1].in_norm : m->final_norm, xa, T, dec);
+#else
         enc_add_norm(e, x, y, li + 1 < NLAYERS ? m->layers[li + 1].in_norm : m->final_norm, xa, T);
+#endif
         if (trace) enc_copy(e, x, barg(trace, li * T * HCW), T * HCW);
     }
 }
@@ -1383,14 +1619,25 @@ static void rope_row(float *cs, size_t pos) {
 
 Err model_step(Model *m, Session *s, uint32_t token, float **logits) {
     if (s->pos >= s->cap) return "ContextFull";
+#if CONFIG_HADAMARD
+    ((uint32_t *)sx_buffer_contents(m->bz->ids))[0] = token;
+    Enc e = enc_begin(m);
+    enc_bz_embed(&e, 1, sarg(m, S_X));
+    enc_bz_norm(&e, sarg(m, S_X), sarg(m, S_X), false, m->layers[0].in_norm, sarg(m, S_a), 1, true);
+#else
     float *sc = gpu_floats(m->scratch);
     dequant_row(m->pack, &m->embed, token, sc + S_X);
     Enc e = enc_begin(m);
     enc_norm(&e, sarg(m, S_X), m->layers[0].in_norm, sarg(m, S_a), 1, H, H, H, 0, false);
+#endif
     sx_buffer *trace = s->trace ? s->trace_buf : NULL;
     enc_layers(&e, s, 1, s->pos, sarg(m, S_X), sarg(m, S_a), sarg(m, S_y), trace, true);
     s->roll = SESSION_NO_ROLL; // the step's start state is encoded; it ends in the live state
+#if CONFIG_HADAMARD
+    enc_bz_lin(&e, BZ_LM, LINS(&m->lm_head), 1, sarg(m, S_r), sarg(m, S_rs), ARGS(barg(m->logits, 0)));
+#else
     enc_mv(&e, &m->lm_head, sarg(m, S_a), barg(m->logits, 0));
+#endif
     if (m->mtp) {
         enc_copy(&e, sarg(m, S_a), barg(m->mtp_hid, 0), H);
         s->mtp_n = 1;
@@ -1407,19 +1654,40 @@ Err model_step(Model *m, Session *s, uint32_t token, float **logits) {
 static Err chunk_logits(Model *m, Session *s, const uint32_t *toks, size_t T, sx_buffer *trace, bool all,
                         float **logits) {
     if (s->pos + T > s->cap) return "ContextFull";
+#if CONFIG_HADAMARD
+    sx_buffer *b = m->bscratch;
+    memcpy(sx_buffer_contents(m->bz->ids), toks, T * sizeof(uint32_t));
+    Enc e = enc_begin(m);
+    enc_bz_embed(&e, T, barg(b, B_X));
+    enc_bz_norm(&e, barg(b, B_X), barg(b, B_X), false, m->layers[0].in_norm, barg(b, B_a), T, false);
+#else
     float *st = gpu_floats(m->stage);
     for (size_t t = 0; t < T; t++) dequant_row(m->pack, &m->embed, toks[t], st + t * H);
     sx_buffer *b = m->bscratch;
     Enc e = enc_begin(m);
     enc_copy(&e, barg(m->stage, 0), barg(b, B_X), T * H);
     enc_norm(&e, barg(b, B_X), m->layers[0].in_norm, barg(b, B_a), T, H, H, H, 0, false);
+#endif
     enc_layers(&e, s, T, s->pos, barg(b, B_X), barg(b, B_a), barg(b, B_y), trace, false);
     s->roll = SESSION_NO_ROLL;
     if (m->mtp) enc_copy(&e, barg(b, B_a), barg(m->mtp_hid, all ? 0 : H), T * H);
+#if CONFIG_HADAMARD
+    // the final norm left the rotated rows in B.r (f32), or in B.xh (half) for a prompt matmul:
+    // then the last row is rotated again in f32 for lm_head
+    if (all)
+        enc_bz_lin(&e, BZ_LM, LINS(&m->lm_head), T, barg(b, B_r), barg(b, B_rs), ARGS(barg(m->vlogits, 0)));
+    else if (bz_half(m, T)) {
+        enc_bz_rot(&e, barg(b, B_a + (T - 1) * H), BZ_W_H, 1, false);
+        enc_bz_lin(&e, BZ_LM, LINS(&m->lm_head), 1, barg(b, B_r), barg(b, B_rs), ARGS(barg(m->logits, 0)));
+    } else
+        enc_bz_lin(&e, BZ_LM, LINS(&m->lm_head), 1, barg(b, B_r + (T - 1) * H), barg(b, B_rs + (T - 1) * (H / 128)),
+                   ARGS(barg(m->logits, 0)));
+#else
     if (all)
         enc_mm(&e, &m->lm_head, barg(b, B_a), barg(m->vlogits, 0), T);
     else
         enc_mv(&e, &m->lm_head, barg(b, B_a + (T - 1) * H), barg(m->logits, 0));
+#endif
     if (m->mtp && !all) {
         // the head's history for the prompt chunk: rows q in [pos0, pos0 + T) pair the trunk
         // output at q - 1 (mtp_hid row q - pos0; row 0 the previous chunk's last) with toks
@@ -2127,6 +2395,152 @@ static void dequant_row(const Pack *pack, const Linear *l, size_t r, float *out)
     }
 }
 
+#if CONFIG_HADAMARD
+// ---- Ternary Bonsai: loading -------------------------------------------------------------------
+
+static const char bz_dense_src[] = {
+#embed "kernels/bonsai_common.metal"
+    , '\n',
+#embed "kernels/bonsai_dense.metal"
+    , 0};
+
+static uint16_t bz_rd16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+
+// A packed module of the pack (docs/bonsai.md): 2-bit group 128 with f16 scales, biases equal to
+// -scales (checked on its first and last rows: the kernels never read them), and its sign vector
+// equal to the one of its input width (ref[w], the first read; hadamard.json keeps one per width).
+static Err bz_check_module(Arena *a, const Pack *pack, const char *mod, const Linear *l, float **ref) {
+    if (l->bits != 2 || l->group_size != 128 || l->scales.dtype != DTYPE_F16 || l->biases.dtype != DTYPE_F16) {
+        dbg("bonsai: %s is not 2-bit group 128 with f16 scales\n", mod);
+        return "BonsaiQuant";
+    }
+    const size_t gpr = l->in_features / 128;
+    const uint8_t *sc = pack_data(pack, &l->scales), *bi = pack_data(pack, &l->biases);
+    for (size_t r = 0; r < l->out_features; r += l->out_features - 1) {
+        for (size_t gi = 0; gi < gpr; gi++)
+            if (bz_rd16(bi + 2 * (r * gpr + gi)) != (bz_rd16(sc + 2 * (r * gpr + gi)) ^ 0x8000u)) {
+                dbg("bonsai: %s row %zu: biases are not -scales\n", mod, r);
+                return "BonsaiBias";
+            }
+        if (l->out_features == 1) break;
+    }
+    size_t w = BZ_NW;
+    for (size_t i = 0; i < BZ_NW; i++)
+        if (bz_widths[i] == l->in_features) w = i;
+    const TensorInfo *t = pack_get(pack, str(arena_printf(a, "%s.signs", mod)));
+    if (w == BZ_NW || !t || t->dtype != DTYPE_F32 || t->nbytes != l->in_features * 4) {
+        dbg("bonsai: %s: no sign vector of its input width\n", mod);
+        return "BonsaiSigns";
+    }
+    const uint8_t *sv = pack_data(pack, t);
+    if (!ref[w]) {
+        ref[w] = ARENA_ARRAY(a, float, l->in_features);
+        memcpy(ref[w], sv, t->nbytes);
+        for (size_t i = 0; i < l->in_features; i++)
+            if (ref[w][i] != 1.0f && ref[w][i] != -1.0f) return "BonsaiSigns";
+    } else if (memcmp(ref[w], sv, t->nbytes) != 0) {
+        dbg("bonsai: %s: sign vector differs from the others of width %zu\n", mod, bz_widths[w]);
+        return "BonsaiSigns";
+    }
+    return OK;
+}
+
+static Err bz_load(Arena *a, const Pack *pack, Gpu *g, Model *m) {
+    Bz *z = ARENA_NEW(a, Bz);
+    *z = (Bz){0};
+    z->mvm = env_on("SAETTA_BONSAI_MVM");
+    const char *mv = getenv("SAETTA_BONSAI_F16");
+    z->mode = mv ? (mv[0] && strcmp(mv, "0") != 0) : 0;
+    // every packed module: format, biases, signs
+    float *ref[BZ_NW] = {0};
+    TRY(bz_check_module(a, pack, WEIGHTS_PREFIX "embed_tokens", &m->embed, ref));
+    TRY(bz_check_module(a, pack, "language_model.lm_head", &m->lm_head, ref));
+    for (size_t i = 0; i < NLAYERS; i++) {
+        const Layer *L = &m->layers[i];
+        const char *p = arena_printf(a, "%slayers.%zu.", WEIGHTS_PREFIX, i);
+        if (L->gdn) {
+            TRY(bz_check_module(a, pack, cat(a, p, "linear_attn.in_proj_qkv"), &L->gdn->qkv, ref));
+            TRY(bz_check_module(a, pack, cat(a, p, "linear_attn.in_proj_z"), &L->gdn->z, ref));
+            TRY(bz_check_module(a, pack, cat(a, p, "linear_attn.out_proj"), &L->gdn->out, ref));
+        } else {
+            TRY(bz_check_module(a, pack, cat(a, p, "self_attn.q_proj"), &L->attn->q, ref));
+            TRY(bz_check_module(a, pack, cat(a, p, "self_attn.k_proj"), &L->attn->k, ref));
+            TRY(bz_check_module(a, pack, cat(a, p, "self_attn.v_proj"), &L->attn->v, ref));
+            TRY(bz_check_module(a, pack, cat(a, p, "self_attn.o_proj"), &L->attn->o, ref));
+        }
+        TRY(bz_check_module(a, pack, cat(a, p, "mlp.gate_proj"), &L->mlp.gate, ref));
+        TRY(bz_check_module(a, pack, cat(a, p, "mlp.up_proj"), &L->mlp.up, ref));
+        TRY(bz_check_module(a, pack, cat(a, p, "mlp.down_proj"), &L->mlp.down, ref));
+    }
+    // sign masks, one per width
+    size_t words = 0;
+    for (size_t w = 0; w < BZ_NW; w++) {
+        if (!ref[w]) return "BonsaiSigns";
+        z->sign_off[w] = words;
+        words += bz_widths[w] / 32;
+    }
+    TRY(gpu_new_buffer(g, words * 4, &z->signs));
+    for (size_t w = 0; w < BZ_NW; w++)
+        bonsai_sign_bits(ref[w], bz_widths[w], (uint32_t *)sx_buffer_contents(z->signs) + z->sign_off[w]);
+    // GDN in_proj_b, in_proj_a: F32 in the pack with bf16-exact values (docs/bonsai.md), as bf16
+    TRY(gpu_new_buffer(g, n_gdn * 2 * NV * H * 2, &z->ab_w));
+    uint16_t *ab = (uint16_t *)sx_buffer_contents(z->ab_w);
+    for (size_t i = 0; i < NLAYERS; i++) {
+        const Gdn *G = m->layers[i].gdn;
+        if (!G) continue;
+        for (int k = 0; k < 2; k++) {
+            const char *nm = arena_printf(a, "%slayers.%zu.linear_attn.in_proj_%s.weight", WEIGHTS_PREFIX, i, k ? "a" : "b");
+            const TensorInfo *t = pack_get(pack, str(nm));
+            if (!t || t->dtype != DTYPE_F32 || t->nbytes != NV * H * 4) {
+                dbg("bonsai: %s: want F32 [%zu][%zu]\n", nm, (size_t)NV, (size_t)H);
+                return "BonsaiInProjAB";
+            }
+            const uint8_t *src = pack_data(pack, t);
+            uint16_t *dst = ab + (G->slot * 2 + (size_t)k) * NV * H;
+            for (size_t j = 0; j < NV * H; j++) {
+                uint32_t u;
+                memcpy(&u, src + 4 * j, 4);
+                if (u & 0xffffu) {
+                    dbg("bonsai: %s is not bf16-exact\n", nm);
+                    return "BonsaiInProjAB";
+                }
+                dst[j] = (uint16_t)(u >> 16);
+            }
+        }
+    }
+    TRY(gpu_new_buffer(g, (CH + KMAX) * 4, &z->ids));
+    // kernels: the decode matvec per set and row count, the prompt matmuls per matrix
+    for (size_t k = 0; k < BZ_NSET; k++) {
+        for (uint32_t T = 1; T <= KMAX; T++) {
+            const BonsaiFc fc = bz_fc(k, T, z->mvm);
+            TRY(bonsai_pipeline(g, bonsai_src, bonsai_mv_kernel(&fc), &fc, &z->mv[k][T]));
+        }
+        if (k == BZ_LM) continue; // lm_head reads at most KMAX rows (verification chunks)
+        for (size_t j = 0; j < 3 && bz_sets[k].n[j]; j++) {
+            const BonsaiFc fc = {(uint32_t)bz_sets[k].in, 1, 0, 0, {(uint32_t)bz_sets[k].n[j], 0, 0}};
+            if (m->mpp)
+                TRY(bonsai_pipeline(g, bonsai_src, "bonsai_dq_f16", &fc, &z->dq[k][j]));
+            else
+                TRY(bonsai_pipeline(g, bonsai_src, "bonsai_mmp", &fc, &z->mmp[k][j]));
+        }
+    }
+    for (size_t w = 0; w < BZ_NW; w++) {
+        const BonsaiFc fc = {(uint32_t)bz_widths[w], 1, 0, 0, {0, 0, 0}};
+        TRY(bonsai_pipeline(g, bz_dense_src, "bonsai_rot", &fc, &z->rot[w]));
+        if (w == BZ_W_H) {
+            TRY(bonsai_pipeline(g, bz_dense_src, "bonsai_add_norm", &fc, &z->add_norm));
+            TRY(bonsai_pipeline(g, bz_dense_src, "bonsai_ab", &fc, &z->ab));
+            TRY(bonsai_pipeline(g, bonsai_src, "bonsai_embed", &fc, &z->embed));
+        }
+        if (w == BZ_W_VD) TRY(bonsai_pipeline(g, bz_dense_src, "bonsai_gnorm", &fc, &z->gnorm));
+        if (w == BZ_W_FFN) TRY(bonsai_pipeline(g, bz_dense_src, "bonsai_swiglu", &fc, &z->swiglu));
+    }
+    m->bz = z;
+    dbg("model: Ternary Bonsai, rotated inputs %s, decode matvec %s\n", z->mode ? "rounded to half" : "f32",
+        z->mvm ? "bonsai_mv / bonsai_mvm" : "bonsai_mv");
+    return OK;
+}
+#endif
 
 #if CONFIG_MOE
 // ---- verify: the reference's routes (src/ornith.h) ----------------------------------------------
@@ -2158,6 +2572,8 @@ size_t model_check_pack(Arena *a, const Pack *pack, FILE *out) {
 #if CONFIG_MOE
     fprintf(out, "model: %s (%s), %zu layers, hidden %zu, %zu experts of %zu, top %zu, shared expert %zu\n", DENSE_NAME,
             CONFIG_MODEL_TYPE, NLAYERS, H, NE, FF, TOPK, SFF);
+#elif CONFIG_HADAMARD
+    fprintf(out, "model: %s (%s), %zu layers, hidden %zu, dense MLP %zu\n", DENSE_NAME, CONFIG_MODEL_TYPE, NLAYERS, H, FFN);
 #else
     fprintf(out, "model: Qwen3.8-27B (%s), %zu layers, hidden %zu, dense MLP %zu\n", CONFIG_MODEL_TYPE, NLAYERS, H, FFN);
 #endif
@@ -2202,6 +2618,18 @@ size_t model_check_pack(Arena *a, const Pack *pack, FILE *out) {
         for (size_t i = 0; i < k; i++) {
             const char *mod = l == NLAYERS ? want[i].name : arena_printf(a, "%slayers.%zu.%s", WEIGHTS_PREFIX, l, want[i].name);
             Linear lin;
+#if CONFIG_HADAMARD
+            // Bonsai: GDN in_proj_a / in_proj_b are plain F32 matrices
+            if (strstr(mod, "in_proj_a") || strstr(mod, "in_proj_b")) {
+                const TensorInfo *t = pack_get(pack, str(cat(a, mod, ".weight")));
+                n++;
+                if (!t || t->dtype != DTYPE_F32 || t->rank != 2 || t->shape[0] != want[i].out || t->shape[1] != want[i].in) {
+                    fprintf(out, "  SHAPE %s: want F32 %llux%llu\n", mod, (unsigned long long)want[i].out, (unsigned long long)want[i].in);
+                    bad++;
+                }
+                continue;
+            }
+#endif
             Err err = pack_linear(pack, str(mod), &lin);
             n++;
             if (err) {

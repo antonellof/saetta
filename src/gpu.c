@@ -160,8 +160,12 @@ Err gpu_warm_except(Gpu *g, const Pack *pack, const char *skip) {
         Str key;
         void *val;
         const bool always = gpu_pack_always_streams(pack);
+        // Ternary Bonsai (a sign vector per module, src/bonsai.h): its kernels never read the
+        // biases (-scales) and nothing here runs its vision tower: 1.3 GB not touched
+        const bool hadamard = pack_get(pack, S("language_model.lm_head.signs")) != NULL;
         for (size_t it = 0; strmap_next(&pack->tensors, &it, &key, &val);) {
             if (skip_len > 0 && str_find(key, str_n(skip, skip_len), 0) >= 0) continue;
+            if (hadamard && (str_starts(key, S("vision_tower.")) || str_ends(key, S(".biases")))) continue;
             // streamed experts are read from the files on demand, not touched here
             if (g->segs && streamed_tensor(key)) continue;
             // a pack that always streams (DeepSeek-V4-Flash) does not run its draft head yet:

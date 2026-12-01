@@ -64,6 +64,10 @@ size_t sx_buffer_length(const sx_buffer *b);
 // Compiles Metal source and returns a pipeline for function `name`. On failure
 // returns NULL and writes the compiler message into err (NUL terminated).
 sx_pipeline *sx_pipeline_from_source(sx_device *d, const char *source, const char *name, char *err, size_t err_cap);
+// The same with function constants: uint constant i (`[[function_constant(i)]]`) set to fc[i] for
+// i < nfc, so shapes are compile-time values in the specialized function.
+sx_pipeline *sx_pipeline_from_source_fc(sx_device *d, const char *source, const char *name, const uint32_t *fc,
+                                        size_t nfc, char *err, size_t err_cap);
 void sx_pipeline_release(sx_pipeline *p);
 uint32_t sx_pipeline_thread_width(const sx_pipeline *p);
 // The largest threadgroup the pipeline can run (maxTotalThreadsPerThreadgroup). It depends on the

@@ -29,6 +29,8 @@ When no pack is named, `saetta start` uses the first downloaded pack that fits t
 | `27b-fable5-8bit` | the same, from Q8_0 | 31 GB | 48 GB | draft head (MTP) | n/p | n/p |
 | `27b-qwopus` | [Qwopus3.8-27B Coder-Flash](https://huggingface.co/mlx-community/Qwopus3.8-27B-Coder-Flash-4bit), distilled from Qwen3.8-Flash-Max, 4-bit | 16 GB | 32 GB | | n/p ⁵ | n/p ⁵ |
 | `27b-qwopus-8bit` | [the same](https://huggingface.co/mlx-community/Qwopus3.8-27B-Coder-Flash-8bit), 8-bit | 29 GB | 48 GB | | n/p ⁵ | n/p ⁵ |
+| **Ternary Bonsai 2.5** | | | | | | |
+| `bonsai-27b` | [Ternary Bonsai 2.5 27B](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit), Qwen3.8-27B in ternary weights, 2-bit | 8.6 GB | 32 GB | prompt lookup | Verified 75.6 ⁹ | 60.1 ⁹ |
 | **Inkling 2 Mini** | | | | | | |
 | `inkling` | [Inkling 2 Mini](https://huggingface.co/mlx-community/Inkling-2-Mini-4bit), dense 4-bit, experts NVFP4 / MXFP8 | 17 GB | 32 GB | prompt lookup; 1M context | Verified 79.2 ⁴ | 71.6 ⁴ |
 | `inkling-dspark` | [DSpark drafter](https://huggingface.co/thinkingmachines/Inkling-2-Mini) for `inkling` | 0.6 GB | | opt-in, `SAETTA_DSPARK=1` | | |
@@ -48,7 +50,7 @@ SWE-bench and Terminal-Bench are the publishers' scores for the full-precision m
 5. [Jackrong](https://huggingface.co/Jackrong/Qwopus3.8-27B-Coder-Flash) publishes only its own local tests for Qwopus (an MMLU-Pro subset of 1,500 questions, 93.87; 9 of 9 runs of a 3-task coding-agent test), not comparable with these.
 6. [ornith-ai](https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B) ([122B](https://huggingface.co/ornith-ai/Ornith-1.5-122B); SWE-bench with OpenHands; Terminal-Bench 2.1 with Terminus-2 for the 35B, with Claude Code for the 122B).
 
-⁷ [harness-hub](https://huggingface.co/harness-hub/Inkling-2-Mini-pi-adapted) (the adapter under pi at reasoning effort high: SWE-bench Pro's hard 51 tasks, Terminal-Bench 2.1 avg@3 with 1 h per task; the base model scores 66.7 and 44.2 there, under the same setup). ⁸ [ISTA-DASLab](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF) (this pack at reasoning effort 50, Saetta's default for it; 81.2 for the FP8 / FP4 base model). n/p: not published (Qwen publishes no Terminal-Bench score for Flash-Next; the fine-tunes publish none for either).
+⁷ [harness-hub](https://huggingface.co/harness-hub/Inkling-2-Mini-pi-adapted) (the adapter under pi at reasoning effort high: SWE-bench Pro's hard 51 tasks, Terminal-Bench 2.1 avg@3 with 1 h per task; the base model scores 66.7 and 44.2 there, under the same setup). ⁸ [ISTA-DASLab](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF) (this pack at reasoning effort 50, Saetta's default for it; 81.2 for the FP8 / FP4 base model). ⁹ [prism-ml](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF) (the ternary model against Qwen3.8-27B in FP16: SWE-bench Verified 75.6 against 80.6, Terminal-Bench 2.1 60.1 against 70.8, LiveCodeBench v6 83.0 against 87.6, tool-calling average 77.2 against 77.7). n/p: not published (Qwen publishes no Terminal-Bench score for Flash-Next; the fine-tunes publish none for either).
 
 ## Downloading
 

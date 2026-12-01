@@ -51,6 +51,12 @@ static const char *const dspark_files[] = {"mtp.safetensors", NULL};
 // a PEFT adapter at the repo's root (not the vLLM copy in vllm/ or the card's images)
 static const char *const adapter_files[] = {"adapter_config.json", "adapter_model.safetensors", "README.md", NULL};
 
+// Ternary Bonsai 2.5 27B: the text model's files (the vision tower sits inside model.safetensors,
+// so that file whole); not the MTP sidecar, the Python runtime or the vision preprocessor config
+static const char *const bonsai_files[] = {"config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json",
+                                           "chat_template.jinja", "hadamard.json", "model.safetensors", "LICENSE",
+                                           "NOTICE.txt", "README.md", NULL};
+
 // DeepSeek-V4.1 Coder: the IQ2_XXS shards, the Engram table (the shards' missing sixth, gguf_pack.h),
 // the template and the card (not the vision projector)
 static const char *const dsv41_files[] = {"README.md",
@@ -106,6 +112,12 @@ const DownloadPack download_packs[DOWNLOAD_NPACKS] = {
      .rev = "15aa5286a501c8f0407c1076b5b130702e48a71d", .note = "Qwopus3.8-27B Coder-Flash fine-tune (Jackrong), dense, 4-bit, 16 GB"},
     {.name = "27b-qwopus-8bit", .title = "Qwopus3.8-27B Coder-Flash 8-bit", .disk_gb = 30, .min_ram_gb = 48, .repo = "mlx-community/Qwopus3.8-27B-Coder-Flash-8bit",
      .rev = "9f17e9c1dee159d7d13e62700a0d9ef817bd7143", .note = "the same fine-tune, 8-bit, 29 GB"},
+    // Ternary Bonsai 2.5 27B (prism-ml, Apache-2.0): Qwen3.8-27B trained to ternary weights, MLX
+    // affine 2-bit in a signed block Hadamard basis (src/bonsai.h); 8.6 GB with the unused vision
+    // tower, so 32 GB Macs (fit.h)
+    {.name = "bonsai-27b", .title = "Ternary Bonsai 2.5 27B", .disk_gb = 9, .min_ram_gb = 32, .repo = "prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit",
+     .rev = "aa432fd0e17612f6684e728d4d3c42b6656bcabb", .only = bonsai_files,
+     .note = "Ternary Bonsai 2.5 27B (prism-ml), Qwen3.8-27B in ternary weights, 2-bit, 8.6 GB"},
     // Inkling 2 Mini (thinkingmachines, Apache-2.0): the MLX conversion, dense affine 4-bit
     // with the official NVFP4 / MXFP8 experts; 17.3 GB of weights, so 32 GB Macs (fit.h)
     {.name = "inkling", .title = "Inkling 2 Mini", .disk_gb = 18, .min_ram_gb = 32, .repo = "mlx-community/Inkling-2-Mini-4bit",
@@ -181,7 +193,7 @@ Err download_pack_dir(Arena *a, const DownloadPack *p, char **out) {
 
 // (experimental entries, listed with SAETTA_EXPERIMENTAL=1, are not named here; there is none now)
 const char *download_usage(void) {
-    return "usage: saetta download [coder|full|all|27b-8bit|27b-4bit|27b-pi|27b-turbo|27b-turbo-8bit|27b-coder390|27b-coder390-8bit|27b-fable5|27b-fable5-8bit|27b-qwopus|27b-qwopus-8bit|inkling|inkling-dspark|inkling-pi|ornith-35b|ornith-122b|deepseek-v41-coder] [--jobs N]   (default: coder with 96 GB of memory or more, 27b-turbo with 36, 27b-4bit with 32; all = coder and "
+    return "usage: saetta download [coder|full|all|27b-8bit|27b-4bit|27b-pi|27b-turbo|27b-turbo-8bit|27b-coder390|27b-coder390-8bit|27b-fable5|27b-fable5-8bit|27b-qwopus|27b-qwopus-8bit|bonsai-27b|inkling|inkling-dspark|inkling-pi|ornith-35b|ornith-122b|deepseek-v41-coder] [--jobs N]   (default: coder with 96 GB of memory or more, 27b-turbo with 36, 27b-4bit with 32; all = coder and "
            "full; into $SAETTA_MODELS, default ~/Models)\n";
 }
 

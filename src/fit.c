@@ -48,7 +48,7 @@ void fit_suggest(uint64_t ram) {
     if (b.len)
         dbg("        Packs that fit this Mac: %.*s (saetta download <name>).\n", (int)b.len, b.ptr);
     else
-        dbg("        No saetta model fits this Mac: the smallest, 27b-4bit, needs 32 GB.\n");
+        dbg("        No saetta model fits this Mac: the smallest, bonsai-27b and 27b-4bit, need 32 GB.\n");
     buf_free(&b);
 }
 

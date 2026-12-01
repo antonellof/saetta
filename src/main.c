@@ -210,6 +210,17 @@ static Err generate_in(Arena *arena, Pack *pack, Gpu *g, const char *dir, size_t
     }
     const uint32_t *toks = list.ptr;
     size_t ntoks = list.len;
+    // SAETTA_GEN_PREFIX=N: the first N ids read before the clock starts, so the prompt timing is a
+    // follow-up read of the rest after N tokens of context
+    const char *pfx = getenv("SAETTA_GEN_PREFIX");
+    if (pfx && *pfx) {
+        size_t np;
+        TRY(parse_usize(pfx, &np));
+        if (np >= ntoks) return "BadPrefix";
+        TRY(model_prefill(m, s, toks, np, NULL, &logits));
+        toks += np, ntoks -= np;
+        t0 = now_ns();
+    }
     const char *nll = getenv("SAETTA_NLL");
     if (nll) {
         // quality: prefill all but the last N tokens, then teacher-force those N through decode

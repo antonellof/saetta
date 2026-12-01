@@ -47,6 +47,8 @@ static const char *const engine_env_other[] = {
     "SAETTA_DSV41_FORCE", // verify: the oracle's layer inputs and experts (src/dsv41.h)
     "SAETTA_DSV41_ROUTES", // verify: the oracle's experts (src/dsv41.h)
     "SAETTA_DSV41_DEBUG", // diagnostic: one layer's intermediates at one position to a file
+    "SAETTA_DSV41_PROF", // diagnostic: prefill chunks split per part and timed (same rows)
+    "SAETTA_GEN_PREFIX", // generate: ids read before the prompt clock starts
 };
 
 #endif

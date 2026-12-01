@@ -63,11 +63,26 @@ static void d41_ids(uint32_t *p, size_t n, uint64_t seed) {
     }
 }
 
+// The model returns its own logits buffer, which the next call overwrites: the reads below hand
+// back a snapshot instead, alternating between two buffers, so two reads compared afterwards hold
+// their own logits.
+enum { D41_VOCAB = 129280 }; // DeepSeek-V4.1's vocabulary (checked against the model below)
+static float d41_snap[2][D41_VOCAB];
+static unsigned d41_nsnap;
+static float *d41_keep(const Model *m, const float *lg) {
+    float *k = d41_snap[d41_nsnap++ & 1];
+    const size_t V = model_info(m)->vocab;
+    memcpy(k, lg, (V < D41_VOCAB ? V : D41_VOCAB) * sizeof(float));
+    return k;
+}
+
 // A prompt read as the server reads it: tokens [from, n - 1) in one prefill call, then the last one
-// as a decode step; logits of the last.
+// as a decode step; logits of the last (a snapshot, d41_keep).
 static Err d41_read(Model *m, Session *s, const uint32_t *ids, size_t from, size_t n, float **lg) {
     if (n - 1 > from) TRY(model_prefill(m, s, ids + from, n - 1 - from, NULL, lg));
-    return model_prefill(m, s, ids + n - 1, 1, NULL, lg);
+    TRY(model_prefill(m, s, ids + n - 1, 1, NULL, lg));
+    *lg = d41_keep(m, *lg);
+    return OK;
 }
 
 // a's and b's states and logits equal, and 32 greedy steps from them on both too (states again
@@ -81,9 +96,11 @@ static void d41_same_on(Model *m, Session *a, Session *b, const float *la, const
     float *xa, *xb;
     for (int i = 0; i < 32; i++) {
         EXPECT_OK(model_step(m, a, t, &xa));
+        const uint64_t ha = d41_hash(xa, V); // xa is the model's buffer: b's step overwrites it
+        const uint32_t next = model_argmax(xa, V);
         EXPECT_OK(model_step(m, b, t, &xb));
-        EXPECT_EQ(d41_hash(xb, V), d41_hash(xa, V));
-        t = model_argmax(xa, V);
+        EXPECT_EQ(d41_hash(xb, V), ha);
+        t = next;
     }
     EXPECT_EQ(dsv41_state_hash(b), dsv41_state_hash(a));
 }
@@ -161,7 +178,37 @@ TEST(dsv41_prune_exact) {
         EXPECT_EQ(dsv41_state_hash(A), dsv41_state_hash(F));
     }
     // decoding on from the last pair
-    d41_same_on(m, A, F, lg, lg, failed_);
+    d41_same_on(m, A, F, ref, lg, failed_);
+    dsv41_set_prune(m, true);
+    free(ref);
+}
+
+// The same past 16,384 tokens, where layer 20's candidate blocks restrict the top-k of layers 24 to
+// 36 (SAETTA_TEST_LONG=1: two 17,500-token reads, a few minutes).
+TEST(dsv41_prune_exact_long) {
+    if (!getenv("SAETTA_TEST_LONG")) SKIP("SAETTA_TEST_LONG not set (two 17,500-token reads)");
+    D41_MODEL(m);
+    Gpu *g = &d41.g;
+    const size_t V = model_info(m)->vocab;
+    enum { N = 17500 };
+    static uint32_t p[N];
+    d41_ids(p, N, 9002);
+    Session *A, *F;
+    EXPECT_OK(session_create_cap(m, g, false, 20480, 20480, &A));
+    EXPECT_OK(session_create_cap(m, g, false, 20480, 20480, &F));
+    float *ref = malloc(V * 4), *lg;
+    for (int pr = 0; pr < 2; pr++) {
+        Session *s = pr ? A : F;
+        session_reset(s);
+        dsv41_set_prune(m, pr);
+        EXPECT_OK(model_prefill(m, s, p, N, NULL, &lg));
+        if (!pr) memcpy(ref, lg, V * 4);
+    }
+    const bool same = d41_hash(lg, V) == d41_hash(ref, V);
+    dbg("dsv41_prune_exact_long: %d tokens: %s, max diff %.3e\n", N, same ? "bit for bit" : "different", d41_maxdiff(lg, ref, V));
+    EXPECT(same);
+    EXPECT_EQ(dsv41_state_hash(A), dsv41_state_hash(F));
+    d41_same_on(m, A, F, ref, lg, failed_);
     dsv41_set_prune(m, true);
     free(ref);
 }
@@ -232,7 +279,9 @@ static Err d41_read_cuts(Model *m, Session *s, Gpu *g, const uint32_t *ids, size
     D41Hook h = {s, g, ids, cuts, ncuts};
     PrefillHook ph = {&h, cuts, ncuts, d41_hook_done};
     TRY(model_prefill_with(m, s, ids + from, n - 1 - from, NULL, &ph, lg));
-    return model_prefill(m, s, ids + n - 1, 1, NULL, lg);
+    TRY(model_prefill(m, s, ids + n - 1, 1, NULL, lg));
+    *lg = d41_keep(m, *lg);
+    return OK;
 }
 TEST(dsv41_points_restart_exact) {
     D41_MODEL(m);

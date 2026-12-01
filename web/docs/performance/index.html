@@ -46,7 +46,7 @@
     <div class="wrap">
       <a class="brand" href="/">
         <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><path d="M18.5 3 7 18h7.5L12 29l13-16h-7.8z" fill="currentColor"/></svg>
-        Saetta <span class="ver">v0.32.0</span>
+        Saetta <span class="ver">v0.33.0</span>
       </a>
       <nav class="links">
         <button class="icon-btn nav-menu" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav-pages">
@@ -109,11 +109,18 @@
 <tr><td>sum of totals</td><td style="text-align:right"></td><td style="text-align:right">65.1</td><td style="text-align:right">62.7</td></tr></tbody></table></div>
 <p>Prompts at 2,200 to 2,400 tokens/s; answers at 78 to 90 (full) and 64 to 93 (Coder) tokens/s. Totals move with the length of each answer, which varies between runs.</p>
 <h2 id="deepseek-v41-flash-on-an-m5-max"><a class="anchor" href="#deepseek-v41-flash-on-an-m5-max" aria-hidden="true" tabindex="-1">#</a>DeepSeek-V4.1-Flash on an M5 Max</h2>
-<p>The Coder pack (<code>deepseek-v41-coder</code>), Saetta 0.32:</p>
+<p>The Coder pack (<code>deepseek-v41-coder</code>), Saetta 0.33:</p>
 <ul>
-<li>One prompt read, then decoding: a 4K-token prompt in 5.2 s (788 tokens/s), a 16K one in 21.2 s (773 tokens/s); then about 36 tokens/s at either length.</li>
-<li>The 15-turn agent session over HTTP of <a href="#saetta-code-as-an-agent">Saetta Code as an agent</a> (greedy, 3 runs after a warm-up, all the same session): 173.6 s, against 77.4 s for Qwen3.8-Flash-Next Coder on the same workload (which writes different answers). Most of the gap is reading the new parts of each prompt: about 500 to 650 tokens/s inside the session, where the Qwen packs read 2,200 to 2,400.</li>
+<li>One prompt read, then decoding: a 4K-token prompt in 3.3 s (1,226 tokens/s), a 16K one in 13.4 s (1,227 tokens/s); then about 36 tokens/s at either length. Saetta 0.32 read them at 788 and 773 tokens/s.</li>
+<li>The 15-turn agent session over HTTP of <a href="#saetta-code-as-an-agent">Saetta Code as an agent</a> (greedy, 3 runs after a warm-up, all the same session): 132.7 s (173.6 s with Saetta 0.32), against 77.4 s for Qwen3.8-Flash-Next Coder on the same workload (which writes different answers). Most of the gap is still reading the new parts of each prompt, which the Qwen packs read at 2,200 to 2,400 tokens/s.</li>
 <li>The first request after the server starts reads the Engram table&#39;s rows from the SSD: the warm-up session took 251.7 s.</li>
+</ul>
+<h2 id="ternary-bonsai-25-27b-on-an-m5-max"><a class="anchor" href="#ternary-bonsai-25-27b-on-an-m5-max" aria-hidden="true" tabindex="-1">#</a>Ternary Bonsai 2.5 27B on an M5 Max</h2>
+<p>The <code>bonsai-27b</code> pack (8.6 GB), Saetta 0.33 (greedy, 3 runs each):</p>
+<ul>
+<li>A 4K-token prompt (4,122 tokens) in 4.5 s (910 tokens/s), then 40.0 tokens/s; prompt lookup changes nothing on this prompt.</li>
+<li>The 15-turn agent session over HTTP of <a href="#saetta-code-as-an-agent">Saetta Code as an agent</a> (3 runs after a warm-up, all the same session): 336.7 s, 98,292 prompt tokens read, answers at 29.0 tokens/s inside the session. The model writes its own answers, so this is not the same work as the Qwen3.8-27B session above.</li>
+<li>The pack&#39;s MTP draft head is not read yet.</li>
 </ul>
 <h2 id="first-token-against-strata-qwen38-flash-next"><a class="anchor" href="#first-token-against-strata-qwen38-flash-next" aria-hidden="true" tabindex="-1">#</a>First token against Strata, Qwen3.8-Flash-Next</h2>
 <p><img src="/assets/perf/ttft.svg" alt="Time to the first token, Qwen3.8-Flash-Next full pack against Strata" loading="lazy"></p>
@@ -125,7 +132,7 @@
       <p class="doc-edit"><a href="https://github.com/antonellof/saetta/blob/main/docs/performance.md" rel="noopener">Edit this page on GitHub</a></p>
       <nav class="doc-pager" aria-label="Previous and next"><a class="prev" href="/docs/lora/"><span>Previous</span>LoRA adapters</a><a class="next" href="/docs/integration-eval/"><span>Next</span>Integration evaluation</a></nav>
     </main>
-    <nav class="doc-toc" aria-label="On this page"><p class="ds-title">On this page</p><ul><li class="d2"><a href="#saetta-code-as-an-agent">Saetta Code as an agent</a></li><li class="d2"><a href="#flash-next-on-an-m5-max">Flash-Next on an M5 Max</a></li><li class="d2"><a href="#deepseek-v41-flash-on-an-m5-max">DeepSeek-V4.1-Flash on an M5 Max</a></li><li class="d2"><a href="#first-token-against-strata-qwen38-flash-next">First token against Strata, Qwen3.8-Flash-Next</a></li><li class="d2"><a href="#m1-to-m4">M1 to M4</a></li></ul></nav>
+    <nav class="doc-toc" aria-label="On this page"><p class="ds-title">On this page</p><ul><li class="d2"><a href="#saetta-code-as-an-agent">Saetta Code as an agent</a></li><li class="d2"><a href="#flash-next-on-an-m5-max">Flash-Next on an M5 Max</a></li><li class="d2"><a href="#deepseek-v41-flash-on-an-m5-max">DeepSeek-V4.1-Flash on an M5 Max</a></li><li class="d2"><a href="#ternary-bonsai-25-27b-on-an-m5-max">Ternary Bonsai 2.5 27B on an M5 Max</a></li><li class="d2"><a href="#first-token-against-strata-qwen38-flash-next">First token against Strata, Qwen3.8-Flash-Next</a></li><li class="d2"><a href="#m1-to-m4">M1 to M4</a></li></ul></nav>
   </div>
   <div class="ds-scrim" hidden></div>
 

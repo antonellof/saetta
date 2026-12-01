@@ -39,15 +39,15 @@ Prompts at 2,200 to 2,400 tokens/s; answers at 78 to 90 (full) and 64 to 93 (Cod
 
 ## DeepSeek-V4.1-Flash on an M5 Max
 
-The Coder pack (`deepseek-v41-coder`), Saetta 0.32:
+The Coder pack (`deepseek-v41-coder`), Saetta 0.33:
 
-- One prompt read, then decoding: a 4K-token prompt in 5.2 s (788 tokens/s), a 16K one in 21.2 s (773 tokens/s); then about 36 tokens/s at either length.
-- The 15-turn agent session over HTTP of [Saetta Code as an agent](#saetta-code-as-an-agent) (greedy, 3 runs after a warm-up, all the same session): 173.6 s, against 77.4 s for Qwen3.8-Flash-Next Coder on the same workload (which writes different answers). Most of the gap is reading the new parts of each prompt: about 500 to 650 tokens/s inside the session, where the Qwen packs read 2,200 to 2,400.
+- One prompt read, then decoding: a 4K-token prompt in 3.3 s (1,226 tokens/s), a 16K one in 13.4 s (1,227 tokens/s); then about 36 tokens/s at either length. Saetta 0.32 read them at 788 and 773 tokens/s.
+- The 15-turn agent session over HTTP of [Saetta Code as an agent](#saetta-code-as-an-agent) (greedy, 3 runs after a warm-up, all the same session): 132.7 s (173.6 s with Saetta 0.32), against 77.4 s for Qwen3.8-Flash-Next Coder on the same workload (which writes different answers). Most of the gap is still reading the new parts of each prompt, which the Qwen packs read at 2,200 to 2,400 tokens/s.
 - The first request after the server starts reads the Engram table's rows from the SSD: the warm-up session took 251.7 s.
 
 ## Ternary Bonsai 2.5 27B on an M5 Max
 
-The `bonsai-27b` pack (8.6 GB), Saetta 0.32 plus the Bonsai engine (greedy, 3 runs each):
+The `bonsai-27b` pack (8.6 GB), Saetta 0.33 (greedy, 3 runs each):
 
 - A 4K-token prompt (4,122 tokens) in 4.5 s (910 tokens/s), then 40.0 tokens/s; prompt lookup changes nothing on this prompt.
 - The 15-turn agent session over HTTP of [Saetta Code as an agent](#saetta-code-as-an-agent) (3 runs after a warm-up, all the same session): 336.7 s, 98,292 prompt tokens read, answers at 29.0 tokens/s inside the session. The model writes its own answers, so this is not the same work as the Qwen3.8-27B session above.

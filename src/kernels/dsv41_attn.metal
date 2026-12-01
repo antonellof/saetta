@@ -23,6 +23,8 @@
 //   dsv41_cand        top-2048 blocks as a bit mask [T][nmask]: grid T x 1024.
 //   dsv41_attn_scores q.k / sqrt(512) per head and key, [T][64][640]: grid (10, 4, T) x 128.
 //   dsv41_attn_pv     softmax with the sink, values, conjugate rope: o [T][64][512]: grid (8, 4, T) x 128.
+//   dsv41_attn_scores64, dsv41_attn_pv64  the same for all 64 heads per threadgroup (prefill chunks;
+//                     the same bits): grids (10, 1, T) and (8, 1, T) x 512.
 //   dsv41_kv_store    the chunk's last min(T, 128) kv rows into the ring: grid min(T, 128) x 128.
 #include <metal_stdlib>
 using namespace metal;
@@ -554,6 +556,154 @@ kernel void dsv41_attn_pv(device const float *scores [[buffer(0)]], device const
         }
     }
     device float4 *dst = (device float4 *)(o + ((size_t)t * A_NH + h) * A_HD + sl * A_SLICE + c);
+    dst[0] = float4(v[0], v[1], v[2], v[3]);
+    dst[1] = float4(v[4], v[5], v[6], v[7]);
+}
+
+// ---------------------------------------------------------- attention, all heads per group -----
+//
+// The prefill chunk's forms of dsv41_attn_scores and dsv41_attn_pv: one threadgroup of 512 threads
+// (16 simdgroups) for all 64 heads, so each key block is staged once per row instead of once per
+// group of 16 heads. Every score, max, denominator and output is computed by the same operations in
+// the same order as in the 16-head kernels (each 8x8 tile's multiply-accumulate sequence over the
+// dims or keys, each thread's 8 entries of a block, the 8-lane reductions), so the results are the
+// same bits. The key codes are computed by the threads that stage a key (no table: the 32 KB of
+// threadgroup memory hold the staged block and the per-head tiles).
+
+// Stages dims [d0, d0 + 64) of the 64 keys of block b into dst [64][64] (zeros for empty entries).
+// 512 threads: 8 per key, 8 dims each.
+inline void stage_keys64(threadgroup float *dst, uint b, uint d0, uint qp, uint pos0, uint n, device const uint *idx_row,
+                         device const float *ring, device const float *chunk, device const float *comp, uint tid) {
+    const uint k = tid / 8, h = (tid % 8) * 8;
+    threadgroup float4 *o4 = (threadgroup float4 *)(dst + k * 64 + h);
+    const uint code = key_code(b * A_BLK + k, qp, pos0, n, idx_row);
+    if (code == A_NONE) {
+        o4[0] = float4(0.0f);
+        o4[1] = float4(0.0f);
+        return;
+    }
+    device const float4 *src = (device const float4 *)(key_row(code, ring, chunk, comp) + d0 + h);
+    o4[0] = src[0];
+    o4[1] = src[1];
+}
+
+// Scores of row t (threadgroup (b, 0, t)) for entries 64 b .. 64 b + 63 of its list and all heads:
+// simdgroup sg holds heads 16 (sg / 4) .. + 15 and keys 16 (sg % 4) .. + 15 of the block (the
+// 16-head kernel's simdgroup sg % 4 of head group sg / 4). The tiles go to scores, then each
+// thread scales (or sets -inf) 8 of them.
+kernel void dsv41_attn_scores64(device const float *q [[buffer(0)]], device const float *ring [[buffer(1)]],
+                                device const float *chunk [[buffer(2)]], device const float *comp [[buffer(3)]],
+                                device const uint *idx [[buffer(4)]], device const uint *cnt [[buffer(5)]],
+                                device float *scores [[buffer(6)]], constant Dsv41AttnP &p [[buffer(7)]],
+                                uint3 g [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],
+                                uint sg [[simdgroup_index_in_threadgroup]]) {
+    threadgroup float ks[A_BLK * 64];
+    const uint b = g.x, t = g.z;
+    const uint n = n_sel(p, cnt, t);
+    if (b * A_BLK >= A_WIN + n) return;
+    const uint qp = p.pos0 + t;
+    device const uint *idx_row = idx + (size_t)t * p.cap;
+    const uint hg = sg / 4, kq = sg % 4;
+    device const float *qg = q + ((size_t)t * A_NH + hg * A_HG) * A_HD;
+    simdgroup_float8x8 acc[2][2];
+    for (uint i = 0; i < 2; i++)
+        for (uint j = 0; j < 2; j++) acc[i][j] = simdgroup_float8x8(0.0f);
+    for (uint d0 = 0; d0 < A_HD; d0 += 64) {
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        stage_keys64(ks, b, d0, qp, p.pos0, n, idx_row, ring, chunk, comp, tid);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint dd = 0; dd < 64; dd += 8) {
+            simdgroup_float8x8 a[2], bm[2];
+            for (uint i = 0; i < 2; i++) simdgroup_load(a[i], qg + i * 8 * A_HD + d0 + dd, A_HD);
+            for (uint j = 0; j < 2; j++) simdgroup_load(bm[j], ks + (kq * 16 + j * 8) * 64 + dd, 64, 0, true);
+            for (uint i = 0; i < 2; i++)
+                for (uint j = 0; j < 2; j++) simdgroup_multiply_accumulate(acc[i][j], a[i], bm[j], acc[i][j]);
+        }
+    }
+    device float *srow = scores + (size_t)t * A_NH * (A_WIN + A_TOPK) + b * A_BLK;
+    for (uint i = 0; i < 2; i++)
+        for (uint j = 0; j < 2; j++)
+            simdgroup_store(acc[i][j], srow + (size_t)(hg * A_HG + i * 8) * (A_WIN + A_TOPK) + kq * 16 + j * 8, A_WIN + A_TOPK);
+    threadgroup_barrier(mem_flags::mem_device);
+    const uint hh = tid / 8, c = (tid % 8) * 8;
+    device float *dst = srow + (size_t)hh * (A_WIN + A_TOPK) + c;
+    for (uint k = 0; k < 8; k++) {
+        const bool none = key_code(b * A_BLK + c + k, qp, p.pos0, n, idx_row) == A_NONE;
+        dst[k] = none ? -INFINITY : dst[k] * A_SCALE;
+    }
+}
+
+// Softmax and values of row t (threadgroup (sl, 0, t)), dims 64 sl .. 64 sl + 63, all heads:
+// thread (hh, c) as the 16-head kernel's thread of head hh; simdgroup sg holds heads
+// 16 (sg / 4) .. + 15 and dims 16 (sg % 4) .. + 15 of the slice.
+kernel void dsv41_attn_pv64(device const float *scores [[buffer(0)]], device const float *ring [[buffer(1)]],
+                            device const float *chunk [[buffer(2)]], device const float *comp [[buffer(3)]],
+                            device const uint *idx [[buffer(4)]], device const uint *cnt [[buffer(5)]],
+                            device const float *sink [[buffer(6)]], device const float2 *cs [[buffer(7)]],
+                            device float *o [[buffer(8)]], constant Dsv41AttnP &p [[buffer(9)]],
+                            uint3 g [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],
+                            uint sg [[simdgroup_index_in_threadgroup]]) {
+    threadgroup float ps[A_NH * A_BLK]; // p [64 heads][64 keys]
+    threadgroup float vs[A_BLK * 64];   // v [64 keys][64 dims]; at the end acc [64][64]
+    const uint sl = g.x, t = g.z;
+    const uint n = n_sel(p, cnt, t), L = A_WIN + n, nb = (L + A_BLK - 1) / A_BLK;
+    const uint qp = p.pos0 + t;
+    device const uint *idx_row = idx + (size_t)t * p.cap;
+    const uint hh = tid / 8, c = (tid % 8) * 8; // this thread's head and 8 entries of a block
+    const uint hg = sg / 4, kq = sg % 4;
+    device const float4 *srow = (device const float4 *)(scores + ((size_t)t * A_NH + hh) * (A_WIN + A_TOPK) + c);
+    float m = sink[hh];
+    for (uint b = 0; b < nb; b++) {
+        const float4 s0 = srow[b * (A_BLK / 4)], s1 = srow[b * (A_BLK / 4) + 1];
+        m = max(m, max(max(max(s0.x, s0.y), max(s0.z, s0.w)), max(max(s1.x, s1.y), max(s1.z, s1.w))));
+    }
+    m = max(m, simd_shuffle_xor(m, 1));
+    m = max(m, simd_shuffle_xor(m, 2));
+    m = max(m, simd_shuffle_xor(m, 4));
+    float den = 0.0f;
+    simdgroup_float8x8 acc[2][2];
+    for (uint i = 0; i < 2; i++)
+        for (uint j = 0; j < 2; j++) acc[i][j] = simdgroup_float8x8(0.0f);
+    for (uint b = 0; b < nb; b++) {
+        const float4 s0 = srow[b * (A_BLK / 4)], s1 = srow[b * (A_BLK / 4) + 1];
+        const float4 p0 = float4(precise::exp(s0.x - m), precise::exp(s0.y - m), precise::exp(s0.z - m),
+                                 precise::exp(s0.w - m));
+        const float4 p1 = float4(precise::exp(s1.x - m), precise::exp(s1.y - m), precise::exp(s1.z - m),
+                                 precise::exp(s1.w - m));
+        den += ((p0.x + p0.y) + (p0.z + p0.w)) + ((p1.x + p1.y) + (p1.z + p1.w));
+        threadgroup float4 *pd = (threadgroup float4 *)(ps + hh * A_BLK + c);
+        pd[0] = p0;
+        pd[1] = p1;
+        stage_keys64(vs, b, sl * A_SLICE, qp, p.pos0, n, idx_row, ring, chunk, comp, tid);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint kk = 0; kk < A_BLK; kk += 8) {
+            simdgroup_float8x8 a[2], bm[2];
+            for (uint i = 0; i < 2; i++) simdgroup_load(a[i], ps + (hg * A_HG + i * 8) * A_BLK + kk, A_BLK);
+            for (uint j = 0; j < 2; j++) simdgroup_load(bm[j], vs + kk * 64 + kq * 16 + j * 8, 64);
+            for (uint i = 0; i < 2; i++)
+                for (uint j = 0; j < 2; j++) simdgroup_multiply_accumulate(acc[i][j], a[i], bm[j], acc[i][j]);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    den += simd_shuffle_xor(den, 1);
+    den += simd_shuffle_xor(den, 2);
+    den += simd_shuffle_xor(den, 4);
+    den += precise::exp(sink[hh] - m);
+    // acc [64 heads][64 dims] into ps (no longer read)
+    for (uint i = 0; i < 2; i++)
+        for (uint j = 0; j < 2; j++) simdgroup_store(acc[i][j], ps + (hg * A_HG + i * 8) * 64 + kq * 16 + j * 8, 64);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float v[8];
+    for (uint k = 0; k < 8; k++) v[k] = precise::divide(ps[hh * 64 + c + k], den);
+    if (sl == A_NOPE / A_SLICE) { // dims 448..511: pairs c / 2 .. c / 2 + 3
+        device const float2 *cr = cs + (size_t)(qp - p.rope_pos0) * A_NPAIR + c / 2;
+        for (uint k = 0; k < 8; k += 2) {
+            const float2 z = rope2(v[k], v[k + 1], cr[k / 2], true);
+            v[k] = z.x;
+            v[k + 1] = z.y;
+        }
+    }
+    device float4 *dst = (device float4 *)(o + ((size_t)t * A_NH + hh) * A_HD + sl * A_SLICE + c);
     dst[0] = float4(v[0], v[1], v[2], v[3]);
     dst[1] = float4(v[4], v[5], v[6], v[7]);
 }

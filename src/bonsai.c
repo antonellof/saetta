@@ -121,8 +121,8 @@ static const char *fx(char *buf, size_t cap, double x, int prec) {
 }
 #define FX(x, prec) fx((char[64]){0}, 64, (x), (prec))
 
-#define B_GPU 509.0  // GB/s, docs/ceiling.md B_gpu (gpu-bw median)
-#define F_F16 63.4   // TFLOP/s, docs/ceiling.md F_f16 (matmul2d f16)
+#define B_GPU 509.0  // GB/s, the measured GPU bandwidth (median)
+#define F_F16 63.4   // TFLOP/s, the measured matmul2d f16 rate
 #define SHIFT 6      // the pack's tensors sit at byte offset 6 mod 16
 
 typedef struct {

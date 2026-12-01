@@ -56,10 +56,10 @@ static inline uint32_t bonsai_code(const uint8_t *row, size_t i) { return (row[i
 // Element i of an F16 tensor at byte p (any alignment).
 double bonsai_f16(const uint8_t *p, size_t i);
 // Row `row` of a module dequantized in f64: q * scale + bias, bias from biases (as the oracle,
-// tools/ref27.py deq) or -scale when biases is NULL. w, sc, bi point at the tensors' first byte.
+// the reference dequantization) or -scale when biases is NULL. w, sc, bi point at the tensors' first byte.
 void bonsai_ref_deq_row(const uint8_t *w, const uint8_t *sc, const uint8_t *bi, size_t in, size_t row, double *out);
 // In place: the normalized Sylvester Walsh-Hadamard transform of each block of n values (n a
-// power of two), butterflies at strides 1, 2, ..., n / 2, then / sqrt(n) (tools/ref27.py fwht).
+// power of two), butterflies at strides 1, 2, ..., n / 2, then / sqrt(n).
 void bonsai_ref_wht(double *v, size_t len, size_t block);
 // out = H(s * x) / 32 per 1024-block (forward, a linear's input); len % 1024 == 0.
 void bonsai_ref_rotate(const float *s, const double *x, size_t len, double *out);
@@ -68,7 +68,7 @@ void bonsai_ref_unrotate(const float *s, const double *r, size_t len, double *ou
 // y[r] = W[r] . xr (xr already rotated), rows [0, out), f64 accumulation, w = scale * (q - 1).
 void bonsai_ref_matvec(const uint8_t *w, const uint8_t *sc, size_t in, size_t out, const double *xr, double *y);
 
-// `saetta qgen-bench` part: the decode matvec at the 27B shapes (GB/s against B_gpu, docs/ceiling.md),
+// `saetta qgen-bench` part: the decode matvec at the 27B shapes (GB/s against the measured 509 GB/s),
 // the rotation and the embedding gather, and the prompt matmuls (TFLOP/s against F_f16).
 Err bonsai_bench(QgenCtx *x, FILE *out);
 

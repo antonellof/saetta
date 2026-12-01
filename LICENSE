@@ -49,7 +49,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-== qwental (src/kernels/qmm_mpp.metal)
+== qwental (src/kernels/qmm_mpp.metal, src/kernels/bonsai_mpp.metal)
 
 MIT License
 
@@ -147,7 +147,7 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-== llama.cpp, ggml-org/llama.cpp 9197945 (src/gguf.c: the GGUF layout, the ggml block formats and the Qwen3.5 conversion it undoes; src/kernels/qmm_plain.metal: the 64 x 32 tiling of kernel_mul_mm)
+== llama.cpp, ggml-org/llama.cpp 9197945 (src/gguf.c: the GGUF layout, the ggml block formats and the Qwen3.5 conversion it undoes; src/kernels/qmm_plain.metal and src/kernels/bonsai.metal: the 64 x 32 tiling of kernel_mul_mm)
 
 MIT License
 

@@ -1,6 +1,8 @@
 // Ternary Bonsai 2.5 27B kernels for any Apple GPU (after bonsai_common.metal; src/bonsai.h):
 // the signed block Hadamard rotation and its inverse in the embedding gather, the decode matvec
 // of 1 to 8 tokens, the dequantization to f16, and the prompt matmul without tensor ops.
+// The prompt matmul's tiling is adapted from llama.cpp's kernel_mul_mm (ggml/src/ggml-metal/kernels/
+// mul_mm.metal at 9197945, MIT, Copyright (c) 2023-2026 The ggml authors), through qmm_plain.metal.
 
 // ---- rotation ------------------------------------------------------------------------------
 

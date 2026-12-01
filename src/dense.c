@@ -2406,8 +2406,8 @@ static const char bz_dense_src[] = {
 
 static uint16_t bz_rd16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 
-// A packed module of the pack (docs/bonsai.md): 2-bit group 128 with f16 scales, biases equal to
-// -scales (checked on its first and last rows: the kernels never read them), and its sign vector
+// A packed module of the pack: 2-bit group 128 with f16 scales, biases equal to -scales (checked
+// on every row: the kernels never read them), and its sign vector
 // equal to the one of its input width (ref[w], the first read; hadamard.json keeps one per width).
 static Err bz_check_module(Arena *a, const Pack *pack, const char *mod, const Linear *l, float **ref) {
     if (l->bits != 2 || l->group_size != 128 || l->scales.dtype != DTYPE_F16 || l->biases.dtype != DTYPE_F16) {
@@ -2416,14 +2416,11 @@ static Err bz_check_module(Arena *a, const Pack *pack, const char *mod, const Li
     }
     const size_t gpr = l->in_features / 128;
     const uint8_t *sc = pack_data(pack, &l->scales), *bi = pack_data(pack, &l->biases);
-    for (size_t r = 0; r < l->out_features; r += l->out_features - 1) {
-        for (size_t gi = 0; gi < gpr; gi++)
-            if (bz_rd16(bi + 2 * (r * gpr + gi)) != (bz_rd16(sc + 2 * (r * gpr + gi)) ^ 0x8000u)) {
-                dbg("bonsai: %s row %zu: biases are not -scales\n", mod, r);
-                return "BonsaiBias";
-            }
-        if (l->out_features == 1) break;
-    }
+    for (size_t i = 0; i < l->out_features * gpr; i++)
+        if (bz_rd16(bi + 2 * i) != (bz_rd16(sc + 2 * i) ^ 0x8000u)) {
+            dbg("bonsai: %s row %zu: biases are not -scales\n", mod, i / gpr);
+            return "BonsaiBias";
+        }
     size_t w = BZ_NW;
     for (size_t i = 0; i < BZ_NW; i++)
         if (bz_widths[i] == l->in_features) w = i;
@@ -2482,7 +2479,7 @@ static Err bz_load(Arena *a, const Pack *pack, Gpu *g, Model *m) {
     TRY(gpu_new_buffer(g, words * 4, &z->signs));
     for (size_t w = 0; w < BZ_NW; w++)
         bonsai_sign_bits(ref[w], bz_widths[w], (uint32_t *)sx_buffer_contents(z->signs) + z->sign_off[w]);
-    // GDN in_proj_b, in_proj_a: F32 in the pack with bf16-exact values (docs/bonsai.md), as bf16
+    // GDN in_proj_b, in_proj_a: F32 in the pack with bf16-exact values, as bf16
     TRY(gpu_new_buffer(g, n_gdn * 2 * NV * H * 2, &z->ab_w));
     uint16_t *ab = (uint16_t *)sx_buffer_contents(z->ab_w);
     for (size_t i = 0; i < NLAYERS; i++) {

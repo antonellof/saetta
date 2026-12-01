@@ -42,7 +42,7 @@ static const char *lora_kwargs = "{\"enable_thinking\":false}"; // NULL: none
 static const char *kwargs_to_pass(void) { return kwargs_arg ? kwargs_arg : loras.n ? lora_kwargs : NULL; }
 
 const char *launch_usage(void) {
-    return "usage: saetta start <claude|pi|opencode|code> [<pack> | --pack coder|full|27b-turbo|27b-coder390|27b-fable5|27b-qwopus|27b-8bit|27b-4bit|<dir>]\n"
+    return "usage: saetta start <claude|pi|opencode|code> [<pack> | --pack coder|full|27b-turbo|27b-coder390|27b-fable5|27b-qwopus|27b-8bit|27b-4bit|bonsai-27b|<dir>]\n"
            "       [--lora-modules name=path [name=path ...]] [--default-chat-template-kwargs JSON] [--port N] [--ctx N] [--keep] [-- <agent args>]\n";
 }
 
@@ -760,7 +760,7 @@ static Err run_in(Arena *a, const char *const *args, size_t n, int *code) {
     }
     // the model the agent asks for: the adapter's name with --lora, else the pack's base id
     bool is27 = false, inkling = false, dsv41 = false;
-    const char *moe35_id = NULL, *moe35_name = NULL; // Ornith-1.5 and DeepSeek-V4.1: their own id and name
+    const char *moe35_id = NULL, *moe35_name = NULL; // Ornith-1.5, DeepSeek-V4.1, Ternary Bonsai: their own id and name
     if (pack_arg) {
         const char *dir;
         TRY(pack_for(a, pack_arg, &dir));
@@ -768,7 +768,10 @@ static Err run_in(Arena *a, const char *const *args, size_t n, int *code) {
             char *cfg;
             size_t cl;
             if (!read_file(path_join(a, dir, "config.json"), 4u << 20, &cfg, &cl)) {
-                is27 = strstr(cfg, "\"qwen3_5_text\"") != NULL;
+                // Ternary Bonsai's config holds the 27B's text_config: its own id first
+                const bool bonsai = strstr(cfg, "\"prism_hadamard_qwen35\"") != NULL;
+                if (bonsai) model_ids_dir(a, dir, &moe35_id, &moe35_name);
+                is27 = !bonsai && strstr(cfg, "\"qwen3_5_text\"") != NULL;
                 inkling = strstr(cfg, "\"inkling2_loop_text\"") != NULL;
                 if (strstr(cfg, "\"qwen3_5_moe_text\"") != NULL) model_ids_dir(a, dir, &moe35_id, &moe35_name);
                 free(cfg);

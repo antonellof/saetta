@@ -21,6 +21,9 @@ static const char *const engine_env_rows[] = {
     "SAETTA_GU_SPLIT",
     "SAETTA_IX_SCORE_OLD",
     "SAETTA_INK_F16",
+    "SAETTA_BONSAI_F16",    // Bonsai: the rotated input rounded to half (fails verify; for comparison)
+    "SAETTA_BONSAI_MVM",    // Bonsai: the simdgroup-matrix decode kernel from 6 rows (other rounding)
+    "SAETTA_BONSAI_MV",     // Bonsai: the decode matvec tiling (summation order)
     "SAETTA_DSV41_CHUNK",   // DeepSeek-V4.1 prompt chunk length (half-tile matmuls: rows differ by chunking)
     "SAETTA_DSV41_PREFILL", // DeepSeek-V4.1 prompt path: chunks or decode steps
     "SAETTA_QN_OFF",
@@ -42,6 +45,7 @@ static const char *const engine_env_other[] = {
     "SAETTA_EXPERIMENTAL", // which download entries are listed (download.c)
     "SAETTA_MTP_FULL",
     "SAETTA_QGEN_EXPERTS",
+    "SAETTA_BONSAI_BENCH", // qgen-bench: one Bonsai part
     "SAETTA_DSV41_PACK", // qgen-bench: the DeepSeek-V4.1 pack its dense-linear rows read
     "SAETTA_DSV41_GGUF", // tests and qgen-bench: the DeepSeek-V4.1 shards the expert rows read
     "SAETTA_DSV41_FORCE", // verify: the oracle's layer inputs and experts (src/dsv41.h)

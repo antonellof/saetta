@@ -160,8 +160,12 @@ Err gpu_warm_except(Gpu *g, const Pack *pack, const char *skip) {
         Str key;
         void *val;
         const bool always = gpu_pack_always_streams(pack);
+        // Ternary Bonsai (a sign vector per module, src/bonsai.h): its kernels never read the
+        // biases (-scales) and nothing here runs its vision tower: 1.3 GB not touched
+        const bool hadamard = pack_get(pack, S("language_model.lm_head.signs")) != NULL;
         for (size_t it = 0; strmap_next(&pack->tensors, &it, &key, &val);) {
             if (skip_len > 0 && str_find(key, str_n(skip, skip_len), 0) >= 0) continue;
+            if (hadamard && (str_starts(key, S("vision_tower.")) || str_ends(key, S(".biases")))) continue;
             // streamed experts are read from the files on demand, not touched here
             if (g->segs && streamed_tensor(key)) continue;
             // a pack that always streams (DeepSeek-V4-Flash) does not run its draft head yet:
@@ -254,6 +258,10 @@ Err gpu_dispatch_cost(Gpu *g, size_t n, size_t serial_threads, double *secs) {
 }
 
 Err gpu_pipeline(Gpu *g, const char *source, const char *name, sx_pipeline **out) {
+    return gpu_pipeline_fc(g, source, name, NULL, 0, out);
+}
+
+Err gpu_pipeline_fc(Gpu *g, const char *source, const char *name, const uint32_t *fc, size_t nfc, sx_pipeline **out) {
     // Tensor-op (neural accelerator) kernels only on GPUs with neural accelerators (Apple10: M5
     // and later), where they are verified; older GPUs take every model's simdgroup paths, as when
     // the tensor-op kernels do not compile. SAETTA_NO_ACCEL=1 forces the simdgroup paths anywhere,
@@ -269,7 +277,7 @@ Err gpu_pipeline(Gpu *g, const char *source, const char *name, sx_pipeline **out
     }
     char err[2048];
     err[0] = 0;
-    *out = sx_pipeline_from_source(g->dev, source, name, err, sizeof err);
+    *out = sx_pipeline_from_source_fc(g->dev, source, name, fc, nfc, err, sizeof err);
     if (!*out) {
         dbg("kernel %s: %s\n", name, err);
         return "CompileFailed";

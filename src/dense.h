@@ -12,6 +12,9 @@
 //     kernels of that width (src/kernels/dense.metal)
 //   DENSE_ATTN_FAST 0  the 27B's 24-over-4-head prompt attention kernels (accelerator and
 //     simdgroup) do not apply
+// Ternary Bonsai 2.5 27B (model_type prism_hadamard_qwen35, docs in src/bonsai.h) is the 27B
+// compiled again (src/bonsai27b.c) against src/config_bonsai.h, whose CONFIG_HADAMARD 1 routes every
+// packed linear through the 2-bit kernels of src/bonsai.h on a rotated input (the Bz state below).
 #ifndef SAETTA_DENSE_H
 #define SAETTA_DENSE_H
 
@@ -21,6 +24,9 @@
 #include DENSE_CONFIG
 #ifndef CONFIG_MOE
 #define CONFIG_MOE 0
+#endif
+#ifndef CONFIG_HADAMARD
+#define CONFIG_HADAMARD 0
 #endif
 #ifndef DENSE_QH
 #define DENSE_QH 6
@@ -38,6 +44,9 @@
 
 #include "attn_sg.h"
 #include "lora.h"
+#if CONFIG_HADAMARD
+#include "bonsai.h"
+#endif
 
 typedef struct {
     size_t off;
@@ -172,6 +181,28 @@ typedef struct {
 
 #define MODEL_MAX_LORA 8
 
+#if CONFIG_HADAMARD
+// Ternary Bonsai (src/bonsai.h): the matrices grouped by shared input (BZ_*: the decode matvec
+// takes a set in one dispatch), the input widths (BZ_W*), and per set the decode matvec for 1 to
+// KMAX tokens and, per member, the f16 dequantization (accelerators) or the half-tile matmul (no
+// tensor ops); the fused kernels of src/kernels/bonsai_dense.metal per width; the sign masks per
+// width; GDN in_proj_b / in_proj_a as bf16 ([gdn layers][2 NV][H], b first); the token ids of the
+// embedding gather; mode: the decode matvec's rotated input in f32 (0) or rounded to half (1).
+enum { BZ_GDN, BZ_ATTN, BZ_MLP, BZ_LM, BZ_OUT, BZ_DOWN, BZ_NSET };
+enum { BZ_W_H, BZ_W_VD, BZ_W_FFN, BZ_NW };
+typedef struct {
+    sx_pipeline *mv[BZ_NSET][KMAX + 1];
+    sx_pipeline *dq[BZ_NSET][3];
+    sx_pipeline *mmp[BZ_NSET][3];
+    sx_pipeline *rot[BZ_NW], *add_norm, *swiglu, *gnorm, *embed, *ab;
+    sx_buffer *signs;
+    size_t sign_off[BZ_NW]; // words
+    sx_buffer *ab_w, *ids;
+    uint32_t mode;
+    bool mvm; // SAETTA_BONSAI_MVM=1: bonsai_mvm from 6 rows (bonsai_mv_fc), else the lane kernel
+} Bz;
+#endif
+
 
 typedef struct {
     Model *m;
@@ -227,6 +258,9 @@ struct Model {
     sx_buffer *routes, *margins, *route_cnt;
     size_t routes_n;
     bool routes_on;
+#if CONFIG_HADAMARD
+    Bz *bz;
+#endif
 };
 
 #endif

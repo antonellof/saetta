@@ -61,9 +61,17 @@ static Err load_quant(Pack *p, Arena *a) {
     return OK;
 }
 
+static Err pack_open_shards(Arena *a, const char *dir, VecStr *shards, Pack *out);
+
 Err pack_open(Arena *a, const char *dir, Pack *out) {
     const char *index_path = path_join(a, dir, "model.safetensors.index.json");
-    if (!file_exists(index_path)) return gguf_pack_open(a, dir, out);
+    if (!file_exists(index_path)) {
+        if (!file_exists(path_join(a, dir, "model.safetensors"))) return gguf_pack_open(a, dir, out);
+        // one model.safetensors without an index (Ternary Bonsai's pack): a pack of that one shard
+        VecStr one = {0};
+        vec_push(&one, S("model.safetensors"));
+        return pack_open_shards(a, dir, &one, out);
+    }
     const uint8_t *index;
     size_t index_len;
     TRY(map_whole(index_path, &index, &index_len));
@@ -96,7 +104,13 @@ Err pack_open(Arena *a, const char *dir, Pack *out) {
     }
     strmap_free(&seen);
     sx_unmap_file(index, index_len);
+    return pack_open_shards(a, dir, &names, out);
+}
 
+// The pack of the safetensors shards names (in dir, file index = position; freed here).
+static Err pack_open_shards(Arena *a, const char *dir, VecStr *shards, Pack *out) {
+    VecStr names = *shards;
+    Err e = OK;
     Pack pack = {.dir = dir, .nfiles = names.len};
     pack.files = ARENA_ARRAY(a, MappedFile, names.len ? names.len : 1);
     for (size_t i = 0; i < names.len; i++) {

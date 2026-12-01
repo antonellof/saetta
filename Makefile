@@ -4,8 +4,9 @@
 CC      := clang
 BUILD   ?= build
 GOLDEN  ?= tests/golden
-# the 27B goldens next to GOLDEN (each names its pack in manifest.json); absent ones are skipped
-GOLDENS_27B := golden-27b-4bit golden-27b-8bit golden-27b-4bit-pi golden-27b-4bit-partial golden-27b-turbo
+# the 27B goldens next to GOLDEN (each names its pack in manifest.json); absent ones are skipped.
+# golden-bonsai-27b: Ternary Bonsai 2.5 27B (src/bonsai27b.c, the 27B compiled again)
+GOLDENS_27B := golden-27b-4bit golden-27b-8bit golden-27b-4bit-pi golden-27b-4bit-partial golden-27b-turbo golden-bonsai-27b
 # the Coder variant's golden (its manifest names the pack without a folder); skipped when absent
 MODELS ?= $(or $(SAETTA_MODELS),$(HOME)/Models)
 CODER_PACK ?= $(MODELS)/mbrown-uno/Qwen3.8-Flash-Next-GSQ-RCO-Coder-MLX
@@ -104,11 +105,11 @@ verify: $(BIN)
 	  if ! miss=$$(gp "$$d"); then echo "verify: no pack at $$miss, $$g skipped"; continue; fi; \
 	  echo "verify: $$d"; env -u SAETTA_PACK $(BIN) verify "$$d" || exit 1; done
 
-# The commit hook's check: one golden per model family in QUICK (flash, 27b, inkling, ornith;
-# default all four), the fastest of each: the Coder (or GOLDEN, the full Flash-Next, without the
-# Coder pack), golden-27b-4bit, golden-inkling, golden-ornith-35b. `make verify` (every golden)
-# runs before each release.
-QUICK ?= flash 27b inkling ornith
+# The commit hook's check: one golden per model family in QUICK (flash, 27b, inkling, ornith,
+# bonsai; default all five), the fastest of each: the Coder (or GOLDEN, the full Flash-Next, without
+# the Coder pack), golden-27b-4bit, golden-inkling, golden-ornith-35b, golden-bonsai-27b. `make
+# verify` (every golden) runs before each release.
+QUICK ?= flash 27b inkling ornith bonsai
 verify-quick: $(BIN)
 	@$(GOLDEN_PACK); b="$(dir $(abspath $(GOLDEN)))"; for f in $(QUICK); do \
 	  case $$f in \
@@ -116,6 +117,7 @@ verify-quick: $(BIN)
 	    27b) d="$${b}golden-27b-4bit"; p=;; \
 	    inkling) d="$${b}golden-inkling"; p="$(INKLING_PACK)";; \
 	    ornith) d="$${b}golden-ornith-35b"; p=;; \
+	    bonsai) d="$${b}golden-bonsai-27b"; p=;; \
 	    *) echo "verify-quick: unknown family $$f"; exit 1;; \
 	  esac; \
 	  if [ ! -d "$$d" ] || { [ -n "$$p" ] && [ ! -d "$$p" ]; }; then echo "verify-quick: $$f skipped (no golden or pack)"; continue; fi; \

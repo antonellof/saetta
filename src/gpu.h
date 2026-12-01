@@ -63,6 +63,9 @@ Err gpu_dispatch_cost(Gpu *g, size_t n, size_t serial_threads, double *secs);
 // Compiles source (NUL terminated) and returns the pipeline for function name; on failure
 // prints "kernel <name>: <message>" to stderr and returns "CompileFailed".
 Err gpu_pipeline(Gpu *g, const char *source, const char *name, sx_pipeline **out);
+// The same with uint function constants fc[0 .. nfc) at indices 0 .. nfc - 1 (shim.h
+// sx_pipeline_from_source_fc). Errors as gpu_pipeline.
+Err gpu_pipeline_fc(Gpu *g, const char *source, const char *name, const uint32_t *fc, size_t nfc, sx_pipeline **out);
 
 // The static half of the dispatch fit check (shim.h sx_pipeline_max_threads): fails when p cannot
 // run threadgroups of `threads` threads on this GPU, naming the kernel on stderr, so a model

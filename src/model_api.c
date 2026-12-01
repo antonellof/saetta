@@ -1,5 +1,5 @@
 // The model API (model.h) over the models in this binary: model_load picks Flash-Next,
-// Qwen3.8-27B, DeepSeek-V4-Flash, Inkling 2 or Ornith-1.5 (35B-A3B, 122B) by the pack's
+// Qwen3.8-27B, DeepSeek-V4-Flash, Inkling 2, Ornith-1.5 (35B-A3B, 122B) or Ternary Bonsai 2.5 by the pack's
 // config.json model_type (and hidden_size where two sizes share one), and every call goes to that model's ModelArch (src/model_arch.h).
 // A GGUF pack (src/gguf_pack.h) has no config.json: its model_type is general.architecture
 // ("deepseek41" for DeepSeek-V4.1-Flash) and its hidden_size <arch>.embedding_length, matched the same way.
@@ -20,7 +20,7 @@
 #include "xcache.h"
 
 static const ModelArch *const archs[] = {&flash_arch, &dense_arch, &dsv4_arch, &dsv41_arch, &inkling_arch, &ornith35b_arch,
-                                         &ornith122b_arch};
+                                         &ornith122b_arch, &bonsai27b_arch};
 
 // Model starts with its ModelArch pointer in both implementations.
 static const ModelArch *arch_of(const Model *m) { return *(const ModelArch *const *)m; }
@@ -42,8 +42,10 @@ static const char *gguf_model_type(Arena *a, const Pack *pack, size_t *hidden) {
     return mt;
 }
 
-// The text model_type of the pack (config.json text_config.model_type, else model_type), and
-// its hidden_size in *hidden (0 when absent); a GGUF pack's architecture (gguf_model_type).
+// The text model_type of the pack (config.json text_config.model_type, else model_type; the
+// top-level model_type first when a model here has it: Ternary Bonsai's prism_hadamard_qwen35
+// over its stock qwen3_5_text), and its hidden_size in *hidden (0 when absent); a GGUF pack's
+// architecture (gguf_model_type).
 static const char *pack_model_type(Arena *a, const Pack *pack, size_t *hidden) {
     *hidden = 0;
     if (pack->gguf) return gguf_model_type(a, pack, hidden);
@@ -55,8 +57,12 @@ static const char *pack_model_type(Arena *a, const Pack *pack, size_t *hidden) {
     free(text);
     if (e) return NULL;
     const JValue *tc = json_get(root, "text_config");
-    const JValue *mt = tc ? json_get(tc, "model_type") : NULL;
-    if (!mt) mt = json_get(root, "model_type");
+    const JValue *top = json_get(root, "model_type");
+    bool top_known = false;
+    for (size_t i = 0; top && top->kind == J_STRING && i < COUNT(archs); i++)
+        top_known = top_known || str_eq(top->s, str(archs[i]->info.model_type));
+    const JValue *mt = top_known ? top : tc ? json_get(tc, "model_type") : NULL;
+    if (!mt) mt = top;
     const JValue *hs = tc ? json_get(tc, "hidden_size") : NULL;
     if (!hs) hs = json_get(root, "hidden_size");
     uint64_t hv;
@@ -85,7 +91,7 @@ static const ModelArch *arch_for(Arena *a, const Pack *pack) {
 Err model_load(Arena *a, const Pack *pack, Gpu *g, Model **out) {
     const ModelArch *A = arch_for(a, pack);
     if (!A) {
-        dbg("model: %s is not a Qwen3.8-Flash-Next, Qwen3.8-27B, DeepSeek-V4-Flash, Inkling 2 or Ornith-1.5 pack\n", pack->dir);
+        dbg("model: %s is not a Qwen3.8-Flash-Next, Qwen3.8-27B, DeepSeek-V4-Flash, Inkling 2, Ornith-1.5 or Ternary Bonsai pack\n", pack->dir);
         return "UnknownModelType";
     }
     return A->load(a, pack, g, out);

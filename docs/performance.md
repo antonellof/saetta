@@ -45,6 +45,14 @@ The Coder pack (`deepseek-v41-coder`), Saetta 0.32:
 - The 15-turn agent session over HTTP of [Saetta Code as an agent](#saetta-code-as-an-agent) (greedy, 3 runs after a warm-up, all the same session): 173.6 s, against 77.4 s for Qwen3.8-Flash-Next Coder on the same workload (which writes different answers). Most of the gap is reading the new parts of each prompt: about 500 to 650 tokens/s inside the session, where the Qwen packs read 2,200 to 2,400.
 - The first request after the server starts reads the Engram table's rows from the SSD: the warm-up session took 251.7 s.
 
+## Ternary Bonsai 2.5 27B on an M5 Max
+
+The `bonsai-27b` pack (8.6 GB), Saetta 0.32 plus the Bonsai engine (greedy, 3 runs each):
+
+- A 4K-token prompt (4,122 tokens) in 4.5 s (910 tokens/s), then 40.0 tokens/s; prompt lookup changes nothing on this prompt.
+- The 15-turn agent session over HTTP of [Saetta Code as an agent](#saetta-code-as-an-agent) (3 runs after a warm-up, all the same session): 336.7 s, 98,292 prompt tokens read, answers at 29.0 tokens/s inside the session. The model writes its own answers, so this is not the same work as the Qwen3.8-27B session above.
+- The pack's MTP draft head is not read yet.
+
 ## First token against Strata, Qwen3.8-Flash-Next
 
 ![Time to the first token, Qwen3.8-Flash-Next full pack against Strata](../web/assets/perf/ttft.svg)

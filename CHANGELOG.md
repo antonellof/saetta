@@ -5,6 +5,15 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+### Added
+
+- Ternary Bonsai 2.5 27B, prism-ml's Qwen3.8-27B trained to ternary weights (Apache-2.0): `saetta download bonsai-27b` (8.6 GB, for Macs with 32 GB or more), then `saetta serve`, `saetta start` or Saetta Code as for the other packs, with its own model id (`ternary-bonsai-2.5-27b`). The pack is read in place: 2-bit weights with f16 scales, each linear's input turned by the signed block Hadamard transform the model was trained with, fused into the norms, SwiGLU and the GDN gated norm that produce it. The stock Qwen3.8 chat template (reasoning effort xhigh by default, medium, low) and tool calls; prompt lookup drafts. Checked layer by layer against a float64 reference of the pack's own function, with and without the M5's neural accelerators; greedy output with prompt-lookup drafting is the same token for token as without it. The pack's MTP draft head (a separate file) is not read yet. Scores are prism-ml's own: SWE-bench Verified 75.6 and Terminal-Bench 2.1 60.1, against 80.6 and 70.8 for Qwen3.8-27B in FP16.
+- `saetta` reads a pack whose weights are one `model.safetensors` without an index file.
+
+### Measured
+
+- Ternary Bonsai 2.5 27B on an M5 Max (greedy, 3 runs): a 4,122-token prompt in 4.5 s (910 tokens/s), then 40.0 tokens/s; the 15-turn agent session over HTTP to `saetta serve` in 336.7 s. Details in docs/performance.md.
+
 ## [0.32.0] - 2026-12-01
 
 ### Added

@@ -50,7 +50,8 @@ uint32_t qgen_unpack(const uint8_t *row, size_t row_len, size_t i, size_t bits);
 // (dsv41_attn.h, decode per layer at 4K, 32K, 128K; SAETTA_QGEN_BENCH=dsv41 alone), then the Qwen3.8-27B prompt
 // attention (attn27_bench, src/attn27.h), then the prompt matmuls of GPUs without tensor ops
 // (every qmm_plain.metal variant against the f32 kernels; SAETTA_QGEN_BENCH=plain runs only
-// these; SAETTA_QGEN_BENCH=experts: the prompt-chunk routed experts at the Flash-Next shapes,
+// these; SAETTA_QGEN_BENCH=bonsai: only the Ternary Bonsai kernels, src/bonsai.h;
+// SAETTA_QGEN_BENCH=experts: the prompt-chunk routed experts at the Flash-Next shapes,
 // the qmmh kernels against qmoe_mpp.metal's, SAETTA_QGEN_EXPERTS=<name,...> to pick), then
 // DeepSeek-V4.1's Q5_K / Q8_0 dense linears on the pack's tensors (src/dsv41_dense.h; skipped
 // without the pack; SAETTA_QGEN_BENCH=dsv41 runs only these). Prints its table to out (flushed per

@@ -148,6 +148,11 @@ void *sx_buffer_contents(sx_buffer *b) { return ((__bridge id<MTLBuffer>)(void *
 size_t sx_buffer_length(const sx_buffer *b) { return ((__bridge id<MTLBuffer>)(void *)b).length; }
 
 sx_pipeline *sx_pipeline_from_source(sx_device *d, const char *source, const char *name, char *err, size_t err_cap) {
+    return sx_pipeline_from_source_fc(d, source, name, NULL, 0, err, err_cap);
+}
+
+sx_pipeline *sx_pipeline_from_source_fc(sx_device *d, const char *source, const char *name, const uint32_t *fc,
+                                        size_t nfc, char *err, size_t err_cap) {
     id<MTLDevice> dev = (__bridge id<MTLDevice>)d->dev;
     MTLCompileOptions *o = [MTLCompileOptions new];
     o.languageVersion = MTLLanguageVersion4_0;
@@ -163,7 +168,15 @@ sx_pipeline *sx_pipeline_from_source(sx_device *d, const char *source, const cha
     NSError *e = nil;
     id<MTLLibrary> lib = [dev newLibraryWithSource:[NSString stringWithUTF8String:source] options:o error:&e];
     if (!lib) { copy_err(err, err_cap, e.localizedDescription); return NULL; }
-    id<MTLFunction> fn = [lib newFunctionWithName:[NSString stringWithUTF8String:name]];
+    id<MTLFunction> fn;
+    if (nfc == 0) {
+        fn = [lib newFunctionWithName:[NSString stringWithUTF8String:name]];
+    } else {
+        MTLFunctionConstantValues *cv = [MTLFunctionConstantValues new];
+        for (size_t i = 0; i < nfc; i++) [cv setConstantValue:&fc[i] type:MTLDataTypeUInt atIndex:i];
+        fn = [lib newFunctionWithName:[NSString stringWithUTF8String:name] constantValues:cv error:&e];
+        if (!fn && e) { copy_err(err, err_cap, e.localizedDescription); return NULL; }
+    }
     if (!fn) { copy_err(err, err_cap, [NSString stringWithFormat:@"no function %s", name]); return NULL; }
     // labelled with the function name, so a dispatch that does not fit can name its kernel
     MTLComputePipelineDescriptor *pd = [MTLComputePipelineDescriptor new];

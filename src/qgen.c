@@ -14,6 +14,7 @@ static const char *fx(char *buf, size_t cap, double x, int prec) {
 #include <string.h>
 
 #include "attn27.h"
+#include "bonsai.h"
 #include "dsv4_moe.h"
 #include "dsv41_dense.h"
 #include "dsv41_moe.h"
@@ -1206,6 +1207,7 @@ Err qgen_bench(Arena *a, FILE *out) {
     if (only && strcmp(only, "gdn") == 0) return gdn_bench(&x, out);
     // dsv41: the DeepSeek-V4.1 kernels (dsv41-moe, dsv41-dense, dsv41-attn for one group)
     if (only && strncmp(only, "dsv41", 5) == 0) return dsv41_bench(&x, out, only);
+    if (only && strcmp(only, "bonsai") == 0) return bonsai_bench(&x, out);
     static const uint32_t cfgs[3][2] = {{4, 32}, {4, 64}, {5, 64}};
     static const size_t shapes[2][2] = {{6144, 2560}, {2560, 10240}}; // out x in
     sx_buffer *xb, *yb;
@@ -1336,5 +1338,6 @@ Err qgen_bench(Arena *a, FILE *out) {
     TRY(dsv41_bench(&x, out, "dsv41")); // DeepSeek-V4.1-Flash kernels, when the pack is present
     TRY(attn27_bench(a, out, NULL, 0)); // Qwen3.8-27B prompt attention (src/attn27.h)
     TRY(plain_bench(&x, out));          // prompt matmuls without tensor ops
+    TRY(bonsai_bench(&x, out));         // Ternary Bonsai 2.5 27B kernels (src/bonsai.h)
     return OK;
 }

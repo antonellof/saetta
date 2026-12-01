@@ -444,7 +444,20 @@ static Err attn_run(QgenCtx *x, const AttnBufs *b, const Dsv41AttnP *P) {
     };
     return run(x, d, 3);
 }
+// The prefill chunk's all-heads forms on q already roped, into asc2 and o2.
+static Err attn_run64(QgenCtx *x, const AttnBufs *b, sx_buffer *asc2, sx_buffer *o2, const Dsv41AttnP *P) {
+    const Disp d[2] = {
+        {"dsv41_attn_scores64", 8, DSV41A_LMAX / 64, 1, P->T, 512,
+         {BUF(b->q), BUF(b->ring), BUF(b->kv), BUF(b->cache), BUF(b->idx), BUF(b->cnt), BUF(asc2), gpu_bytes_arg(P, sizeof *P)}},
+        {"dsv41_attn_pv64", 10, 8, 1, P->T, 512,
+         {BUF(asc2), BUF(b->ring), BUF(b->kv), BUF(b->cache), BUF(b->idx), BUF(b->cnt), BUF(b->sink), BUF(b->cs), BUF(o2),
+          gpu_bytes_arg(P, sizeof *P)}},
+    };
+    return run(x, d, 2);
+}
 
+// Also: dsv41_attn_scores64 and dsv41_attn_pv64 (the prefill chunk's forms) give the same bits as
+// the 16-head kernels, scores (the list's entries) and outputs, in every case.
 TEST(dsv41_attn_sparse) {
     Arena arena = {0};
     QgenCtx x;
@@ -460,6 +473,10 @@ TEST(dsv41_attn_sparse) {
     EXPECT_OK(newbuf(&x, TMAX * DSV41A_NH * DSV41A_LMAX * 4, &b.asc));
     EXPECT_OK(newbuf(&x, DSV41A_NH * 4, &b.sink));
     EXPECT_OK(newbuf(&x, TMAX * DSV41A_NH * DSV41A_HD * 4, &b.o));
+    sx_buffer *asc2, *o2;
+    EXPECT_OK(newbuf(&x, TMAX * DSV41A_NH * DSV41A_LMAX * 4, &asc2));
+    EXPECT_OK(newbuf(&x, TMAX * DSV41A_NH * DSV41A_HD * 4, &o2));
+    size_t diff64 = 0;
     float *qh = ARENA_ARRAY(&arena, float, TMAX * DSV41A_NH * DSV41A_HD);
     float *seq = ARENA_ARRAY(&arena, float, SEQ * DSV41A_HD); // window rows by position
     double *keyv = ARENA_ARRAY(&arena, double, DSV41A_LMAX * DSV41A_HD);
@@ -493,6 +510,15 @@ TEST(dsv41_attn_sparse) {
         EXPECT_OK(cs_buf(&x, R != 0, p0, T, &b.cs));
         const Dsv41AttnP P = {p0, T, p0, R, 0, 0, DSV41A_TOPK, 0};
         EXPECT_OK(attn_run(&x, &b, &P));
+        EXPECT_OK(attn_run64(&x, &b, asc2, o2, &P));
+        for (uint32_t t = 0; t < T; t++) {
+            const uint32_t L = DSV41A_WIN + (R ? U(b.cnt)[t] : 0), Lb = (L + 63) / 64 * 64;
+            for (size_t h = 0; h < DSV41A_NH; h++) {
+                const size_t ro = ((size_t)t * DSV41A_NH + h) * DSV41A_LMAX, oo = ((size_t)t * DSV41A_NH + h) * DSV41A_HD;
+                diff64 += memcmp(F(b.asc) + ro, F(asc2) + ro, MIN(Lb, (uint32_t)DSV41A_LMAX) * 4) != 0;
+                diff64 += memcmp(F(b.o) + oo, F(o2) + oo, DSV41A_HD * 4) != 0;
+            }
+        }
         for (uint32_t t = 0; t < T; t++) {
             const uint32_t qp = p0 + t;
             size_t L = 0;
@@ -509,8 +535,9 @@ TEST(dsv41_attn_sparse) {
         }
         sx_buffer_release(b.cs);
     }
-    dbg("dsv41 sparse attention rel %.3g\n", worst);
+    dbg("dsv41 sparse attention rel %.3g; all-heads kernels: %zu (row, head) results differ\n", worst, diff64);
     EXPECT(worst <= TOL_DSV41_ATTN_REL);
+    EXPECT_EQ(diff64, (size_t)0);
     arena_reset(&arena);
 }
 

@@ -317,7 +317,7 @@ typedef struct {
 
 typedef struct {
     sx_pipeline *mix, *split, *cnorm, *rms, *post, *router, *engram, *add, *copy, *bf16mv;
-    sx_pipeline *kv, *rope_q, *rope_iq, *cmp1, *cmp2, *cst, *isc, *bmx, *cand, *topk, *asc, *apv, *store;
+    sx_pipeline *kv, *rope_q, *rope_iq, *cmp1, *cmp2, *cst, *isc, *bmx, *cand, *topk, *asc, *apv, *store, *asc64, *apv64;
     sx_pipeline *moe[3][2]; // [IQ1_M, IQ2_XXS, IQ2_XS][gate_up, down], compiled for the types the pack uses
     sx_pipeline *mmf_bf, *mmf_f, *sumsq, *swiglu, *copy_rows; // prefill chunks
 } Pipes;
@@ -596,6 +596,8 @@ static Err load_pipes(Gpu *g, Pipes *p) {
     TRY(gpu_pipeline(g, at, "dsv41_attn_scores", &p->asc));
     TRY(gpu_pipeline(g, at, "dsv41_attn_pv", &p->apv));
     TRY(gpu_pipeline(g, at, "dsv41_kv_store", &p->store));
+    TRY(gpu_pipeline(g, at, "dsv41_attn_scores64", &p->asc64));
+    TRY(gpu_pipeline(g, at, "dsv41_attn_pv64", &p->apv64));
     TRY(gpu_pipeline(g, fw, "d41_mmf_bf16", &p->mmf_bf));
     TRY(gpu_pipeline(g, fw, "d41_mmf_f32", &p->mmf_f));
     TRY(gpu_pipeline(g, fw, "d41_hc_sumsq", &p->sumsq));
@@ -603,6 +605,8 @@ static Err load_pipes(Gpu *g, Pipes *p) {
     TRY(gpu_pipeline(g, fw, "d41_copy_rows", &p->copy_rows));
     TRY(gpu_require_threads(p->topk, 1024));
     TRY(gpu_require_threads(p->cand, 1024));
+    TRY(gpu_require_threads(p->asc64, 512));
+    TRY(gpu_require_threads(p->apv64, 512));
     return OK;
 }
 
@@ -1251,9 +1255,9 @@ static sx_cmd *c_attn(Model *m, DsSession *d, sx_cmd *c, size_t l, uint32_t pos0
             cnt0 = AT(k->cnt, (ixrow + r0) * 4);
         }
         const sx_arg kvc = AT(k->kvr, (size_t)r0 * HD * 4);
-        DISP(c, m->p.asc, DSV41A_LMAX / 64, NH / 16, tn, 128, B(k->q), ring, kvc, cache, idx0, cnt0, B(k->asc), BYTES(Pa));
+        DISP(c, m->p.asc64, DSV41A_LMAX / 64, 1, tn, 512, B(k->q), ring, kvc, cache, idx0, cnt0, B(k->asc), BYTES(Pa));
         // o into q's buffer (the scores no longer read q)
-        DISP(c, m->p.apv, HD / 64, NH / 16, tn, 128, B(k->asc), ring, kvc, cache, idx0, cnt0, L->sink, cs, B(k->q), BYTES(Pa));
+        DISP(c, m->p.apv64, HD / 64, 1, tn, 512, B(k->asc), ring, kvc, cache, idx0, cnt0, L->sink, cs, B(k->q), BYTES(Pa));
         DISP(c, m->p.store, MIN(tn, WIN), 1, 1, 128, kvc, ring, BYTES(Pa));
         to_half(m, c, B(k->q), NH * HD, AT(k->ha, (size_t)r0 * NH * HD * 2), NH * HD, tn);
         CUT(l, PF_ATT);

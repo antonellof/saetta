@@ -37,5 +37,9 @@ Err dsv41_prefill_verify(Model *m, Session *s, const uint32_t *tokens, size_t n,
 uint64_t dsv41_state_hash(const Session *s);
 // The prefill chunk size the model was loaded with (SAETTA_DSV41_CHUNK); 0 for another model.
 size_t dsv41_chunk_rows(const Model *m);
+// Decoder-suffix pruning of prefill chunks (on unless SAETTA_DSV41_PRUNE=0 at load): layers after
+// the last KV source run only the rows the chunk's end needs. Rows computed are the same bits
+// either way (src/test/dsv41_sess.c dsv41_prune_exact).
+void dsv41_set_prune(Model *m, bool on);
 
 #endif

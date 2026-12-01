@@ -368,6 +368,7 @@ struct Model {
     Chunk ck;
     bool pf_steps; // SAETTA_DSV41_PREFILL=steps: prefill as successive decode steps (comparison)
     bool prof;     // SAETTA_DSV41_PROF
+    bool no_prune; // SAETTA_DSV41_PRUNE=0: every row of every layer in a prefill chunk (comparison)
     double prof_s[NLAYERS + 1][PF_N]; // GPU seconds per layer (NLAYERS: embedding and head) and part
     L41 L[NLAYERS];
     Dsv41Lin emb, head;
@@ -616,6 +617,8 @@ static Err load_chunk(Model *m) {
     m->pf_steps = pf && strcmp(pf, "steps") == 0;
     const char *pr = getenv("SAETTA_DSV41_PROF");
     m->prof = pr && *pr && strcmp(pr, "0") != 0;
+    const char *pn = getenv("SAETTA_DSV41_PRUNE");
+    m->no_prune = pn && strcmp(pn, "0") == 0;
     const size_t R = rows;
     k->rows = (uint32_t)rows;
     struct {
@@ -1085,7 +1088,9 @@ Err model_step(Model *m, Session *s, uint32_t token, float **logits) {
 // sums), the BF16 router, compressor and indexer projections and the mixer's mixes as an f32
 // tiled matmul (d41_mmf), so the rows agree with decode within the tolerances verify gates
 // (TOL_DSV41_PREFILL_*), not bit for bit. The Engram rows of the chunk are read and dequantized
-// on the host (page faults on the mapped table) while the GPU runs the previous chunk.
+// on the host (page faults on the mapped table) while the GPU runs the previous chunk. Layers after
+// the last KV source run only the rows the chunk's end needs (prune_rows), unless a caller reads
+// every row (verify).
 
 // The constant D41MmfP of d41_mmf_*.
 typedef struct {
@@ -1129,40 +1134,53 @@ static sx_cmd *pcut(Model *m, sx_cmd *c, size_t l, int part) {
 }
 #define CUT(l, part) (c = pcut(m, c, (l), (part)))
 
-// The mixer of one sublayer on T rows of streams.
-static sx_cmd *c_mixer(Model *m, sx_cmd *c, size_t l, uint32_t T, sx_arg fn, sx_arg scale, sx_arg base, sx_buffer *pre,
-                       sx_buffer *post, sx_buffer *comb) {
+// Row s of a chunk buffer whose rows are `bytes` apart.
+#define ROWS(b, bytes) AT((b), (size_t)s * (bytes))
+
+// The mixer of one sublayer on rows s .. T - 1 of streams.
+static sx_cmd *c_mixer(Model *m, sx_cmd *c, size_t l, uint32_t s, uint32_t T, sx_arg fn, sx_arg scale, sx_arg base,
+                       sx_buffer *pre, sx_buffer *post, sx_buffer *comb) {
     Chunk *k = &m->ck;
-    mmf(m, c, false, fn, 0, MIX, HCW, HCW, B(k->st), HCW, B(k->part), SLICES * (MIX + 1), T, SLICES, MIX + 1);
+    const uint32_t n = T - s;
+    const sx_arg st = ROWS(k->st, HCW * 4), part = ROWS(k->part, SLICES * (MIX + 1) * 4);
+    mmf(m, c, false, fn, 0, MIX, HCW, HCW, st, HCW, part, SLICES * (MIX + 1), n, SLICES, MIX + 1);
     CUT(l, PF_MIXMM);
-    DISP(c, m->p.sumsq, SLICES, T, 1, 256, B(k->st), B(k->part));
-    DISP(c, m->p.split, T, 1, 1, 32, B(k->part), scale, base, B(pre), B(post), B(comb));
+    DISP(c, m->p.sumsq, SLICES, n, 1, 256, st, part);
+    DISP(c, m->p.split, n, 1, 1, 32, part, scale, base, ROWS(pre, 16), ROWS(post, 16), ROWS(comb, 64));
     CUT(l, PF_MIX);
     return c;
 }
-static void c_cnorm(Model *m, sx_cmd *c, uint32_t T, sx_arg w, uint32_t wst, sx_arg nw, sx_buffer *y) {
-    DISP(c, m->p.cnorm, T, 1, 1, 256, B(m->ck.st), w, nw, B(y), gpu_u32_arg(&wst));
+// w: the pre-mix rows (wst floats apart; 0: one row for all)
+static void c_cnorm(Model *m, sx_cmd *c, uint32_t s, uint32_t T, sx_arg w, uint32_t wst, sx_arg nw, sx_buffer *y) {
+    w.offset += (size_t)s * wst * 4;
+    DISP(c, m->p.cnorm, T - s, 1, 1, 256, ROWS(m->ck.st, HCW * 4), w, nw, ROWS(y, H * 4), gpu_u32_arg(&wst));
 }
-static void c_post(Model *m, sx_cmd *c, uint32_t T, sx_buffer *post, sx_buffer *comb) {
+static void c_post(Model *m, sx_cmd *c, uint32_t s, uint32_t T, sx_buffer *post, sx_buffer *comb) {
     Chunk *k = &m->ck;
-    DISP(c, m->p.post, H / 4 / 256, T, 1, 256, B(k->f), B(k->st), B(post), B(comb), B(k->st));
+    DISP(c, m->p.post, H / 4 / 256, T - s, 1, 256, ROWS(k->f, H * 4), ROWS(k->st, HCW * 4), ROWS(post, 16), ROWS(comb, 64),
+         ROWS(k->st, HCW * 4));
 }
 
-// Attention of layer l for the chunk's rows, from xa to f.
-static sx_cmd *c_attn(Model *m, DsSession *d, sx_cmd *c, size_t l, uint32_t pos0, uint32_t T) {
+// Attention of layer l, from xa to f: the window KV rows of rows si .. T - 1 (and the compressor,
+// which needs si = 0), the queries and outputs of rows so .. T - 1 (so >= si). Rows si .. so - 1
+// are only keys for the queries after them: the last WIN of them go to the ring before the first
+// query, which reads them there as earlier positions (the window reaches WIN - 1 back).
+static sx_cmd *c_attn(Model *m, DsSession *d, sx_cmd *c, size_t l, uint32_t pos0, uint32_t si, uint32_t so, uint32_t T) {
     Chunk *k = &m->ck;
     const L41 *L = &m->L[l];
-    const uint32_t R = L->ratio, rows = k->rows;
+    const uint32_t R = L->ratio, rows = k->rows, ni = T - si, no = T - so;
     const uint32_t nvmax = R ? (pos0 + T) / R : 0; // visible rows of the chunk's last query
     const sx_arg cs = B(R ? d->cs_yarn : d->cs_plain);
-    const Dsv41AttnP P = {pos0, T, 0, R, 0, 0, ITOPK, 0};
+    const Dsv41AttnP P = {pos0, T, 0, R, 0, 0, ITOPK, 0}, Pk = {pos0 + si, ni, 0, R, 0, 0, ITOPK, 0};
     // q_a and kv on half(xa), q_a's norm; the KV rows (rope at each row's position)
-    to_half(m, c, B(k->xa), H, B(k->hb), H, T);
-    mmq(m, c, &L->q_a, B(k->hb), H, QL, B(k->qa), QL, T);
-    mmq(m, c, &L->kv, B(k->hb), H, HD, B(k->kvx), HD, T);
+    uint32_t s = si;
+    to_half(m, c, ROWS(k->xa, H * 4), H, ROWS(k->hb, H * 2), H, ni);
+    mmq(m, c, &L->kv, ROWS(k->hb, H * 2), H, HD, ROWS(k->kvx, HD * 4), HD, ni);
+    DISP(c, m->p.kv, ni, 1, 1, 128, ROWS(k->kvx, HD * 4), L->kv_norm, cs, ROWS(k->kvr, HD * 4), BYTES(Pk));
+    s = so;
+    mmq(m, c, &L->q_a, ROWS(k->hb, H * 2), H, QL, ROWS(k->qa, QL * 4), QL, no);
     uint32_t nq = QL;
-    DISP(c, m->p.rms, T, 1, 1, 256, B(k->qa), L->q_a_norm, B(k->qr), gpu_u32_arg(&nq));
-    DISP(c, m->p.kv, T, 1, 1, 128, B(k->kvx), L->kv_norm, cs, B(k->kvr), BYTES(P));
+    DISP(c, m->p.rms, no, 1, 1, 256, ROWS(k->qa, QL * 4), L->q_a_norm, ROWS(k->qr, QL * 4), gpu_u32_arg(&nq));
     CUT(l, PF_QKV);
     sx_arg cache = B(m->dummy), idx0 = B(m->dummy), cnt0 = B(m->dummy);
     if (R) cache = cache_at(d, (size_t)L->kvs);
@@ -1181,9 +1199,10 @@ static sx_cmd *c_attn(Model *m, DsSession *d, sx_cmd *c, size_t l, uint32_t pos0
         CUT(l, PF_CMP);
     }
     if (L->own_ix && nvmax > 0) {
-        mmb(m, c, &L->i_qb, B(k->qr), QL, B(k->iq), T);
-        DISP(c, m->p.rope_iq, IXH / 8, T, 1, 256, B(k->iq), cs, BYTES(P));
-        mmb(m, c, &L->i_proj, B(k->xa), H, B(k->iwx), T);
+        const Dsv41AttnP Pq = {pos0 + so, no, 0, R, 0, 0, ITOPK, 0};
+        mmb(m, c, &L->i_qb, ROWS(k->qr, QL * 4), QL, ROWS(k->iq, IXH * IXD * 4), no);
+        DISP(c, m->p.rope_iq, IXH / 8, no, 1, 256, ROWS(k->iq, IXH * IXD * 4), cs, BYTES(Pq));
+        mmb(m, c, &L->i_proj, ROWS(k->xa, H * 4), H, ROWS(k->iwx, IXH * 4), no);
         CUT(l, PF_IDXMM);
         // the candidate stage acts on a query that sees more than 2048 blocks; a query with fewer
         // gets every block (its mask selects all), as decode skipping it
@@ -1191,8 +1210,8 @@ static sx_cmd *c_attn(Model *m, DsSession *d, sx_cmd *c, size_t l, uint32_t pos0
         if (l == CONFIG_CAND_SOURCE) k->cand = nbmax > DSV41A_CTOPK;
         const bool cand_here = l == CONFIG_CAND_SOURCE && k->cand;
         const uint32_t ls = (uint32_t)ALIGN_UP((size_t)nvmax, 64);
-        const uint32_t ti = (uint32_t)MAX((size_t)1, MIN((size_t)T, CK_IDX_BYTES / ((size_t)ls * 4)));
-        for (uint32_t r0 = 0; r0 < T; r0 += ti) {
+        const uint32_t ti = (uint32_t)MAX((size_t)1, MIN((size_t)no, CK_IDX_BYTES / ((size_t)ls * 4)));
+        for (uint32_t r0 = so; r0 < T; r0 += ti) {
             const uint32_t tn = MIN(ti, T - r0);
             const uint32_t nvs = (pos0 + r0 + tn) / R;
             Dsv41AttnP Pi = {pos0 + r0, tn, 0, R, ls, k->cand && l > CONFIG_CAND_SOURCE ? d->nmask : 0, ITOPK, 0};
@@ -1212,10 +1231,16 @@ static sx_cmd *c_attn(Model *m, DsSession *d, sx_cmd *c, size_t l, uint32_t pos0
         }
         CUT(l, PF_IDX);
     }
+    const sx_arg ring = ring_at(d, l);
+    // the key-only rows into the ring (the last WIN of them)
+    if (so > si) {
+        const Dsv41AttnP Ps = {pos0 + si, so - si, 0, R, 0, 0, ITOPK, 0};
+        DISP(c, m->p.store, MIN(so - si, WIN), 1, 1, 128, AT(k->kvr, (size_t)si * HD * 4), ring, BYTES(Ps));
+    }
     // q_b, then the sparse attention in sub-blocks of rows (q, its scores and o bounded), each
     // writing its window rows to the ring for the next (a decode step's order, CK_ATT rows at a time)
-    to_half(m, c, B(k->qr), QL, B(k->hb), QL, T);
-    for (uint32_t r0 = 0; r0 < T; r0 += CK_ATT) {
+    to_half(m, c, ROWS(k->qr, QL * 4), QL, ROWS(k->hb, QL * 2), QL, no);
+    for (uint32_t r0 = so; r0 < T; r0 += CK_ATT) {
         const uint32_t tn = MIN(CK_ATT, T - r0);
         const Dsv41AttnP Pa = {pos0 + r0, tn, 0, R, 0, 0, ITOPK, 0};
         mmq(m, c, &L->q_b, AT(k->hb, (size_t)r0 * QL * 2), QL, NH * HD, B(k->q), NH * HD, tn);
@@ -1225,7 +1250,7 @@ static sx_cmd *c_attn(Model *m, DsSession *d, sx_cmd *c, size_t l, uint32_t pos0
             idx0 = AT(k->idx, (ixrow + r0) * ITOPK * 4);
             cnt0 = AT(k->cnt, (ixrow + r0) * 4);
         }
-        const sx_arg ring = ring_at(d, l), kvc = AT(k->kvr, (size_t)r0 * HD * 4);
+        const sx_arg kvc = AT(k->kvr, (size_t)r0 * HD * 4);
         DISP(c, m->p.asc, DSV41A_LMAX / 64, NH / 16, tn, 128, B(k->q), ring, kvc, cache, idx0, cnt0, B(k->asc), BYTES(Pa));
         // o into q's buffer (the scores no longer read q)
         DISP(c, m->p.apv, HD / 64, NH / 16, tn, 128, B(k->asc), ring, kvc, cache, idx0, cnt0, L->sink, cs, B(k->q), BYTES(Pa));
@@ -1234,48 +1259,52 @@ static sx_cmd *c_attn(Model *m, DsSession *d, sx_cmd *c, size_t l, uint32_t pos0
         CUT(l, PF_ATT);
     }
     // 8 groups of 8 heads through wo_a, then wo_b
-    mmq(m, c, &L->wo_a, B(k->ha), NH * HD, OL, B(k->oa), OG * OL, T);
-    to_half(m, c, B(k->oa), OG * OL, B(k->hb), OG * OL, T);
-    mmq(m, c, &L->wo_b, B(k->hb), OG * OL, H, B(k->f), H, T);
+    mmq(m, c, &L->wo_a, ROWS(k->ha, NH * HD * 2), NH * HD, OL, ROWS(k->oa, OG * OL * 4), OG * OL, no);
+    to_half(m, c, ROWS(k->oa, OG * OL * 4), OG * OL, ROWS(k->hb, OG * OL * 2), OG * OL, no);
+    mmq(m, c, &L->wo_b, ROWS(k->hb, OG * OL * 2), OG * OL, H, ROWS(k->f, H * 4), H, no);
     CUT(l, PF_WO);
     return c;
 }
 
-// MoE of layer l for the chunk's rows, from xf to f.
-static sx_cmd *c_moe(Model *m, sx_cmd *c, size_t l, uint32_t pos0, uint32_t T, bool replay) {
+// MoE of layer l for rows s .. T - 1 of the chunk, from xf to f.
+static sx_cmd *c_moe(Model *m, sx_cmd *c, size_t l, uint32_t pos0, uint32_t s, uint32_t T, bool replay) {
     Chunk *k = &m->ck;
     const L41 *L = &m->L[l];
-    mmb(m, c, &L->router, B(k->xf), H, B(k->rlog), T);
+    const uint32_t n = T - s;
+    const sx_arg xf = ROWS(k->xf, H * 4), hb = ROWS(k->hb, H * 2), ids = ROWS(k->ids, TOPK * 4), rw = ROWS(k->rw, TOPK * 4);
+    const sx_arg yr = ROWS(k->yr, H * 4), ys = ROWS(k->ys, H * 4);
+    mmb(m, c, &L->router, xf, H, ROWS(k->rlog, NE * 4), n);
     CUT(l, PF_RTMM);
     struct {
         uint32_t forced, ldo, ldf;
     } rp = {replay, TOPK, NLAYERS * 8};
-    const sx_arg fids = replay ? AT(m->froutes, ((size_t)pos0 * NLAYERS + l) * 32) : B(m->dummy);
-    DISP(c, m->p.router, T, 1, 1, NE, B(k->rlog), L->gate_bias, fids, B(k->ids), B(k->rw), BYTES(rp));
+    const sx_arg fids = replay ? AT(m->froutes, ((size_t)(pos0 + s) * NLAYERS + l) * 32) : B(m->dummy);
+    DISP(c, m->p.router, n, 1, 1, NE, ROWS(k->rlog, NE * 4), L->gate_bias, fids, ids, rw, BYTES(rp));
     CUT(l, PF_RT);
-    to_half(m, c, B(k->xf), H, B(k->hb), H, T);
+    to_half(m, c, xf, H, hb, H, n);
     CUT(l, PF_MOEHALF);
-    const sx_arg none = {0}, xh = T > DSV41_MOE_SMALL_T ? B(k->hb) : none;
-    if (m->prof && T > 1) {
+    const sx_arg none = {0}, xh = n > DSV41_MOE_SMALL_T ? hb : none;
+    if (m->prof && n > 1) {
         static const unsigned parts[] = {DSV41_MOE_ROUTE, DSV41_MOE_GATE_UP, DSV41_MOE_DOWN, DSV41_MOE_COMBINE};
         static const int pp[] = {PF_MOEROUTE, PF_MOEGU, PF_MOEDN, PF_MOECOMB};
         for (size_t i = 0; i < COUNT(parts); i++) {
-            dsv41_moe_encode_parts(&m->mp, c, &L->mw, B(k->xf), xh, B(k->ids), B(k->rw), B(k->yr), T, k->moe, 0, false, parts[i]);
+            dsv41_moe_encode_parts(&m->mp, c, &L->mw, xf, xh, ids, rw, yr, n, k->moe, 0, false, parts[i]);
             CUT(l, pp[i]);
         }
     } else {
-        dsv41_moe_encode(&m->mp, c, &L->mw, B(k->xf), xh, B(k->ids), B(k->rw), B(k->yr), T, k->moe, 0, B(m->h), false);
+        dsv41_moe_encode(&m->mp, c, &L->mw, xf, xh, ids, rw, yr, n, k->moe, 0, B(m->h), false);
         CUT(l, PF_MOEGU);
     }
-    mmq(m, c, &L->sh_gate, B(k->hb), H, FF, B(k->sg), FF, T);
-    mmq(m, c, &L->sh_up, B(k->hb), H, FF, B(k->su), FF, T);
+    mmq(m, c, &L->sh_gate, hb, H, FF, ROWS(k->sg, FF * 4), FF, n);
+    mmq(m, c, &L->sh_up, hb, H, FF, ROWS(k->su, FF * 4), FF, n);
     float lim = (float)CONFIG_SWIGLU_LIMIT;
     uint32_t sp[2] = {FF, 0};
     memcpy(&sp[1], &lim, 4);
-    DISP(c, m->p.swiglu, (FF + 255) / 256, T, 1, 256, B(k->sg), B(k->su), B(k->hc), gpu_bytes_arg(sp, sizeof sp));
-    mmq(m, c, &L->sh_down, B(k->hc), FF, H, B(k->ys), H, T);
-    uint32_t n = T * H;
-    DISP(c, m->p.add, (n + 255) / 256, 1, 1, 256, B(k->yr), B(k->ys), B(k->f), gpu_u32_arg(&n));
+    DISP(c, m->p.swiglu, (FF + 255) / 256, n, 1, 256, ROWS(k->sg, FF * 4), ROWS(k->su, FF * 4), ROWS(k->hc, FF * 2),
+         gpu_bytes_arg(sp, sizeof sp));
+    mmq(m, c, &L->sh_down, ROWS(k->hc, FF * 2), FF, H, ys, H, n);
+    uint32_t nf = n * H;
+    DISP(c, m->p.add, (nf + 255) / 256, 1, 1, 256, yr, ys, ROWS(k->f, H * 4), gpu_u32_arg(&nf));
     CUT(l, PF_SHARED);
     return c;
 }
@@ -1295,12 +1324,33 @@ typedef struct {
     bool exact; // chunks of exactly `chunk` tokens (the last shorter), not equal ones
 } PfOut;
 
+// Decoder-suffix pruning: the rows of a chunk of T that enter layer l (l = NLAYERS: the rows the
+// chunk's end needs from the last layer). The last KV source (layer 20) writes every row's
+// compressed row, so it and the layers before it run every row; a later layer keeps nothing per
+// row but its window ring, so the chunk's end needs from it only its last WIN rows' keys (the ring
+// the next chunk or decode step reads) and, through its window, the last WIN - 1 rows before each
+// row a later layer needs: WIN + (NLAYERS - 1 - l) (WIN - 1) rows enter layer l > 20 (2414 at layer
+// 21, 128 at 39). Every row computed is the same bits as in an unpruned chunk: a row of a chunk of
+// more than DSV41_MOE_SMALL_T tokens computes the same bits wherever the chunk starts (chunk_len),
+// and every layer here keeps at least min(T, WIN) rows. The last layer's output needs only the last
+// row, but keeps WIN rows to stay on the same kernels. The technique is ds4's (antirez/ds4, MIT,
+// b3f5018, ds4.c ds41_decoder_prepare: the shrinking decoder suffix, the previous 127 inputs as
+// keys only); the row counts here also keep every window ring exact.
+static uint32_t prune_rows(size_t l, uint32_t T, bool prune) {
+    const size_t last_kv = config_kv_sources[NKV - 1];
+    if (!prune || l <= last_kv) return T;
+    const size_t n = WIN + (NLAYERS - MIN(l, (size_t)NLAYERS - 1) - 1) * (WIN - 1);
+    return (uint32_t)MIN(n, (size_t)T);
+}
+
 // One chunk: rows i0 .. i0 + T - 1 of the call, at positions pos0 ..; Engram rows in erh[eb];
 // the last row's logits into m->logits.
 static sx_cmd *enc_chunk(Model *m, DsSession *d, sx_cmd *c, uint32_t pos0, uint32_t T, int eb, const PfOut *o, size_t i0) {
     Chunk *k = &m->ck;
     const bool forced = m->force_on && m->fx && pos0 + T <= m->force_n;
     const bool replay = m->replay_on && m->froutes && pos0 + T <= m->routes_n;
+    // every row of every layer when a caller reads them (verify's traces, streams and logits)
+    const bool prune = !m->no_prune && !forced && !(o && (o->trace || o->cbuf || o->cb));
     dsv41_encode_gather(&m->dp, c, &m->emb, B(k->tok), B(k->st), H, HC * T);
     CUT(NLAYERS, PF_EMB);
     k->cand = false;
@@ -1318,18 +1368,20 @@ static sx_cmd *enc_chunk(Model *m, DsSession *d, sx_cmd *c, uint32_t pos0, uint3
                 DISP(c, m->p.engram, HC, tn, 1, 256, AT(k->st, (size_t)r0 * HCW * 4), B(k->ekv), L->egate);
             }
         if (L->eng >= 0) CUT(l, PF_ENGRAM);
-        c = c_mixer(m, c, l, T, L->hca_fn, L->hca_scale, L->hca_base, k->apre, k->apost, k->acomb);
-        if (l == 0) c_cnorm(m, c, T, B(m->e0), 0, L->attn_norm, k->xa);
-        else c_cnorm(m, c, T, B(k->fpre), HC, L->attn_norm, k->xa);
+        // rows si .. T - 1 enter the layer, rows so .. T - 1 leave it (prune_rows)
+        const uint32_t si = T - prune_rows(l, T, prune), so = T - prune_rows(l + 1, T, prune);
+        c = c_mixer(m, c, l, si, T, L->hca_fn, L->hca_scale, L->hca_base, k->apre, k->apost, k->acomb);
+        if (l == 0) c_cnorm(m, c, si, T, B(m->e0), 0, L->attn_norm, k->xa);
+        else c_cnorm(m, c, si, T, B(k->fpre), HC, L->attn_norm, k->xa);
         CUT(l, PF_NORM);
-        c = c_attn(m, d, c, l, pos0, T);
-        c_post(m, c, T, k->apost, k->acomb);
+        c = c_attn(m, d, c, l, pos0, si, so, T);
+        c_post(m, c, so, T, k->apost, k->acomb);
         CUT(l, PF_POST);
-        c = c_mixer(m, c, l, T, L->hcf_fn, L->hcf_scale, L->hcf_base, k->fpre, k->fpost, k->fcomb);
-        c_cnorm(m, c, T, B(k->apre), HC, L->ffn_norm, k->xf);
+        c = c_mixer(m, c, l, so, T, L->hcf_fn, L->hcf_scale, L->hcf_base, k->fpre, k->fpost, k->fcomb);
+        c_cnorm(m, c, so, T, B(k->apre), HC, L->ffn_norm, k->xf);
         CUT(l, PF_NORM);
-        c = c_moe(m, c, l, pos0, T, replay);
-        c_post(m, c, T, k->fpost, k->fcomb);
+        c = c_moe(m, c, l, pos0, so, T, replay);
+        c_post(m, c, so, T, k->fpost, k->fcomb);
         CUT(l, PF_POST);
         if (o && o->trace) enc_copy(m, c, B(k->st), AT(o->trace, ((size_t)l * o->tn + i0) * HCW * 4), T * HCW);
         for (size_t j = 0; o && o->cbuf && j < o->ncpos; j++)
@@ -1524,6 +1576,9 @@ Err dsv41_prefill_verify(Model *m, Session *s, const uint32_t *tokens, size_t n,
 }
 
 size_t dsv41_chunk_rows(const Model *m) { return m->arch == &dsv41_arch ? m->ck.rows : 0; }
+void dsv41_set_prune(Model *m, bool on) {
+    if (m->arch == &dsv41_arch) m->no_prune = !on;
+}
 
 void model_prof_init(void) {}
 void model_prof_reset(void) {}

@@ -127,6 +127,45 @@ TEST(dsv41_chunk_boundaries) {
     free(ref);
 }
 
+// Decoder-suffix pruning (prune_rows in src/dsv41.c): a prompt read with the layers after 20
+// running only the rows the chunk's end needs, against the same prompt with every row of every
+// layer: the prefill's own last logits (the last chunk row through layer 39), the state and 32
+// decode steps, bit for bit. Lengths: under every pruned layer's row count (100), pruning only the
+// last layers (700), past layer 21's 2414 rows (3000), two chunks of 3000 (6000), and a second
+// call continuing the first (3000 then 1500).
+TEST(dsv41_prune_exact) {
+    D41_MODEL(m);
+    Gpu *g = &d41.g;
+    const size_t V = model_info(m)->vocab;
+    enum { N = 6000 };
+    static uint32_t p[N];
+    d41_ids(p, N, 9001);
+    const size_t runs[][2] = {{100, 0}, {700, 0}, {3000, 0}, {N, 0}, {3000, 1500}};
+    Session *A, *F;
+    EXPECT_OK(session_create_cap(m, g, false, 8192, 8192, &A));
+    EXPECT_OK(session_create_cap(m, g, false, 8192, 8192, &F));
+    float *ref = malloc(V * 4), *lg;
+    for (size_t i = 0; i < COUNT(runs); i++) {
+        for (int pr = 0; pr < 2; pr++) {
+            Session *s = pr ? A : F;
+            session_reset(s);
+            dsv41_set_prune(m, pr);
+            EXPECT_OK(model_prefill(m, s, p, runs[i][0], NULL, &lg));
+            if (runs[i][1]) EXPECT_OK(model_prefill(m, s, p + runs[i][0], runs[i][1], NULL, &lg));
+            if (!pr) memcpy(ref, lg, V * 4);
+        }
+        const bool same = d41_hash(lg, V) == d41_hash(ref, V);
+        dbg("dsv41_prune_exact: %zu + %zu tokens: %s, max diff %.3e\n", runs[i][0], runs[i][1], same ? "bit for bit" : "different",
+            d41_maxdiff(lg, ref, V));
+        EXPECT(same);
+        EXPECT_EQ(dsv41_state_hash(A), dsv41_state_hash(F));
+    }
+    // decoding on from the last pair
+    d41_same_on(m, A, F, lg, lg, failed_);
+    dsv41_set_prune(m, true);
+    free(ref);
+}
+
 // The restore point at a prompt's end (ck[0], saved as the server saves it, before the last token)
 // survives the reply: after 300 generated tokens (past the 128-slot ring) and the reply's restore
 // point (ck[1]), a prompt that shares the first prompt but not the reply restarts at ck[0] (its

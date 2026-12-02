@@ -5,6 +5,12 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-02
+
+### Added
+
+- `/context` in Saetta Code: what fills the context window, as a bar and a table. The system prompt, context files (AGENTS.md, CLAUDE.md), skills and tool definitions, then the conversation by kind: your messages, replies, thinking, files read, code written, commands and their output, other tools and summaries, each with its tokens and share of the window, then the free space and where auto-compaction starts. Once a reply has reported its usage, the total is the one the footer shows; the split, and the total before that, are estimated at about 4 characters a token.
+
 ## [0.34.0] - 2026-12-02
 
 ### Added

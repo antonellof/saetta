@@ -34,6 +34,25 @@ void uix_working(const char *message);
 void uix_abort(void); // the run in flight stopped
 // Ctrl+X's selection first: true when a transcript selection (not copied on select) was copied.
 bool uix_copy_selection(void);
+const CodeUiModel *uix_model(void); // the model in use (after /model)
+bool uix_auto_compact(void);         // auto-compaction on (/settings)
+
+// ---- code_context_ui.c ------------------------------------------------------------------------
+
+// /context: what fills the context window, by part.
+typedef enum {
+    CTX_SYSTEM, CTX_FILES, CTX_SKILLS, CTX_TOOLS, CTX_USER, CTX_REPLIES, CTX_THINKING, CTX_READ, CTX_WRITTEN,
+    CTX_COMMANDS, CTX_OTHER, CTX_SUMMARIES, CTX_N
+} CodeContextPart;
+typedef struct {
+    double tokens[CTX_N], total; // estimated tokens per part (a token per 4 characters) and their sum
+    size_t files, skills, tools; // context files, skills listed, tools declared
+} CodeContextUse;
+// The parts of the system prompt's text (code_system_text), the tools' declarations
+// ([{name, description, parameters}]) and the context's messages (pi's roles).
+void code_context_estimate(Str system_text, const JValue *tool_decls, const JValue *messages, CodeContextUse *out);
+const char *code_context_part_name(CodeContextPart p);
+void code_context_command(void); // the panel in the transcript
 
 // ---- code_sessions_ui.c -------------------------------------------------------------------------
 

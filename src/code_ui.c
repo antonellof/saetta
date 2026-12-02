@@ -4910,6 +4910,7 @@ static const SlashCmd builtin_cmds[] = {
     {"copy", "Copy last agent message to clipboard", NULL},
     {"name", "Set session display name", NULL},
     {"session", "Show session info and stats", NULL},
+    {"context", "Show what fills the context window", NULL},
     {"changelog", "Show changelog entries", NULL},
     {"hotkeys", "Show all keyboard shortcuts", NULL},
     {"fork", "Create a new fork from a previous user message", NULL},
@@ -5776,6 +5777,8 @@ Comp *uix_chat(void) { return U->chat; }
 Editor *uix_editor(void) { return U->ed; }
 bool uix_busy(void) { return U->busy; }
 bool uix_tools_expanded(void) { return U->tools_expanded; }
+const CodeUiModel *uix_model(void) { return &U->model; }
+bool uix_auto_compact(void) { return U->auto_compact; }
 void uix_show_status(const char *msg) { show_status(msg); }
 void uix_show_error(const char *msg) { show_error(msg); }
 void uix_show_warning(const char *msg) { show_warning(msg); }

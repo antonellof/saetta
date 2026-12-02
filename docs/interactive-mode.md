@@ -33,6 +33,7 @@ The footer shows the folder as `~/...`, the git branch and status, the time of t
 | `/compact` | compact the session context now |
 | `/name` | set the session's display name |
 | `/session` | show the session's info and stats; with a pack in this process, also the generation and prompt reading speed of its requests |
+| `/context` | show what fills the context window: the system prompt, context files, skills and tool definitions, then the conversation by kind (your messages, replies, thinking, files read, code written, commands and output, other tools, summaries), each with its tokens and share of the window, the free space and where auto-compaction starts. Once a reply has reported its usage the total is the footer's; the split, and the total before that, are estimated at about 4 characters a token |
 | `/export` | write the session as HTML (default) or JSONL |
 | `/import` | load a JSONL session, keeping its id and working directory |
 | `/share` | upload the session as a secret GitHub gist |

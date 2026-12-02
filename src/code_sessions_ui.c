@@ -1999,10 +1999,12 @@ static void compact_command(const char *instructions) { uix_start_compact(instru
 // ---- the commands ------------------------------------------------------------------------------------------
 
 // The commands that change the session wait for the run in flight, which they stop first (pi's
-// runtime tears the session down, compact() aborts it); /name and /session wait without stopping it.
+// runtime tears the session down, compact() aborts it); /name, /session and /context wait without
+// stopping it.
 static bool command_now(const char *c) {
     if (!strcmp(c, "name") || !strncmp(c, "name ", 5) || !strncmp(c, "name\t", 5)) name_command(c);
     else if (!strcmp(c, "session")) session_command();
+    else if (!strcmp(c, "context")) code_context_command(); // code_context_ui.c
     else if (!strcmp(c, "fork")) fork_command();
     else if (!strcmp(c, "clone")) clone_command();
     else if (!strcmp(c, "compact")) compact_command(NULL);
@@ -2017,7 +2019,7 @@ static bool command_now(const char *c) {
 }
 
 static bool is_command(const char *c) {
-    return !strcmp(c, "name") || !strncmp(c, "name ", 5) || !strncmp(c, "name\t", 5) || !strcmp(c, "session") || !strcmp(c, "fork") ||
+    return !strcmp(c, "name") || !strncmp(c, "name ", 5) || !strncmp(c, "name\t", 5) || !strcmp(c, "session") || !strcmp(c, "context") || !strcmp(c, "fork") ||
            !strcmp(c, "clone") || !strcmp(c, "compact") || !strncmp(c, "compact ", 8) || !strcmp(c, "resume");
 }
 
@@ -2026,7 +2028,7 @@ bool sess_ui_command(const char *c) {
     if (!uix_ops()->session || !uix_ops()->fork || !uix_ops()->resume || !uix_ops()->compact) return false;
     if (uix_busy()) {
         vec_push(&G.deferred, strdup(c));
-        bool waits = !strcmp(c, "name") || !strncmp(c, "name", 4) || !strcmp(c, "session");
+        bool waits = !strcmp(c, "name") || !strncmp(c, "name", 4) || !strcmp(c, "session") || !strcmp(c, "context");
         if (!waits) uix_abort();
         return true;
     }

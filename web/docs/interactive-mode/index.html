@@ -46,7 +46,7 @@
     <div class="wrap">
       <a class="brand" href="/">
         <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><path d="M18.5 3 7 18h7.5L12 29l13-16h-7.8z" fill="currentColor"/></svg>
-        Saetta <span class="ver">v0.34.0</span>
+        Saetta <span class="ver">v0.35.0</span>
       </a>
       <nav class="links">
         <button class="icon-btn nav-menu" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav-pages">
@@ -113,6 +113,7 @@
 <tr><td><code>/compact</code></td><td>compact the session context now</td></tr>
 <tr><td><code>/name</code></td><td>set the session&#39;s display name</td></tr>
 <tr><td><code>/session</code></td><td>show the session&#39;s info and stats; with a pack in this process, also the generation and prompt reading speed of its requests</td></tr>
+<tr><td><code>/context</code></td><td>show what fills the context window: the system prompt, context files, skills and tool definitions, then the conversation by kind (your messages, replies, thinking, files read, code written, commands and output, other tools, summaries), each with its tokens and share of the window, the free space and where auto-compaction starts. Once a reply has reported its usage the total is the footer&#39;s; the split, and the total before that, are estimated at about 4 characters a token</td></tr>
 <tr><td><code>/export</code></td><td>write the session as HTML (default) or JSONL</td></tr>
 <tr><td><code>/import</code></td><td>load a JSONL session, keeping its id and working directory</td></tr>
 <tr><td><code>/share</code></td><td>upload the session as a secret GitHub gist</td></tr>

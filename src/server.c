@@ -6,7 +6,9 @@
 #include <fcntl.h>
 #include <math.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <sys/socket.h>
@@ -182,7 +184,25 @@ typedef struct Engine {
     // that fits leaves room for them): point_room allocates within it without asking the GPU or
     // the free pages
     bool pts_fit;
+    // saetta serve's saves (server_engine_serve_saves): HTTP has no end of an agent run, so a
+    // reply that ends without a tool call (the agent's turn is over) saves its conversation at
+    // once, and one that ends in a tool call, or is cut short, leaves it pending for
+    // server_engine_idle_save (the server idle, or exiting). turn_open: the last request left the
+    // agent's turn open (a tool call: generate_reply; an error: connection).
+    // saved_gen[i]: conv_gen[i] at conversation i's last save (saved_set), so an unchanged
+    // conversation is not written again.
+    bool serve_saves;
+    bool turn_open;
+    bool idle_pending;
+    size_t idle_conv;
+    uint64_t idle_gen;
+    bool saved_set[MAX_CONV];
+    uint64_t saved_gen[MAX_CONV];
 } Engine;
+
+// saetta serve was asked to stop (SIGTERM, SIGINT): the request in progress ends as if its client
+// had left, then the server saves and exits (server_serve).
+static volatile sig_atomic_t serve_stop;
 
 static uint64_t turn_take(Engine *e) { return turns_take(&e->turns); }
 static bool turn_wait(Engine *e, uint64_t t, int ms) { return turns_wait(&e->turns, t, ms); }
@@ -1246,7 +1266,7 @@ static Err hook_chunk_done(void *ctx, size_t pos) {
     }
     atomic_store_explicit(&h->e->st->prompt_done, (uint32_t)pos, memory_order_release);
     if (h->out) TRY(out_keep_alive(h->out, 0));
-    if (!h->out && conn_peer_gone(h->c)) return "ClientGone";
+    if (serve_stop || (!h->out && conn_peer_gone(h->c))) return "ClientGone";
     return OK;
 }
 
@@ -1464,7 +1484,7 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
             TRY(out_keep_alive(out, 5000));
         }
         if (n_gen >= max_tokens) break;
-        if (!out && n_gen % GONE_EVERY == 0 && conn_peer_gone(c)) return "ClientGone";
+        if (n_gen % GONE_EVERY == 0 && (serve_stop || (!out && conn_peer_gone(c)))) return "ClientGone";
         lookup_push(lk, t);
         if (qi < qn) {
             next = queue[qi];
@@ -1583,6 +1603,7 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
     else
         parsed = toolcall_parse(a, str_trim(split_answer(spl)), tools);
     if (parsed.n_calls > 0) finish = "tool_calls";
+    e->turn_open = parsed.n_calls > 0;
     dbg("request: %zu prompt tokens (%zu reused) in %lld ms, %zu generated in %lld ms (%s tok/s, %zu passes), finish %s%s, "
         "conversation %zu/%zu\n",
         n, reused, (long long)pre_ms, n_gen, (long long)dec_ms, fx((double)n_gen * 1000.0 / (double)MAX(dec_ms, (int64_t)1), 2),
@@ -1986,6 +2007,12 @@ static void pack_identity(const char *dir, uint8_t out[32]) {
     sha256_final(&h, out);
 }
 
+void server_pack_ident(const char *dir, char hex[17]) {
+    uint8_t id[32];
+    pack_identity(dir, id);
+    hash_hex(id, 8, hex);
+}
+
 Err server_engine_state_enable(Engine *e, const char *root, const char *version) {
     _Static_assert(sizeof(SpecSaved) <= ST_EXTRA_MAX, "controller blob");
     StLayout lay;
@@ -2107,6 +2134,48 @@ static void state_save_active(Engine *e) {
 
 void server_engine_state_flush(Engine *e) {
     if (e->store) state_store_wait(e->store);
+}
+
+// saetta serve: conversation i saved (in the engine's turn) unless it is unchanged since its last
+// save; state_save_active skips a LoRA adapter's conversation and one too short for the store.
+static void serve_save(Engine *e, size_t i) {
+    if (i >= e->n_conv || (e->saved_set[i] && e->saved_gen[i] == e->conv_gen[i])) return;
+    if (i != e->active) activate(e, i, 0);
+    state_save_active(e);
+    e->saved_set[i] = true;
+    e->saved_gen[i] = e->conv_gen[i];
+}
+
+// After a request that succeeded (in its turn): a reply without a tool call ends the agent's turn
+// and is saved now; a tool call leaves the conversation pending (the agent sends its result next).
+static void serve_after_reply(Engine *e) {
+    if (!e->serve_saves || !e->store) return;
+    size_t i = e->active;
+    if (e->turn_open) {
+        e->idle_pending = true;
+        e->idle_conv = i;
+        e->idle_gen = e->conv_gen[i];
+        return;
+    }
+    if (e->idle_pending && e->idle_conv == i) e->idle_pending = false;
+    serve_save(e, i);
+}
+
+void server_engine_serve_saves(Engine *e, bool on) { e->serve_saves = on && e->store; }
+
+bool server_engine_idle_save(Engine *e) {
+    if (!e->serve_saves || !e->idle_pending) return false;
+    uint64_t t = turn_take(e);
+    while (!turn_wait(e, t, 1000)) {}
+    bool saved = false;
+    // only while no other request has used it since (that request saved or left it pending)
+    if (e->idle_pending && e->idle_conv < e->n_conv && e->conv_gen[e->idle_conv] == e->idle_gen) {
+        serve_save(e, e->idle_conv);
+        saved = true;
+    }
+    e->idle_pending = false;
+    turn_done(e);
+    return saved;
 }
 
 size_t server_engine_points(const Engine *e, size_t *pos, size_t cap) {
@@ -2257,6 +2326,7 @@ static Err handle(Engine *e, Arena *a, Conn *c, Req *h, Str body, Fmt fmt, Work 
     // the request's model: a LoRA adapter's name selects it, anything else the base model
     int lora = model_name.len > 0 ? model_lora_find(e->m, arena_strndup(a, model_name.ptr, model_name.len)) : -1;
     w->status = 500;
+    e->turn_open = false;
     route(e, w->ids.ptr, n, lora, c->sink != NULL);
     reply_id = lora >= 0 ? model_lora_name(e->m, (size_t)lora) : base_id;
     TRY(ensure(e, n + max_tokens + CAP_SLACK));
@@ -2454,7 +2524,12 @@ static Err connection(Engine *e, int fd, bool guard, void (*authed)(void *), voi
                 ret = "ClientGone";
                 goto done;
             }
-            Err err = str_ends(path, S("/count_tokens")) ? count_tokens(e, &a, c, &h, bs, &w.status) : handle(e, &a, c, &h, bs, fmt, &w);
+            bool counting = str_ends(path, S("/count_tokens"));
+            Err err = counting ? count_tokens(e, &a, c, &h, bs, &w.status) : handle(e, &a, c, &h, bs, fmt, &w);
+            if (!counting) {
+                if (err) e->turn_open = true; // a reply cut short: pending, as after a tool call
+                serve_after_reply(e);
+            }
             turn_done(e);
             if (err) {
                 dbg("request failed: %s\n", err);
@@ -3023,8 +3098,42 @@ void server_engine_set_token(Engine *e, const char *token) {
     if (!token || !*token) e->token[0] = 0;
 }
 
+// A whole number of seconds from an environment value (def when unset or not a number; 0 allowed).
+static long seconds_of(const char *v, long def) {
+    if (!v || !*v) return def;
+    char *end;
+    long x = strtol(v, &end, 10);
+    return *end || x < 0 ? def : x;
+}
+
+// the bound on the save at exit (SAETTA_STATE_EXIT_S), read before the handler is installed
+static unsigned serve_exit_s;
+
+static void on_stop_signal(int sig) {
+    if (serve_stop) _exit(128 + sig); // asked twice
+    serve_stop = 1;
+    // the save at exit is bounded: SIGALRM's default action ends the process (a state being
+    // written is renamed into place only when complete, so the store keeps the previous one)
+    if (serve_exit_s > 0) alarm(serve_exit_s);
+}
+
+// The conversation state on the SSD for saetta serve, as Saetta Code has it in process
+// (~/.saetta/state, shared with it; SAETTA_STATE=0 turns it off): saved at each turn end, when
+// idle after a tool call and at exit; a request whose prompt extends a saved state reads it.
+static void serve_state_open(Arena *arena, Engine *e, const char *version) {
+    const char *sv = getenv("SAETTA_STATE"), *home = getenv("HOME");
+    if ((sv && !strcmp(sv, "0")) || !home || !*home) return;
+    const char *root = arena_printf(arena, "%s/.saetta/state", home);
+    Err se = server_engine_state_enable(e, root, version);
+    if (se) {
+        dbg("state: no conversation state on disk (%s)\n", se);
+        return;
+    }
+    server_engine_serve_saves(e, true);
+}
+
 Err server_serve(Arena *arena, const char *dir, uint16_t port, const char *const *loras, size_t nloras,
-                 const char *kwargs_default) {
+                 const char *kwargs_default, const char *version) {
     JValue *kwd = NULL;
     if (kwargs_default) {
         if (json_parse(arena, str(kwargs_default), true, &kwd) || kwd->kind != J_OBJECT) {
@@ -3071,18 +3180,46 @@ Err server_serve(Arena *arena, const char *dir, uint16_t port, const char *const
         close(ls);
         return err;
     }
+    serve_state_open(arena, e, version);
+    // SIGTERM (saetta start's stop) and SIGINT: the request in progress ends, the conversations
+    // are saved, then the process exits (a second signal, or SAETTA_STATE_EXIT_S, ends it at once)
+    serve_exit_s = (unsigned)seconds_of(getenv("SAETTA_STATE_EXIT_S"), 10);
+    struct sigaction act = {0};
+    act.sa_handler = on_stop_signal;
+    sigemptyset(&act.sa_mask);
+    sigaction(SIGTERM, &act, NULL);
+    sigaction(SIGINT, &act, NULL);
     dbg("saetta: serving %s on http://127.0.0.1:%u (loaded in %llu ms)\n", base_id, (unsigned)port,
         (unsigned long long)((now_ns() - t0) / 1000000));
-    for (;;) {
+    uint64_t idle_ns = (uint64_t)seconds_of(getenv("SAETTA_STATE_IDLE"), 30) * 1000000000ull, last = now_ns();
+    while (!serve_stop) {
+        // the pending conversation (its reply ended in a tool call) is saved once nothing came
+        // for idle_ns; poll wakes at least once a second to check, and at once on a signal
+        struct pollfd pf = {.fd = ls, .events = POLLIN};
+        int pr = poll(&pf, 1, 1000);
+        if (pr <= 0) {
+            if (pr < 0 && errno != EINTR) dbg("poll: %s\n", err_errno(errno));
+            if (!serve_stop && idle_ns && now_ns() - last >= idle_ns && server_engine_idle_save(e))
+                dbg("state: saved the conversation left at a tool call (idle)\n");
+            continue;
+        }
         int fd = accept(ls, NULL, NULL);
         if (fd < 0) {
-            if (errno == EINTR) continue;
-            dbg("accept: %s\n", err_errno(errno));
+            if (errno != EINTR && errno != EAGAIN && errno != ECONNABORTED) dbg("accept: %s\n", err_errno(errno));
             continue;
         }
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
         Err err = connection(e, fd, true, NULL, NULL);
         if (err) dbg("connection: %s\n", err);
         close(fd);
+        last = now_ns();
     }
+    close(ls);
+    if (e->store) {
+        uint64_t ts = now_ns();
+        (void)server_engine_idle_save(e);
+        server_engine_state_flush(e);
+        dbg("saetta: conversations saved in %llu ms; stopped\n", (unsigned long long)((now_ns() - ts) / 1000000));
+    } else dbg("saetta: stopped\n");
+    return OK;
 }

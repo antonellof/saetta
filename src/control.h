@@ -13,6 +13,10 @@
 Err control_status(FILE *out, int *code);
 // Stops the running server (SIGTERM, then waits up to 30 s for it to release its lock).
 Err control_stop(FILE *out, int *code);
+// `saetta state [clear [<pack>]]`: the conversation state on disk (~/.saetta/state) by pack, or
+// clears it (every pack's, or one download name's or folder's). args: the arguments after "state".
+// *code 0, or 64 for a usage error.
+Err control_state(FILE *out, const char *const *args, size_t n, int *code);
 // Replaces this binary with the latest GitHub release when it is newer than `current`
 // (checksum verified, then an atomic rename over the running binary's path).
 Err control_update(FILE *out, const char *current, int *code);

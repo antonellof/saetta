@@ -19,7 +19,10 @@
 #include "instance.h"
 #include "json.h"
 #include "metal/shim.h"
+#include "server.h"
+#include "state_store.h"
 #include "stats.h"
+#include "download.h"
 
 extern char **environ;
 
@@ -429,4 +432,97 @@ Err control_update(FILE *out, const char *current, int *code) {
     buf_free(&sum.body);
     arena_reset(&a);
     return e;
+}
+
+// ---- saetta state ---------------------------------------------------------------------------------
+
+// The download name (or folder) of the installed pack whose state folder is ident, else NULL.
+static const char *state_pack_name(Arena *a, const char *ident) {
+    for (size_t i = 0; i < download_npacks(); i++) {
+        char *dir;
+        if (download_pack_dir(a, &download_packs[i], &dir) || !download_dir_has_pack(a, dir)) continue;
+        char hx[17];
+        server_pack_ident(dir, hx);
+        if (!strcmp(hx, ident)) return download_packs[i].name;
+    }
+    return NULL;
+}
+
+static void human_bytes(char *b, size_t cap, uint64_t x) {
+    if (x >= (1ull << 30)) snprintf(b, cap, "%.1f GB", (double)x / (double)(1ull << 30));
+    else snprintf(b, cap, "%.0f MB", (double)x / (double)(1ull << 20));
+}
+
+static void human_age(char *b, size_t cap, int64_t t) {
+    int64_t d = (int64_t)(wall_ns() / 1000000000ull) - t;
+    if (t <= 0) snprintf(b, cap, "-");
+    else if (d < 3600) snprintf(b, cap, "%lld min ago", (long long)(d / 60));
+    else if (d < 86400) snprintf(b, cap, "%lld h ago", (long long)(d / 3600));
+    else snprintf(b, cap, "%lld days ago", (long long)(d / 86400));
+}
+
+Err control_state(FILE *out, const char *const *args, size_t n, int *code) {
+    const char *home = getenv("HOME");
+    if (!home || !*home) return "NoHome";
+    Arena a = {0};
+    const char *root = arena_printf(&a, "%s/.saetta/state", home);
+    *code = 0;
+    if (n >= 1 && !strcmp(args[0], "clear") && n <= 2) {
+        const char *ident = NULL;
+        char hx[17];
+        if (n == 2) {
+            const DownloadPack *p = download_find(args[1]);
+            char *dir = (char *)args[1];
+            if (p && download_pack_dir(&a, p, &dir)) dir = (char *)args[1];
+            struct stat sb;
+            if (stat(dir, &sb) || !S_ISDIR(sb.st_mode)) {
+                fprintf(out, "saetta state: %s is neither a downloaded pack nor a folder\n", args[1]);
+                *code = 64;
+                arena_reset(&a);
+                return OK;
+            }
+            server_pack_ident(dir, hx);
+            ident = hx;
+        }
+        uint64_t bytes;
+        size_t states;
+        state_store_clear(root, ident, &bytes, &states);
+        char hb[32];
+        human_bytes(hb, sizeof hb, bytes);
+        fprintf(out, "saetta: removed %zu conversation state%s (%s)%s%s\n", states, states == 1 ? "" : "s", hb,
+                n == 2 ? " of " : "", n == 2 ? args[1] : "");
+        arena_reset(&a);
+        return OK;
+    }
+    if (n > 0) {
+        fprintf(out, "usage: saetta state [clear [<pack>]]\n");
+        *code = 64;
+        arena_reset(&a);
+        return OK;
+    }
+    StPackUse *u;
+    size_t np = state_store_tree(root, &u);
+    uint64_t total = 0;
+    size_t states = 0;
+    fprintf(out, "Conversation state on disk: %s (up to %llu GB in all; unused for %lld days: removed)\n", root,
+            (unsigned long long)(ST_MAX_BYTES >> 30), (long long)(ST_MAX_AGE_S / 86400));
+    for (size_t i = 0; i < np; i++) {
+        if (!u[i].bytes && !u[i].states) continue;
+        const char *name = state_pack_name(&a, u[i].ident);
+        char hb[32], ag[32];
+        human_bytes(hb, sizeof hb, u[i].bytes);
+        human_age(ag, sizeof ag, u[i].newest);
+        fprintf(out, "  %-22s %4zu state%s %10s   last used %s\n", name ? name : arena_printf(&a, "pack %s", u[i].ident),
+                u[i].states, u[i].states == 1 ? " " : "s", hb, ag);
+        total += u[i].bytes;
+        states += u[i].states;
+    }
+    char hb[32];
+    human_bytes(hb, sizeof hb, total);
+    if (!states && !total) fprintf(out, "  (empty)\n");
+    else fprintf(out, "Total: %s in %zu state%s. saetta state clear removes them.\n", hb, states, states == 1 ? "" : "s");
+    fprintf(out, "Saetta Code and saetta serve save here; SAETTA_STATE=0 turns it off.\n");
+    free(u);
+    arena_reset(&a);
+    return OK;
 }

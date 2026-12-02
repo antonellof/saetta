@@ -847,3 +847,68 @@ TEST(state_store_two_snapshots) {
     fake_free(&c);
     free(x0), free(x1), free(y0), free(y1), free(z0), free(z1), free(ids), free(other);
 }
+
+static void touch_file(const char *path, size_t bytes) {
+    FILE *f = fopen(path, "w");
+    for (size_t i = 0; f && i < bytes; i++) fputc('x', f);
+    if (f) fclose(f);
+}
+
+// saetta state: the tree by pack folder, and a clear of one pack, then of all; folders stay
+TEST(state_store_tree_and_clear) {
+    char root[] = "/tmp/saetta-state-tree-XXXXXX";
+    EXPECT(mkdtemp(root) != NULL);
+    const char *packs[] = {"0123456789abcdef", "fedcba9876543210"};
+    char p[512];
+    for (size_t k = 0; k < 2; k++) {
+        snprintf(p, sizeof p, "%s/%s", root, packs[k]);
+        mkdir(p, 0700);
+        snprintf(p, sizeof p, "%s/%s/1111222233334444", root, packs[k]);
+        mkdir(p, 0700);
+        snprintf(p, sizeof p, "%s/%s/1111222233334444/states", root, packs[k]);
+        mkdir(p, 0700);
+        snprintf(p, sizeof p, "%s/%s/1111222233334444/chunks", root, packs[k]);
+        mkdir(p, 0700);
+        for (size_t s = 0; s <= k; s++) {
+            snprintf(p, sizeof p, "%s/%s/1111222233334444/states/%032zx.st", root, packs[k], s);
+            touch_file(p, 100);
+            snprintf(p, sizeof p, "%s/%s/1111222233334444/chunks/%032zx.kv", root, packs[k], s);
+            touch_file(p, 1000);
+        }
+    }
+    snprintf(p, sizeof p, "%s/.lock", root);
+    touch_file(p, 0);
+    StPackUse *u;
+    size_t n = state_store_tree(root, &u);
+    EXPECT_EQ(n, 2);
+    size_t states = 0;
+    uint64_t bytes = 0;
+    for (size_t i = 0; i < n; i++) {
+        states += u[i].states;
+        bytes += u[i].bytes;
+        EXPECT(u[i].newest > 0);
+        EXPECT_EQ(u[i].states, !strcmp(u[i].ident, packs[0]) ? 1 : 2);
+    }
+    free(u);
+    EXPECT_EQ(states, 3);
+    EXPECT_EQ(bytes, 3300);
+    size_t rs;
+    uint64_t rb;
+    state_store_clear(root, packs[1], &rb, &rs);
+    EXPECT_EQ(rs, 2);
+    EXPECT_EQ(rb, 2200);
+    n = state_store_tree(root, &u);
+    states = 0;
+    for (size_t i = 0; i < n; i++) states += u[i].states;
+    free(u);
+    EXPECT_EQ(states, 1);
+    state_store_clear(root, NULL, &rb, &rs);
+    EXPECT_EQ(rs, 1);
+    EXPECT_EQ(rb, 1100);
+    struct stat sb;
+    snprintf(p, sizeof p, "%s/%s/1111222233334444/states", root, packs[0]);
+    EXPECT(stat(p, &sb) == 0 && S_ISDIR(sb.st_mode)); // the folders stay for a running store
+    char cmd[200];
+    snprintf(cmd, sizeof cmd, "rm -rf '%s'", root);
+    (void)system(cmd);
+}

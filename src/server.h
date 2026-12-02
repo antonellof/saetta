@@ -24,8 +24,13 @@
 // load's error, the reason printed. A request whose model is an adapter's name runs with it.
 // kwargs_default: NULL or a JSON object of chat template kwargs (enable_thinking, ...) used when
 // a request does not set them (vLLM's --default-chat-template-kwargs).
+// version: saetta's, which names the conversation states it saves (as Saetta Code's: shared).
+// Conversations are kept on the SSD (~/.saetta/state; SAETTA_STATE=0: not): saved when a reply
+// ends without a tool call, when nothing came for SAETTA_STATE_IDLE seconds (30) after one that
+// ended in a tool call, and at SIGTERM or SIGINT, which end the request in progress and then the
+// process (within SAETTA_STATE_EXIT_S seconds, 10; a second signal at once). Returns OK then.
 Err server_serve(Arena *arena, const char *dir, uint16_t port, const char *const *loras, size_t nloras,
-                 const char *kwargs_default);
+                 const char *kwargs_default, const char *version);
 
 // ---- in process (Saetta Code): the server's engine and request path without a socket --------
 
@@ -46,6 +51,9 @@ struct Stats *server_engine_stats(Engine *e);
 // (the model keeps no such state: Inkling 2 Mini, DeepSeek-V4-Flash), "StateDirFailed",
 // "StateWriterFailed" (no writer thread; the engine runs without the store).
 Err server_engine_state_enable(Engine *e, const char *root, const char *version);
+// The 16 hex digits that name the pack in dir's folder in the state store (its identity: its path
+// and its files), for `saetta state`.
+void server_pack_ident(const char *dir, char hex[17]);
 // Saves, in the background, the state of the conversation the calling thread's last request ran
 // in (Saetta Code: at the end of each agent run), unless another request has used that
 // conversation since or it runs with a LoRA adapter. It waits for the engine's turn (other threads'
@@ -53,6 +61,13 @@ Err server_engine_state_enable(Engine *e, const char *root, const char *version)
 void server_engine_state_save(Engine *e);
 // Waits for a save in progress (before the process exits).
 void server_engine_state_flush(Engine *e);
+// saetta serve's saves for requests served by server_engine_connection on this engine (needs
+// server_engine_state_enable): a reply without a tool call saves its conversation in the request's
+// turn; a reply with one (or a request that failed) leaves the conversation pending.
+void server_engine_serve_saves(Engine *e, bool on);
+// Saves the pending conversation, in the engine's turn, unless another request used it since;
+// true when it was saved (in the background: server_engine_state_flush waits).
+bool server_engine_idle_save(Engine *e);
 // For tests: conversation i's speculation controller (one per conversation); false for a
 // conversation not open.
 bool server_engine_controller(const Engine *e, size_t i, Gate *gate, Depth *depth);

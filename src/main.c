@@ -10,6 +10,7 @@
 //   saetta start <claude|pi|opencode>        run a coding agent against saetta (starts the server)
 //   saetta monitor [--once]                  live view of the server, GPU, memory, prompt cache
 //   saetta status | stop                     the server on this machine: show it, stop it
+//   saetta state [clear [<pack>]]            the conversation state on disk, by pack; clear it
 //   saetta update                            install the latest release over this binary
 //   saetta version                           print the version
 #include <signal.h>
@@ -593,6 +594,16 @@ static Err run(Arena *arena, int argc, char **argv) {
         fflush(out);
         exit(code);
     }
+    if (argc >= 2 && eq(cmd, "state")) {
+        int code;
+        Err err = control_state(out, rest, nrest, &code);
+        if (err) {
+            dbg("saetta state: %s\n", err);
+            exit(1);
+        }
+        fflush(out);
+        exit(code);
+    }
     if (argc >= 2 && eq(cmd, "monitor")) {
         int code;
         Err err = monitor_run(rest, nrest, &code);
@@ -717,7 +728,7 @@ static Err run(Arena *arena, int argc, char **argv) {
                 exit(64);
             }
         }
-        Err err = server_serve(arena, pack_arg(arena, argv[2]), port, loras.v, loras.n, kwargs);
+        Err err = server_serve(arena, pack_arg(arena, argv[2]), port, loras.v, loras.n, kwargs, SAETTA_VERSION);
         if (err && !strcmp(err, "AlreadyRunning")) exit(1);
         if (err && !strcmp(err, "AddressInUse")) {
             dbg("error: port %u is in use by another program; choose another with --port N\n", port);
@@ -777,6 +788,7 @@ static Err run(Arena *arena, int argc, char **argv) {
                 "  code [-p] [-c] [--mode json] [prompt]   Saetta Code, the built-in coding agent (pi-compatible; saetta code --help)\n"
                 "  serve <pack> [--port N] [--lora-modules name=path ...] [--default-chat-template-kwargs JSON]\n"
                 "  monitor | status | stop      live view, state, stop the running server\n"
+                "  state [clear [<pack>]]       conversations saved on disk (~/.saetta/state), by pack; clear removes them\n"
                 "\n"
                 "Models:\n"
                 "  download [name] [--jobs N]   fetch a pack into ~/Models (SAETTA_MODELS); default: what fits this Mac\n"

@@ -1,5 +1,5 @@
 // Checkpoints at message boundaries through the in-process engine (src/server.c), with a model (one
-// engine for all five tests, which run in this order):
+// engine for all six tests, which run in this order):
 // a request whose prompt leaves the conversation's history at a message start restarts at that
 // start's checkpoint, and what it generates equals the same request read on without a restart
 // (greedy, speculation as configured). Needs SAETTA_POINTS_TEST_PACK (a Qwen3.8 pack: the Coder or
@@ -10,11 +10,13 @@
 #include "../stats.h"
 #include "../test.h"
 
+#include <dirent.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 // words of text, distinct per seed
@@ -128,6 +130,8 @@ static void *send_request(void *arg) {
 // One HTTP request on a connection served on this thread (as saetta serve serves every client on
 // one thread; only the client's write runs on another): the reply's content (strdup'd), the
 // request's reused tokens.
+// the last http_chat's whole response (head and body)
+static char last_http[1 << 16];
 static char *http_chat(Engine *e, const char *b, size_t *reused) {
     int sv[2];
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv)) return strdup("<socketpair>");
@@ -138,6 +142,7 @@ static char *http_chat(Engine *e, const char *b, size_t *reused) {
     pthread_join(t, NULL);
     close(sv[1]);
     Buf out = snd.out;
+    snprintf(last_http, sizeof last_http, "%.*s", (int)out.len, out.ptr ? out.ptr : "");
     *reused = atomic_load(&server_engine_stats(e)->reused);
     char *content = NULL;
     Str all = str_n(out.ptr, out.len);
@@ -373,6 +378,88 @@ TEST(points_engine_http_sessions_keep_their_conversations) {
     EXPECT_EQ(r, atomic_load(&server_engine_stats(e)->prompt_total) - 1);
     dbg("points_engine: http P %zu tokens, Q started at %zu, P again at %zu\n", nP, rq, nP - 1);
     free(p1), free(pB), free(qB);
+}
+
+static size_t count_states(const char *dir) {
+    size_t k = 0;
+    DIR *d = opendir(dir);
+    struct dirent *de;
+    while (d && (de = readdir(d))) {
+        if (de->d_name[0] == '.') continue;
+        char p[1024];
+        snprintf(p, sizeof p, "%s/%s", dir, de->d_name);
+        struct stat sb;
+        if (stat(p, &sb)) continue;
+        if (S_ISDIR(sb.st_mode)) k += count_states(p);
+        else if (strlen(de->d_name) == 35 && !strcmp(de->d_name + 32, ".st")) k++;
+    }
+    if (d) closedir(d);
+    return k;
+}
+
+// [user u1] with one tool, lookup, whose call tool_choice forces (greedy, no thinking)
+static char *body_tool(uint32_t u1) {
+    Buf b = {0};
+    buf_adds(&b, "{\"messages\":[{\"role\":\"user\",\"content\":\"");
+    words(&b, u1, 2500);
+    buf_adds(&b, " Look up the topic number.\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\","
+                 "\"description\":\"Looks up a topic by its number\",\"parameters\":{\"type\":\"object\",\"properties\":"
+                 "{\"topic\":{\"type\":\"string\"}},\"required\":[\"topic\"]}}}],"
+                 "\"tool_choice\":{\"type\":\"function\",\"function\":{\"name\":\"lookup\"}},"
+                 "\"max_tokens\":200,\"temperature\":0,\"chat_template_kwargs\":{\"enable_thinking\":false}}");
+    char *s = strdup(b.ptr);
+    buf_free(&b);
+    return s;
+}
+
+// saetta serve's saves (server_engine_serve_saves): over HTTP, a reply that ends without a tool
+// call saves its conversation with no call from the client, so once the conversation has left
+// memory (a restarted server) the same request restarts from the store and answers the same; a
+// reply that ends in a tool call saves nothing until server_engine_idle_save, which saves it once.
+TEST(points_engine_serve_saves_at_turn_end) {
+    const char *pack = getenv("SAETTA_POINTS_TEST_PACK");
+    if (!pack) SKIP("SAETTA_POINTS_TEST_PACK not set (loads a model)");
+    Engine *e = engine_for(pack);
+    EXPECT(e != NULL);
+    if (!e) return;
+    if (!has_store && strstr(server_engine_model(e), "inkling")) SKIP("Inkling 2 has no saved-state layout");
+    EXPECT(has_store);
+    if (!has_store) return;
+    server_engine_serve_saves(e, true);
+    server_engine_state_flush(e);
+    size_t n0 = count_states(store_root), r;
+    const char *a1 = "The topic is number forty.";
+    char *bB = body(40, a1, 41, 24);
+    char *cB1 = http_chat(e, bB, &r);
+    size_t nB = atomic_load(&server_engine_stats(e)->prompt_total);
+    server_engine_state_flush(e);
+    EXPECT_EQ(count_states(store_root), n0 + 1);
+    EXPECT(!server_engine_idle_save(e)); // nothing pending
+    // a forced tool call: no save at its end, one at the idle save, and none at a second
+    char *bT = body_tool(42);
+    char *cT = http_chat(e, bT, &r);
+    EXPECT(strstr(last_http, "\"finish_reason\":\"tool_calls\"") != NULL);
+    server_engine_state_flush(e);
+    EXPECT_EQ(count_states(store_root), n0 + 1);
+    EXPECT(server_engine_idle_save(e));
+    server_engine_state_flush(e);
+    EXPECT_EQ(count_states(store_root), n0 + 2);
+    EXPECT(!server_engine_idle_save(e));
+    // three other conversations from 0 in every slot (in process: no serve save)
+    char *bX = body(97, NULL, 0, 4), *bY = body(98, NULL, 0, 4), *bZ = body(99, NULL, 0, 4);
+    free(chat_s(e, bX, NULL, &r));
+    EXPECT_EQ(r, 0);
+    free(chat_s(e, bY, NULL, &r));
+    EXPECT_EQ(r, 0);
+    free(chat_s(e, bZ, NULL, &r));
+    EXPECT_EQ(r, 0);
+    // B again over HTTP: restored from the state its first reply saved, the same answer
+    char *cB2 = http_chat(e, bB, &r);
+    EXPECT_EQ(r, nB - 1);
+    EXPECT_STR(str(cB2), str(cB1));
+    dbg("points_engine: serve saves, B %zu tokens, restored at %zu; answers %s | %s; tool reply %s\n", nB, r, cB1, cB2, cT);
+    server_engine_serve_saves(e, false);
+    free(bB), free(cB1), free(bT), free(cT), free(bX), free(bY), free(bZ), free(cB2);
     char cmd[200];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", store_root);
     (void)system(cmd);

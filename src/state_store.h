@@ -164,6 +164,21 @@ size_t state_store_find(StateStore *st, const uint32_t *prompt, size_t np, size_
 Err state_store_load(StateStore *st, const char *name, const uint32_t *prompt, size_t np, const StLayout *lay, size_t *n,
                      StMeta *meta, uint8_t (**keys)[32], size_t *nkeys, uint64_t *bytes, bool *touched);
 
+// `saetta state`: the tree under root (every pack's stores), per pack folder (its 16 hex, as
+// state_store_open names it from the pack's identity): the bytes of its states and chunks, its
+// states and when one was last used (a state's mtime, 0 for none). Returns the count; *out malloc'd.
+typedef struct {
+    char ident[17];
+    uint64_t bytes;
+    size_t states;
+    int64_t newest;
+} StPackUse;
+size_t state_store_tree(const char *root, StPackUse **out);
+// Removes every state and chunk under root, or only under the pack folder ident (16 hex) when it is
+// not NULL, under the tree's lock (a running engine's write in progress ends first; its later saves
+// write afresh); the folders stay. *bytes, *states: what was removed.
+void state_store_clear(const char *root, const char *ident, uint64_t *bytes, size_t *states);
+
 // For tests: the store's total bytes on disk and its states' count (after a scan).
 void state_store_usage(StateStore *st, uint64_t *bytes, size_t *states);
 // Eviction with explicit limits (the defaults are ST_MAX_BYTES, ST_MAX_AGE_S), now in seconds.

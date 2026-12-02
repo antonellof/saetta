@@ -1288,3 +1288,79 @@ Err state_store_load(StateStore *st, const char *name, const uint32_t *prompt, s
     free(page);
     return err;
 }
+
+// ---- saetta state: the whole tree ---------------------------------------------------------------
+
+// Every regular file in dir/{states,chunks} of each shape folder of the pack folder pdir: its bytes
+// added, states counted (newest mtime), and removed when rm.
+static void tree_pack(const char *pdir, bool rm, StPackUse *u) {
+    DIR *pd = opendir(pdir);
+    struct dirent *se;
+    while (pd && (se = readdir(pd))) {
+        if (se->d_name[0] == '.') continue;
+        static const char *const subs[] = {"states", "chunks"};
+        for (size_t k = 0; k < 2; k++) {
+            char sub[1300];
+            pathf(sub, sizeof sub, "%s/%s/%s", pdir, se->d_name, subs[k]);
+            DIR *d = opendir(sub);
+            struct dirent *de;
+            while (d && (de = readdir(d))) {
+                if (de->d_name[0] == '.') continue;
+                char f[1600];
+                pathf(f, sizeof f, "%s/%s", sub, de->d_name);
+                struct stat sb;
+                if (lstat(f, &sb) || !S_ISREG(sb.st_mode)) continue;
+                if (rm && unlink(f) != 0) continue;
+                u->bytes += (uint64_t)sb.st_size;
+                if (k == 0 && ends_with(de->d_name, ".st")) {
+                    u->states++;
+                    if ((int64_t)sb.st_mtime > u->newest) u->newest = (int64_t)sb.st_mtime;
+                }
+            }
+            if (d) closedir(d);
+        }
+    }
+    if (pd) closedir(pd);
+}
+
+static size_t tree_walk(const char *root, const char *only, bool rm, StPackUse **out) {
+    *out = NULL;
+    size_t n = 0, cap = 0;
+    DIR *r = opendir(root);
+    struct dirent *pe;
+    while (r && (pe = readdir(r))) {
+        if (pe->d_name[0] == '.' || strlen(pe->d_name) != 16 || (only && strcmp(pe->d_name, only))) continue;
+        char pdir[1100];
+        pathf(pdir, sizeof pdir, "%s/%s", root, pe->d_name);
+        struct stat sb;
+        if (lstat(pdir, &sb) || !S_ISDIR(sb.st_mode)) continue;
+        if (n == cap) *out = xrealloc(*out, (cap = cap ? cap * 2 : 8) * sizeof **out);
+        StPackUse *u = &(*out)[n++];
+        *u = (StPackUse){0};
+        memcpy(u->ident, pe->d_name, 17);
+        tree_pack(pdir, rm, u);
+    }
+    if (r) closedir(r);
+    return n;
+}
+
+size_t state_store_tree(const char *root, StPackUse **out) { return tree_walk(root, NULL, false, out); }
+
+void state_store_clear(const char *root, const char *ident, uint64_t *bytes, size_t *states) {
+    *bytes = 0;
+    *states = 0;
+    char p[1200];
+    int lk = open(pathf(p, sizeof p, "%s/.lock", root), O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+    if (lk >= 0) flock(lk, LOCK_EX);
+    StPackUse *u;
+    size_t n = tree_walk(root, ident, true, &u);
+    for (size_t i = 0; i < n; i++) {
+        *bytes += u[i].bytes;
+        *states += u[i].states;
+    }
+    free(u);
+    if (lk >= 0) {
+        flock(lk, LOCK_UN);
+        close(lk);
+    }
+}

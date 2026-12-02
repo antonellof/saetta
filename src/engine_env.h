@@ -43,6 +43,7 @@ static const char *const engine_env_other[] = {
     "SAETTA_VERIFY_FREE_RUN", "SAETTA_VERIFY_LAYERS",
     "SAETTA_PREREAD",
     "SAETTA_EXPERIMENTAL", // which download entries are listed (download.c)
+    "SAETTA_STATE", "SAETTA_STATE_IDLE", "SAETTA_STATE_EXIT_S", // saetta serve's saves (server.c)
     "SAETTA_MTP_FULL",
     "SAETTA_QGEN_EXPERTS",
     "SAETTA_BONSAI_BENCH", // qgen-bench: one Bonsai part

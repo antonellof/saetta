@@ -46,7 +46,7 @@
     <div class="wrap">
       <a class="brand" href="/">
         <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><path d="M18.5 3 7 18h7.5L12 29l13-16h-7.8z" fill="currentColor"/></svg>
-        Saetta <span class="ver">v0.35.0</span>
+        Saetta <span class="ver">v0.36.0</span>
       </a>
       <nav class="links">
         <button class="icon-btn nav-menu" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav-pages">
@@ -86,9 +86,10 @@
     </aside>
     <main class="doc" id="top">
       <article class="doc-body">
-<h1>monitor, status, stop</h1>
+<h1>monitor, status, stop, state</h1>
 <p>One Saetta server runs on a Mac at a time. These commands look at it and stop it, whichever way it was started (<code>saetta serve</code>, or <code>saetta start</code> for an agent).</p>
-<div class="code doc-code"><div class="code-head"><span>shell</span><button class="copy" type="button">Copy</button></div><pre><code>saetta monitor | status | stop           <span class="hljs-comment"># live view, state, stop</span></code></pre></div>
+<div class="code doc-code"><div class="code-head"><span>shell</span><button class="copy" type="button">Copy</button></div><pre><code>saetta monitor | status | stop           <span class="hljs-comment"># live view, state, stop</span>
+saetta state [clear [&lt;pack&gt;]]            <span class="hljs-comment"># conversations saved on disk</span></code></pre></div>
 <h2 id="saetta-monitor"><a class="anchor" href="#saetta-monitor" aria-hidden="true" tabindex="-1">#</a>saetta monitor</h2>
 <p><code>saetta monitor</code> shows the server live, full screen: model state, speed, GPU load, memory, prompt cache, speculation, sessions and recent requests.</p>
 <p><img src="/assets/monitor.png" alt="saetta monitor: model state, speed, GPU load, memory, prompt cache, speculation, sessions and recent requests" loading="lazy"></p>
@@ -107,14 +108,16 @@ saetta: server running, pid &lt;pid&gt;, http://127.0.0.1:8080 (auto)
   sessions &lt;n&gt;: claude (pid &lt;pid&gt;), pi (pid &lt;pid&gt;)</code></pre></div>
 <p><code>auto</code> means the server was started by <code>saetta start</code> and stops with its last session; <code>manual</code>, by <code>saetta serve</code>. A server started with <code>saetta start --keep</code> stays up with no session. With no server, <code>saetta status</code> prints <code>saetta: no server is running</code>.</p>
 <h2 id="saetta-stop"><a class="anchor" href="#saetta-stop" aria-hidden="true" tabindex="-1">#</a>saetta stop</h2>
-<p><code>saetta stop</code> stops the running server (waiting up to 30 s for it to finish).</p>
+<p><code>saetta stop</code> stops the running server (waiting up to 30 s for it to finish). The request in progress ends and the server saves its conversations before it exits (<a href="/docs/sessions/#conversations-on-disk">Sessions</a>).</p>
+<h2 id="saetta-state"><a class="anchor" href="#saetta-state" aria-hidden="true" tabindex="-1">#</a>saetta state</h2>
+<p><code>saetta state</code> lists the conversations saved on disk (<code>~/.saetta/state</code>) by model, with their size and when they were last used; <code>saetta state clear [&lt;pack&gt;]</code> removes them (every model&#39;s, or one pack&#39;s). The folder holds up to 20 GB and drops what has not been used for 7 days on its own.</p>
 <h2 id="logs"><a class="anchor" href="#logs" aria-hidden="true" tabindex="-1">#</a>Logs</h2>
 <p>A server started by <code>saetta start</code> logs to <code>~/Library/Logs/saetta/serve-&lt;port&gt;.log</code>; <code>saetta serve</code> logs to the terminal. Each request prints a <code>request:</code> line with prompt tokens, reused tokens, prefill and decode times. Saetta Code&#39;s own log is <code>~/.saetta/code.log</code>.</p>
       </article>
       <p class="doc-edit"><a href="https://github.com/antonellof/saetta/blob/main/docs/server.md" rel="noopener">Edit this page on GitHub</a></p>
       <nav class="doc-pager" aria-label="Previous and next"><a class="prev" href="/docs/http-api/"><span>Previous</span>HTTP API</a><a class="next" href="/docs/gguf-import/"><span>Next</span>GGUF import</a></nav>
     </main>
-    <nav class="doc-toc" aria-label="On this page"><p class="ds-title">On this page</p><ul><li class="d2"><a href="#saetta-monitor">saetta monitor</a></li><li class="d2"><a href="#saetta-status">saetta status</a></li><li class="d2"><a href="#saetta-stop">saetta stop</a></li><li class="d2"><a href="#logs">Logs</a></li></ul></nav>
+    <nav class="doc-toc" aria-label="On this page"><p class="ds-title">On this page</p><ul><li class="d2"><a href="#saetta-monitor">saetta monitor</a></li><li class="d2"><a href="#saetta-status">saetta status</a></li><li class="d2"><a href="#saetta-stop">saetta stop</a></li><li class="d2"><a href="#saetta-state">saetta state</a></li><li class="d2"><a href="#logs">Logs</a></li></ul></nav>
   </div>
   <div class="ds-scrim" hidden></div>
 

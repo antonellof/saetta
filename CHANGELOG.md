@@ -5,6 +5,8 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-02
+
 ### Added
 
 - The server keeps its conversations across restarts. `saetta serve` (and `saetta start` for Claude Code, pi and opencode) saves a conversation's state to `~/.saetta/state`, as Saetta Code does: when a reply ends without a tool call, 30 s after a reply that ended in one if nothing else came (`SAETTA_STATE_IDLE`), and when the server is stopped. A server started again, or an agent resumed on a new server, continues from the saved state and reads only the new messages. Saetta Code and the server read each other's states; `SAETTA_STATE=0` turns it off.

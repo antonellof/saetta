@@ -46,7 +46,7 @@
     <div class="wrap">
       <a class="brand" href="/">
         <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><path d="M18.5 3 7 18h7.5L12 29l13-16h-7.8z" fill="currentColor"/></svg>
-        Saetta <span class="ver">v0.35.0</span>
+        Saetta <span class="ver">v0.36.0</span>
       </a>
       <nav class="links">
         <button class="icon-btn nav-menu" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav-pages">
@@ -97,6 +97,7 @@ Agents and server (&lt;pack&gt; is a download name, such as coder or 27b-turbo, 
   code [-p] [-c] [--mode json] [prompt]   Saetta Code, the built-in coding agent (pi-compatible; saetta code --help)
   serve &lt;pack&gt; [--port N] [--lora-modules name=path ...] [--default-chat-template-kwargs JSON]
   monitor | status | stop      live view, state, stop the running server
+  state [clear [&lt;pack&gt;]]       conversations saved on disk (~/.saetta/state), by pack; clear removes them
 
 Models:
   download [name] [--jobs N]   fetch a pack into ~/Models (SAETTA_MODELS); default: what fits this Mac
@@ -114,7 +115,8 @@ Tools:
 <tr><td><code>saetta start &lt;agent&gt;</code></td><td><a href="/docs/pi/#saetta-start">pi</a>, <a href="/docs/claude-code/">Claude Code</a>, <a href="/docs/opencode/">opencode</a></td></tr>
 <tr><td><code>saetta start code</code>, <code>saetta code</code></td><td><a href="/docs/saetta-code/">Saetta Code</a></td></tr>
 <tr><td><code>saetta serve &lt;pack&gt;</code></td><td><a href="/docs/http-api/">HTTP API</a></td></tr>
-<tr><td><code>saetta monitor</code>, <code>status</code>, <code>stop</code></td><td><a href="/docs/server/">monitor, status, stop</a></td></tr></tbody></table></div>
+<tr><td><code>saetta monitor</code>, <code>status</code>, <code>stop</code></td><td><a href="/docs/server/">monitor, status, stop</a></td></tr>
+<tr><td><code>saetta state [clear [&lt;pack&gt;]]</code></td><td><a href="/docs/sessions/#conversations-on-disk">Sessions</a>, <a href="/docs/server/#saetta-state">server</a></td></tr></tbody></table></div>
 <h2 id="models"><a class="anchor" href="#models" aria-hidden="true" tabindex="-1">#</a>Models</h2>
 <div class="doc-table"><table><thead><tr><th>command</th><th>page</th></tr></thead><tbody><tr><td><code>saetta download [name] [--jobs N]</code></td><td><a href="/docs/choosing-a-model/#downloading">Choosing a model</a></td></tr>
 <tr><td><code>saetta import &lt;file.gguf&gt; &lt;dir&gt; [--like dir]</code></td><td><a href="/docs/gguf-import/">GGUF import</a></td></tr>

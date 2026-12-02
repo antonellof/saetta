@@ -46,7 +46,7 @@
     <div class="wrap">
       <a class="brand" href="/">
         <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><path d="M18.5 3 7 18h7.5L12 29l13-16h-7.8z" fill="currentColor"/></svg>
-        Saetta <span class="ver">v0.35.0</span>
+        Saetta <span class="ver">v0.36.0</span>
       </a>
       <nav class="links">
         <button class="icon-btn nav-menu" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav-pages">
@@ -117,7 +117,9 @@
 <tr><td><code>SAETTA_DURABLE</code></td><td><code>1</code></td><td><code>0</code> keeps no journal of the run, so an interrupted run cannot be resumed (<a href="/docs/sessions/#interrupted-runs">Interrupted runs</a>)</td></tr>
 <tr><td><code>SAETTA_DURABLE_SYNC</code></td><td><code>barrier</code></td><td>how a journal record reaches the disk before a tool that is never run again starts: <code>barrier</code> (F_BARRIERFSYNC), <code>full</code> (F_FULLFSYNC), <code>none</code> (survives a crash of the process, not a power loss)</td></tr>
 <tr><td><code>VISUAL</code>, <code>EDITOR</code></td><td>nano</td><td>the editor Ctrl+G opens, when settings.json has no <code>externalEditor</code></td></tr>
-<tr><td><code>SAETTA_STATE</code></td><td>1</td><td><code>0</code> turns off the conversation state on disk (<code>~/.saetta/state</code>): a resumed session then reads its history again</td></tr>
+<tr><td><code>SAETTA_STATE</code></td><td>1</td><td><code>0</code> turns off the conversation state on disk (<code>~/.saetta/state</code>), in Saetta Code and the server: a resumed session then reads its history again (<a href="/docs/sessions/#conversations-on-disk">Sessions</a>)</td></tr>
+<tr><td><code>SAETTA_STATE_IDLE</code></td><td>30</td><td>the server saves a conversation whose last reply ended in a tool call after this many seconds without a request (<code>0</code>: only at turn ends and when it stops)</td></tr>
+<tr><td><code>SAETTA_STATE_EXIT_S</code></td><td>10</td><td>seconds the server has to save when it is stopped before it exits anyway (<code>0</code>: no limit)</td></tr>
 <tr><td><code>SAETTA_AHEAD</code></td><td>1</td><td><code>0</code> turns off reading a running command&#39;s output into the conversation before the next request (<a href="/docs/sessions/">Sessions</a>)</td></tr>
 <tr><td><code>SAETTA_FEED</code></td><td>1</td><td><code>0</code> turns off drafting from the files Saetta Code read, edited or wrote (<a href="/docs/sessions/">Sessions</a>)</td></tr>
 <tr><td><code>SAETTA_FORK_POINT</code></td><td>1</td><td><code>0</code> stops Saetta Code with <code>--subagents</code> asking the engine for a checkpoint before each answer, where its subagents&#39; prompts leave the parent&#39;s (<a href="/docs/parallel-agents/">Parallel agents</a>)</td></tr>

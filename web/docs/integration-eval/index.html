@@ -46,7 +46,7 @@
     <div class="wrap">
       <a class="brand" href="/">
         <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><path d="M18.5 3 7 18h7.5L12 29l13-16h-7.8z" fill="currentColor"/></svg>
-        Saetta <span class="ver">v0.35.0</span>
+        Saetta <span class="ver">v0.36.0</span>
       </a>
       <nav class="links">
         <button class="icon-btn nav-menu" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav-pages">
@@ -91,7 +91,7 @@
 <p>Measured on an M5 Max with 128 GB, macOS 27.2, Saetta 0.26.0, greedy decoding, on AC power with the machine otherwise idle, one run at a time. Cells marked &quot;1 run&quot; are single runs; the others are medians of 2 or 3 runs after a discarded warm-up, and their runs agreed within 1%.</p>
 <h2 id="summary"><a class="anchor" href="#summary" aria-hidden="true" tabindex="-1">#</a>Summary</h2>
 <ul>
-<li><strong>Where integration pays:</strong> restarts, forks and retries. On the Coder session workload, the integrated agent takes 89.8 s against 166.0 s for the same agent over HTTP to a warm <code>saetta serve</code>, and 255.3 s to a cold one. On the 27B, with the same session token for token, it is 279.0 s against 373.9 s.</li>
+<li><strong>Where integration pays:</strong> restarts, forks and retries. On the Coder session workload, the integrated agent takes 89.8 s against 166.0 s for the same agent over HTTP to a warm <code>saetta serve</code>, and 255.3 s to a cold one (0.26; since 0.36 the server saves its conversations to the SSD, and a cold one takes 86.8 to 90.4 s against 191.0 to 200.2 s on 0.35, see below). On the 27B, with the same session token for token, it is 279.0 s against 373.9 s.</li>
 <li><strong>What each feature is worth:</strong><ul>
 <li>State on the SSD: 252.9 to 89.4 s on the session workload.</li>
 <li>Read ahead: 44.5 to 35.3 s on the stream workload. The first token after a tool result comes in 0.77 s instead of 2.95.</li>
@@ -147,6 +147,7 @@
 <li>The retry then reads 79,676 tokens: 51.4 s instead of 4.7 s.</li>
 </ul>
 <p>The 4 restarts are the three resumes and the process that opens the fork; the fork&#39;s first token is most of the warm servers&#39; 28 s. A warm server resumes as fast as the integrated engine, because it keeps the conversation in memory between agent restarts. A cold server reads the whole history again at each of the three resumes.</p>
+<p>Since 0.36 a cold server no longer does: <code>saetta serve</code> saves each conversation to <code>~/.saetta/state</code> and a restarted server continues from it (<a href="/docs/sessions/#conversations-on-disk">Sessions</a>). On 0.36 (single runs, same workload, greedy): Saetta Code against a cold server 90.4 and 86.8 s (0.35: 191.0 and 200.2 s), pi 116.0 s (0.35: 200.2 s); the resumes&#39; first tokens 12.1 to 17.5 s in all (0.35: 107.2 to 112.3 s), and 77,411 prompt tokens read instead of 317,778.</p>
 <p>Seconds are the sum of the 15 turns. The integrated agent also loads the model at each of its 5 starts, 3.1 to 7.1 s each, which a warm server pays once.</p>
 <h3 id="each-feature-switched-off"><a class="anchor" href="#each-feature-switched-off" aria-hidden="true" tabindex="-1">#</a>Each feature switched off</h3>
 <div class="doc-table"><table><thead><tr><th>workload</th><th style="text-align:right">integrated</th><th style="text-align:right">feature off</th><th style="text-align:right">all four off</th><th>what changes</th></tr></thead><tbody><tr><td>session</td><td style="text-align:right">89.4 s</td><td style="text-align:right">no state: 252.9 s</td><td style="text-align:right">252.9 s</td><td>first token of a resume, fork or retry 0.5 to 1.6 s instead of 17.6 to 42.3 s; 77,589 prompt tokens read over the session instead of 387,213</td></tr>

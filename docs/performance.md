@@ -19,7 +19,7 @@ Measured as seconds for whole tasks on the Coder pack, M5 Max 128 GB, single gre
 
 Saetta Code reasons in full only on the turn you start, after a failed tool call and after a tool call it repeats word for word (`SAETTA_EFFORT=off` turns it off); it writes about half the tokens.
 
-Running the model in the agent's own process pays on restarts, forks and retries: a 15-turn Coder session takes 89.8 s in process, 166.0 s for the same agent over HTTP to a running `saetta serve` and 255.3 s to a restarted one. Against other engines on the same session: Qwen3.8-27B 279.0 s against 289.9 s for pi on mlx-lm (same weights), Inkling 617.2 s against 789.8 s for pi on llama.cpp, Flash-Next full 118.1 s against 130.3 s for pi on Strata; Strata is faster on a single edit (68.5 against 86.4 s). Every condition and its caveats: [Integration evaluation](integration-eval.md).
+Running the model in the agent's own process pays on restarts, forks and retries: a 15-turn Coder session takes 89.8 s in process, 166.0 s for the same agent over HTTP to a running `saetta serve` and 255.3 s to a restarted one (0.26). Since 0.36 the server keeps its conversations on the SSD, and a restarted one takes 86.8 to 90.4 s (pi: 116.0 s), against 191.0 to 200.2 s on 0.35 (single runs). Against other engines on the same session: Qwen3.8-27B 279.0 s against 289.9 s for pi on mlx-lm (same weights), Inkling 617.2 s against 789.8 s for pi on llama.cpp, Flash-Next full 118.1 s against 130.3 s for pi on Strata; Strata is faster on a single edit (68.5 against 86.4 s). Every condition and its caveats: [Integration evaluation](integration-eval.md).
 
 ## Flash-Next on an M5 Max
 

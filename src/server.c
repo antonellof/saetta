@@ -2160,7 +2160,7 @@ bool server_engine_idle_save(Engine *e) {
     uint64_t t = turn_take(e);
     while (!turn_wait(e, t, 1000)) {}
     // every conversation changed since its last save (parallel sessions each left at a tool call),
-    // the active one last so the next request finds it in place
+    // the active one last when it changed too (else another is left active: route picks again)
     size_t saved = 0, act = e->active;
     for (size_t pass = 0; pass < 2; pass++)
         for (size_t i = 0; i < e->n_conv; i++) {

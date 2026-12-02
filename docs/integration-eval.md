@@ -6,7 +6,7 @@ Measured on an M5 Max with 128 GB, macOS 27.2, Saetta 0.26.0, greedy decoding, o
 
 ## Summary
 
-- **Where integration pays:** restarts, forks and retries. On the Coder session workload, the integrated agent takes 89.8 s against 166.0 s for the same agent over HTTP to a warm `saetta serve`, and 255.3 s to a cold one. On the 27B, with the same session token for token, it is 279.0 s against 373.9 s.
+- **Where integration pays:** restarts, forks and retries. On the Coder session workload, the integrated agent takes 89.8 s against 166.0 s for the same agent over HTTP to a warm `saetta serve`, and 255.3 s to a cold one (0.26; since 0.36 the server saves its conversations to the SSD, and a cold one takes 86.8 to 90.4 s against 191.0 to 200.2 s on 0.35, see below). On the 27B, with the same session token for token, it is 279.0 s against 373.9 s.
 - **What each feature is worth:**
   - State on the SSD: 252.9 to 89.4 s on the session workload.
   - Read ahead: 44.5 to 35.3 s on the stream workload. The first token after a tool result comes in 0.77 s instead of 2.95.
@@ -66,6 +66,8 @@ Turns 1 to 12 read the same prompts in the integrated and warm-server runs. From
 - The retry then reads 79,676 tokens: 51.4 s instead of 4.7 s.
 
 The 4 restarts are the three resumes and the process that opens the fork; the fork's first token is most of the warm servers' 28 s. A warm server resumes as fast as the integrated engine, because it keeps the conversation in memory between agent restarts. A cold server reads the whole history again at each of the three resumes.
+
+Since 0.36 a cold server no longer does: `saetta serve` saves each conversation to `~/.saetta/state` and a restarted server continues from it ([Sessions](sessions.md#conversations-on-disk)). On 0.36 (single runs, same workload, greedy): Saetta Code against a cold server 90.4 and 86.8 s (0.35: 191.0 and 200.2 s), pi 116.0 s (0.35: 200.2 s); the resumes' first tokens 12.1 to 17.5 s in all (0.35: 107.2 to 112.3 s), and 77,411 prompt tokens read instead of 317,778.
 
 Seconds are the sum of the 15 turns. The integrated agent also loads the model at each of its 5 starts, 3.1 to 7.1 s each, which a warm server pays once.
 

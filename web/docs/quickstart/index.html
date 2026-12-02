@@ -116,13 +116,20 @@ saetta download 27b-qwopus &amp;&amp; saetta start code --pack 27b-qwopus
 saetta download 27b-8bit &amp;&amp; saetta download 27b-pi
 saetta start code --pack 27b-8bit --lora-modules qwen3.8-pi=27b-pi
 
-<span class="hljs-comment"># Inkling 2 Mini (32 GB+), optionally with its DSpark drafter</span>
+<span class="hljs-comment"># Ternary Bonsai 2.5 27B (32 GB+): Qwen3.8-27B in ternary weights, 8.6 GB; no draft head yet</span>
+saetta download bonsai-27b &amp;&amp; saetta start code --pack bonsai-27b
+
+<span class="hljs-comment"># Inkling 2 Mini (32 GB+), optionally with its DSpark drafter or its pi adapter</span>
 saetta download inkling &amp;&amp; saetta start code --pack inkling
 saetta download inkling-dspark &amp;&amp; SAETTA_DSPARK=1 saetta start code --pack inkling
+saetta download inkling-pi &amp;&amp; saetta start code --pack inkling --lora-modules inkling-pi=inkling-pi
 
 <span class="hljs-comment"># Ornith-1.5: the 35B-A3B (32 GB+) or the 122B (96 GB+)</span>
 saetta download ornith-35b &amp;&amp; saetta start code --pack ornith-35b
 saetta download ornith-122b &amp;&amp; saetta start code --pack ornith-122b
+
+<span class="hljs-comment"># DeepSeek-V4.1-Flash Coder (96 GB+, 190 GB of free disk for the download); its Engram table stays on the SSD</span>
+saetta download deepseek-v41-coder &amp;&amp; saetta start code --pack deepseek-v41-coder
 
 <span class="hljs-comment"># Any Qwen3.8-27B GGUF, imported into a pack (the folder holds the model&#x27;s config.json and tokenizer)</span>
 saetta import my-finetune.gguf ~/Models/my-finetune &amp;&amp; saetta start code --pack ~/Models/my-finetune

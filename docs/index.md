@@ -1,6 +1,6 @@
 # Saetta documentation
 
-Saetta Code is a local coding agent for Apple Silicon Macs with the model built in. It is a C port of [pi](https://pi.dev) 1.5.2 that runs Qwen3.8, Inkling 2 Mini, Ornith-1.5 and DeepSeek-V4.1-Flash in its own process, on Saetta's inference engine (C and hand-written Metal). There is no Python, no Node and no server between the agent and the model. It shares pi's settings, sessions, skills and MCP servers.
+Saetta Code is a local coding agent for Apple Silicon Macs with the model built in. It is a C port of [pi](https://pi.dev) 1.5.2 that runs Qwen3.8, Ternary Bonsai 2.5, Inkling 2 Mini, Ornith-1.5 and DeepSeek-V4.1-Flash in its own process, on Saetta's inference engine (C and hand-written Metal). There is no Python, no Node and no server between the agent and the model. It shares pi's settings, sessions, skills and MCP servers.
 
 The same engine also runs as a local server with OpenAI- and Anthropic-compatible APIs, which `saetta start` points Claude Code, pi or opencode at.
 

@@ -5,6 +5,8 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-02
+
 ### Added
 
 - Saetta Code installs pi packages: `saetta code install | remove | update | list` with npm, git and local sources, into the folders pi uses, so pi and Saetta Code share them. Packages bring skills, prompt templates and themes; pi's TypeScript extensions are listed but not run. A package's `saetta-plugin.json` can also declare MCP servers, which run from the package's folder; `/mcp` saves changes to them as overrides in `mcp.json`.

@@ -46,7 +46,7 @@
     <div class="wrap">
       <a class="brand" href="/">
         <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><path d="M18.5 3 7 18h7.5L12 29l13-16h-7.8z" fill="currentColor"/></svg>
-        Saetta <span class="ver">v0.33.0</span>
+        Saetta <span class="ver">v0.34.0</span>
       </a>
       <nav class="links">
         <button class="icon-btn nav-menu" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav-pages">
@@ -91,7 +91,8 @@
 <p>At the first start, before the first prompt, the agent asks for a theme. <code>/theme</code> changes it later, with a live preview as you move through the list. The choice is saved as <code>theme</code> in settings.json.</p>
 <div class="doc-table"><table><thead><tr><th>theme</th><th>look</th></tr></thead><tbody><tr><td><code>saetta</code></td><td>the default: macOS&#39;s system colors, light or dark to match the terminal&#39;s background</td></tr>
 <tr><td><code>system</code></td><td>the terminal&#39;s own palette</td></tr>
-<tr><td><code>dark</code>, <code>light</code></td><td>pi&#39;s built-in themes</td></tr></tbody></table></div>
+<tr><td><code>dark</code>, <code>light</code></td><td>pi&#39;s built-in themes</td></tr>
+<tr><td>any other</td><td>a pi theme file: <code>themes/</code> in the agent folder, <code>.pi/themes/</code> (trusted projects), settings.json <code>themes</code> and packages</td></tr></tbody></table></div>
 <p>Colors use 24-bit color when the terminal supports it; <code>PI_TRUE_COLOR=1</code> forces it and <code>PI_TRUE_COLOR=0</code> forces 256 colors. <code>PI_HYPERLINKS=1</code> or <code>0</code> turns clickable links on or off when the terminal is not detected correctly.</p>
 <h2 id="settings"><a class="anchor" href="#settings" aria-hidden="true" tabindex="-1">#</a>/settings</h2>
 <p><code>/settings</code> opens pi&#39;s settings menu, filtered as you type. Changes are saved to settings.json in the agent folder. Among its entries: Auto-compact, Skill commands, Hide thinking, Steering mode and Follow-up mode, Double-escape action, Tree filter mode, Default project trust, and the theme.</p>

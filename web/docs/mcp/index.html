@@ -46,7 +46,7 @@
     <div class="wrap">
       <a class="brand" href="/">
         <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><path d="M18.5 3 7 18h7.5L12 29l13-16h-7.8z" fill="currentColor"/></svg>
-        Saetta <span class="ver">v0.33.0</span>
+        Saetta <span class="ver">v0.34.0</span>
       </a>
       <nav class="links">
         <button class="icon-btn nav-menu" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav-pages">
@@ -117,6 +117,14 @@
 <tr><td><code>description</code></td><td>both</td><td>a note shown in <code>/mcp</code></td></tr></tbody></table></div>
 <p>Header values resolve <code>$VAR</code>, <code>${VAR}</code> and <code>!command</code> as API keys do (see <a href="/docs/models-and-providers/#api-keys">Models and providers</a>). The legacy SSE transport is not supported. A project <code>mcp.json</code> entry with only <code>enabled</code> or <code>exposure</code> overrides a global server of the same name for that project.</p>
 <p>Over HTTP, as in pi, the agent opens the server&#39;s GET stream once the session starts, so the server can send requests (such as <code>ping</code>) and notifications (such as a changed tool list) at any time. A server that answers the GET with 405 has no such stream. A dropped stream is reopened after the server&#39;s <code>retry</code> delay, or after 1 s doubling up to 30 s, at most 5 times in a row. A response stream that ends before the answer is resumed with <code>Last-Event-ID</code> when the server gave its events ids. Tools a server adds or removes are offered to the model from its next request on.</p>
+<h3 id="servers-from-packages"><a class="anchor" href="#servers-from-packages" aria-hidden="true" tabindex="-1">#</a>Servers from packages</h3>
+<p>A package installed with <code>saetta code install</code> can bring MCP servers in a <code>saetta-plugin.json</code> at its root, in the <code>mcp.json</code> format:</p>
+<div class="code doc-code"><div class="code-head"><span>json</span><button class="copy" type="button">Copy</button></div><pre><code><span class="hljs-punctuation">{</span>
+  <span class="hljs-attr">&quot;mcpServers&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">{</span>
+    <span class="hljs-attr">&quot;search&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">{</span> <span class="hljs-attr">&quot;command&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;./bin/search&quot;</span><span class="hljs-punctuation">,</span> <span class="hljs-attr">&quot;exposure&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;direct&quot;</span> <span class="hljs-punctuation">}</span>
+  <span class="hljs-punctuation">}</span>
+<span class="hljs-punctuation">}</span></code></pre></div>
+<p>A package&#39;s stdio server runs in the package&#39;s folder (a relative <code>cwd</code> starts from there), and a command written as a path (<code>./bin/search</code>) is the package&#39;s file. A project package&#39;s servers start only in a trusted project, and cannot use <code>auth</code>. The package entry in settings.json can keep some servers only: <code>{&quot;source&quot;: &quot;npm:pkg&quot;, &quot;mcpServers&quot;: [&quot;search&quot;]}</code>, or <code>[&quot;!search&quot;]</code> to leave one out, <code>[]</code> for none. A server of the same name in an <code>mcp.json</code> replaces the package&#39;s, and an entry with only <code>enabled</code> or <code>exposure</code> overrides it. <code>/mcp</code> saves its changes to a package&#39;s server that way, in the global <code>mcp.json</code> (the project&#39;s for a project package), and never edits the package. This is Saetta Code&#39;s own: pi&#39;s packages have no MCP servers.</p>
 <h2 id="mcp"><a class="anchor" href="#mcp" aria-hidden="true" tabindex="-1">#</a>/mcp</h2>
 <p><code>/mcp</code> lists the servers with their state (connecting, connected, needs sign-in, failed) and tools. From it you can reconnect a server, enable or disable it, change its exposure, and sign in or out. The change is saved to the <code>mcp.json</code> the server came from, or as a project override.</p>
 <div class="code doc-code"><div class="code-head"><span>text</span><button class="copy" type="button">Copy</button></div><pre><code>/mcp login tracker
@@ -145,7 +153,7 @@
       <p class="doc-edit"><a href="https://github.com/antonellof/saetta/blob/main/docs/mcp.md" rel="noopener">Edit this page on GitHub</a></p>
       <nav class="doc-pager" aria-label="Previous and next"><a class="prev" href="/docs/context-and-skills/"><span>Previous</span>Context and skills</a><a class="next" href="/docs/print-json-rpc/"><span>Next</span>Print, JSON and RPC modes</a></nav>
     </main>
-    <nav class="doc-toc" aria-label="On this page"><p class="ds-title">On this page</p><ul><li class="d2"><a href="#mcpjson">mcp.json</a></li><li class="d2"><a href="#mcp">/mcp</a></li><li class="d2"><a href="#oauth-sign-in">OAuth sign-in</a></li></ul></nav>
+    <nav class="doc-toc" aria-label="On this page"><p class="ds-title">On this page</p><ul><li class="d2"><a href="#mcpjson">mcp.json</a></li><li class="d3"><a href="#servers-from-packages">Servers from packages</a></li><li class="d2"><a href="#mcp">/mcp</a></li><li class="d2"><a href="#oauth-sign-in">OAuth sign-in</a></li></ul></nav>
   </div>
   <div class="ds-scrim" hidden></div>
 

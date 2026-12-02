@@ -5,6 +5,10 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+### Fixed
+
+- Pasting into the inputs of `/model`'s "Add an OpenAI-compatible model" and edit steps (provider name, base URL, API key, model ids) and into the selectors' search fields: the paste was dropped. Line breaks in a paste are removed and a tab becomes four spaces, as in pi.
+
 ## [0.35.0] - 2026-12-02
 
 ### Added

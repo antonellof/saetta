@@ -2067,6 +2067,23 @@ static bool input_key(Input *in, const Key *k) {
         in->cursor += (size_t)n;
         return true;
     }
+    if (k->kind == K_PASTE && k->paste) { // Input.handlePaste: line breaks dropped, a tab as 4 spaces
+        Buf c = {0};
+        for (const char *p = k->paste; *p; p++) {
+            if (*p == '\t') buf_adds(&c, "    ");
+            else if (*p != '\r' && *p != '\n') buf_add(&c, p, 1);
+        }
+        bool changed = c.len > 0;
+        if (changed) {
+            buf_reserve(v, c.len);
+            memmove(v->ptr + in->cursor + c.len, v->ptr + in->cursor, v->len - in->cursor + 1);
+            memcpy(v->ptr + in->cursor, c.ptr, c.len);
+            v->len += c.len;
+            in->cursor += c.len;
+        }
+        buf_free(&c);
+        return changed;
+    }
     if (k->kind == K_BACKSPACE && in->cursor > 0) {
         size_t p = in->cursor - 1;
         while (p > 0 && ((unsigned char)v->ptr[p] & 0xc0) == 0x80) p--;

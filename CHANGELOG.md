@@ -26,7 +26,7 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ### Changed
 
-- DeepSeek-V4.1-Flash reads prompts about 1.56x as fast: the last 19 layers compute only the rows the answer and the next tokens need (each reads layer 20's compressed cache and its own 128-token window), and prompt attention stages each key block once for all 64 heads. The results are the same bits as before, so sessions and checkpoints are unchanged.
+- DeepSeek-V4.1-Flash reads prompts about 1.6x as fast (1.57x at 4K, 1.60x at 16K): the last 19 layers compute only the rows the answer and the next tokens need (each reads layer 20's compressed cache and its own 128-token window), and prompt attention stages each key block once for all 64 heads. The results are the same bits as before, so sessions and checkpoints are unchanged.
 
 ### Measured
 

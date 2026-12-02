@@ -109,7 +109,7 @@
 </ul>
 <h3 id="changed"><a class="anchor" href="#changed" aria-hidden="true" tabindex="-1">#</a>Changed</h3>
 <ul>
-<li>DeepSeek-V4.1-Flash reads prompts about 1.56x as fast: the last 19 layers compute only the rows the answer and the next tokens need (each reads layer 20&#39;s compressed cache and its own 128-token window), and prompt attention stages each key block once for all 64 heads. The results are the same bits as before, so sessions and checkpoints are unchanged.</li>
+<li>DeepSeek-V4.1-Flash reads prompts about 1.6x as fast (1.57x at 4K, 1.60x at 16K): the last 19 layers compute only the rows the answer and the next tokens need (each reads layer 20&#39;s compressed cache and its own 128-token window), and prompt attention stages each key block once for all 64 heads. The results are the same bits as before, so sessions and checkpoints are unchanged.</li>
 </ul>
 <h3 id="measured"><a class="anchor" href="#measured" aria-hidden="true" tabindex="-1">#</a>Measured</h3>
 <ul>

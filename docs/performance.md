@@ -41,7 +41,7 @@ Prompts at 2,200 to 2,400 tokens/s; answers at 78 to 90 (full) and 64 to 93 (Cod
 
 The Coder pack (`deepseek-v41-coder`), Saetta 0.33:
 
-- One prompt read, then decoding: a 4K-token prompt in 3.3 s (1,226 tokens/s), a 16K one in 13.4 s (1,227 tokens/s); then about 36 tokens/s at either length. Saetta 0.32 read them at 788 and 773 tokens/s.
+- One prompt read, then decoding: a 4K-token prompt in 3.3 s (1,226 tokens/s), a 16K one in 13.4 s (1,227 tokens/s); then about 36 tokens/s at either length. Saetta 0.32 read them at 783 and 767 tokens/s (medians of 5 runs), so 1.57x and 1.60x as fast.
 - The 15-turn agent session over HTTP of [Saetta Code as an agent](#saetta-code-as-an-agent) (greedy, 3 runs after a warm-up, all the same session): 132.7 s (173.6 s with Saetta 0.32), against 77.4 s for Qwen3.8-Flash-Next Coder on the same workload (which writes different answers). Most of the gap is still reading the new parts of each prompt, which the Qwen packs read at 2,200 to 2,400 tokens/s.
 - The first request after the server starts reads the Engram table's rows from the SSD: the warm-up session took 251.7 s.
 

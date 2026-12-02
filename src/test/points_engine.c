@@ -415,7 +415,8 @@ static char *body_tool(uint32_t u1) {
 // saetta serve's saves (server_engine_serve_saves): over HTTP, a reply that ends without a tool
 // call saves its conversation with no call from the client, so once the conversation has left
 // memory (a restarted server) the same request restarts from the store and answers the same; a
-// reply that ends in a tool call saves nothing until server_engine_idle_save, which saves it once.
+// reply that ends in a tool call saves nothing until server_engine_idle_save, which saves it (and
+// every other conversation changed since its last save) once.
 TEST(points_engine_serve_saves_at_turn_end) {
     const char *pack = getenv("SAETTA_POINTS_TEST_PACK");
     if (!pack) SKIP("SAETTA_POINTS_TEST_PACK not set (loads a model)");
@@ -441,10 +442,15 @@ TEST(points_engine_serve_saves_at_turn_end) {
     EXPECT(strstr(last_http, "\"finish_reason\":\"tool_calls\"") != NULL);
     server_engine_state_flush(e);
     EXPECT_EQ(count_states(store_root), n0 + 1);
+    // the idle save: the tool call's conversation, and any other changed since its last save (the
+    // earlier tests' in-process conversations, never saved), each once
     EXPECT(server_engine_idle_save(e));
     server_engine_state_flush(e);
-    EXPECT_EQ(count_states(store_root), n0 + 2);
+    size_t n1 = count_states(store_root);
+    EXPECT(n1 >= n0 + 2);
     EXPECT(!server_engine_idle_save(e));
+    server_engine_state_flush(e);
+    EXPECT_EQ(count_states(store_root), n1);
     // three other conversations from 0 in every slot (in process: no serve save)
     char *bX = body(97, NULL, 0, 4), *bY = body(98, NULL, 0, 4), *bZ = body(99, NULL, 0, 4);
     free(chat_s(e, bX, NULL, &r));

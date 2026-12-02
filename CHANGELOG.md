@@ -5,6 +5,15 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+### Added
+
+- The server keeps its conversations across restarts. `saetta serve` (and `saetta start` for Claude Code, pi and opencode) saves a conversation's state to `~/.saetta/state`, as Saetta Code does: when a reply ends without a tool call, 30 s after a reply that ended in one if nothing else came (`SAETTA_STATE_IDLE`), and when the server is stopped. A server started again, or an agent resumed on a new server, continues from the saved state and reads only the new messages. Saetta Code and the server read each other's states; `SAETTA_STATE=0` turns it off.
+- `saetta state` lists the conversations saved on disk by model, with their size and last use; `saetta state clear [<pack>]` removes them.
+
+### Changed
+
+- Stopping the server (`saetta stop`, Ctrl+C, SIGTERM) ends the request in progress, saves the conversations, then exits, within 10 s (`SAETTA_STATE_EXIT_S`); a second Ctrl+C exits at once.
+
 ### Fixed
 
 - Pasting into the inputs of `/model`'s "Add an OpenAI-compatible model" and edit steps (provider name, base URL, API key, model ids) and into the selectors' search fields: the paste was dropped. Line breaks in a paste are removed and a tab becomes four spaces, as in pi.

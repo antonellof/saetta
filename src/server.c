@@ -186,16 +186,15 @@ typedef struct Engine {
     bool pts_fit;
     // saetta serve's saves (server_engine_serve_saves): HTTP has no end of an agent run, so a
     // reply that ends without a tool call (the agent's turn is over) saves its conversation at
-    // once, and one that ends in a tool call, or is cut short, leaves it pending for
-    // server_engine_idle_save (the server idle, or exiting). turn_open: the last request left the
-    // agent's turn open (a tool call: generate_reply; an error: connection).
+    // once; one that ends in a tool call, or is cut short, leaves it for server_engine_idle_save
+    // (the server idle, or exiting), which saves every conversation changed since its last save.
+    // turn_open: the last request left the agent's turn open (a tool call: generate_reply; an
+    // error: connection); idle_pending: some request did since the last idle save.
     // saved_gen[i]: conv_gen[i] at conversation i's last save (saved_set), so an unchanged
     // conversation is not written again.
     bool serve_saves;
     bool turn_open;
     bool idle_pending;
-    size_t idle_conv;
-    uint64_t idle_gen;
     bool saved_set[MAX_CONV];
     uint64_t saved_gen[MAX_CONV];
 } Engine;
@@ -2150,15 +2149,8 @@ static void serve_save(Engine *e, size_t i) {
 // and is saved now; a tool call leaves the conversation pending (the agent sends its result next).
 static void serve_after_reply(Engine *e) {
     if (!e->serve_saves || !e->store) return;
-    size_t i = e->active;
-    if (e->turn_open) {
-        e->idle_pending = true;
-        e->idle_conv = i;
-        e->idle_gen = e->conv_gen[i];
-        return;
-    }
-    if (e->idle_pending && e->idle_conv == i) e->idle_pending = false;
-    serve_save(e, i);
+    if (e->turn_open) e->idle_pending = true; // every changed conversation, at the idle save
+    else serve_save(e, e->active);
 }
 
 void server_engine_serve_saves(Engine *e, bool on) { e->serve_saves = on && e->store; }
@@ -2167,15 +2159,18 @@ bool server_engine_idle_save(Engine *e) {
     if (!e->serve_saves || !e->idle_pending) return false;
     uint64_t t = turn_take(e);
     while (!turn_wait(e, t, 1000)) {}
-    bool saved = false;
-    // only while no other request has used it since (that request saved or left it pending)
-    if (e->idle_pending && e->idle_conv < e->n_conv && e->conv_gen[e->idle_conv] == e->idle_gen) {
-        serve_save(e, e->idle_conv);
-        saved = true;
-    }
+    // every conversation changed since its last save (parallel sessions each left at a tool call),
+    // the active one last so the next request finds it in place
+    size_t saved = 0, act = e->active;
+    for (size_t pass = 0; pass < 2; pass++)
+        for (size_t i = 0; i < e->n_conv; i++) {
+            if ((i == act) != (pass == 1) || (e->saved_set[i] && e->saved_gen[i] == e->conv_gen[i])) continue;
+            serve_save(e, i);
+            saved++;
+        }
     e->idle_pending = false;
     turn_done(e);
-    return saved;
+    return saved > 0;
 }
 
 size_t server_engine_points(const Engine *e, size_t *pos, size_t cap) {
@@ -3181,6 +3176,8 @@ Err server_serve(Arena *arena, const char *dir, uint16_t port, const char *const
         return err;
     }
     serve_state_open(arena, e, version);
+    // a connection gone between poll and accept does not block the loop (and a stop with it)
+    fcntl(ls, F_SETFL, fcntl(ls, F_GETFL) | O_NONBLOCK);
     // SIGTERM (saetta start's stop) and SIGINT: the request in progress ends, the conversations
     // are saved, then the process exits (a second signal, or SAETTA_STATE_EXIT_S, ends it at once)
     serve_exit_s = (unsigned)seconds_of(getenv("SAETTA_STATE_EXIT_S"), 10);
@@ -3208,6 +3205,7 @@ Err server_serve(Arena *arena, const char *dir, uint16_t port, const char *const
             if (errno != EINTR && errno != EAGAIN && errno != ECONNABORTED) dbg("accept: %s\n", err_errno(errno));
             continue;
         }
+        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK); // accept passes the listener's on
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
         Err err = connection(e, fd, true, NULL, NULL);
         if (err) dbg("connection: %s\n", err);

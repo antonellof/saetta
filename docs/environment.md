@@ -46,7 +46,9 @@ Saetta Code reads these variables of pi's as pi does, along with its own.
 | `SAETTA_DURABLE` | `1` | `0` keeps no journal of the run, so an interrupted run cannot be resumed ([Interrupted runs](sessions.md#interrupted-runs)) |
 | `SAETTA_DURABLE_SYNC` | `barrier` | how a journal record reaches the disk before a tool that is never run again starts: `barrier` (F_BARRIERFSYNC), `full` (F_FULLFSYNC), `none` (survives a crash of the process, not a power loss) |
 | `VISUAL`, `EDITOR` | nano | the editor Ctrl+G opens, when settings.json has no `externalEditor` |
-| `SAETTA_STATE` | 1 | `0` turns off the conversation state on disk (`~/.saetta/state`): a resumed session then reads its history again |
+| `SAETTA_STATE` | 1 | `0` turns off the conversation state on disk (`~/.saetta/state`), in Saetta Code and the server: a resumed session then reads its history again ([Sessions](sessions.md#conversations-on-disk)) |
+| `SAETTA_STATE_IDLE` | 30 | the server saves a conversation whose last reply ended in a tool call after this many seconds without a request (`0`: only at turn ends and when it stops) |
+| `SAETTA_STATE_EXIT_S` | 10 | seconds the server has to save when it is stopped before it exits anyway (`0`: no limit) |
 | `SAETTA_AHEAD` | 1 | `0` turns off reading a running command's output into the conversation before the next request ([Sessions](sessions.md)) |
 | `SAETTA_FEED` | 1 | `0` turns off drafting from the files Saetta Code read, edited or wrote ([Sessions](sessions.md)) |
 | `SAETTA_FORK_POINT` | 1 | `0` stops Saetta Code with `--subagents` asking the engine for a checkpoint before each answer, where its subagents' prompts leave the parent's ([Parallel agents](parallel-agents.md)) |

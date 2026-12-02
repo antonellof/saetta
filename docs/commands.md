@@ -12,6 +12,7 @@ Agents and server (<pack> is a download name, such as coder or 27b-turbo, or a f
   code [-p] [-c] [--mode json] [prompt]   Saetta Code, the built-in coding agent (pi-compatible; saetta code --help)
   serve <pack> [--port N] [--lora-modules name=path ...] [--default-chat-template-kwargs JSON]
   monitor | status | stop      live view, state, stop the running server
+  state [clear [<pack>]]       conversations saved on disk (~/.saetta/state), by pack; clear removes them
 
 Models:
   download [name] [--jobs N]   fetch a pack into ~/Models (SAETTA_MODELS); default: what fits this Mac
@@ -35,6 +36,7 @@ Tools:
 | `saetta start code`, `saetta code` | [Saetta Code](saetta-code.md) |
 | `saetta serve <pack>` | [HTTP API](http-api.md) |
 | `saetta monitor`, `status`, `stop` | [monitor, status, stop](server.md) |
+| `saetta state [clear [<pack>]]` | [Sessions](sessions.md#conversations-on-disk), [server](server.md#saetta-state) |
 
 ## Models
 

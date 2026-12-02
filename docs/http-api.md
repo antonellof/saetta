@@ -6,7 +6,7 @@
 SAETTA_CTX=204800 saetta serve coder     # loads in 5 to 10 s, one request at a time, Ctrl-C stops
 ```
 
-The server listens on `127.0.0.1`, port 8080 (`--port N`). Any API key is accepted. One request runs at a time; up to 4 conversations keep their state between turns (`SAETTA_CONVERSATIONS`), so a follow-up turn reads only what is new.
+The server listens on `127.0.0.1`, port 8080 (`--port N`). Any API key is accepted. One request runs at a time; up to 4 conversations keep their state between turns (`SAETTA_CONVERSATIONS`), so a follow-up turn reads only what is new. Conversations are also saved to `~/.saetta/state` and survive a restart of the server ([Sessions](sessions.md#conversations-on-disk)).
 
 ## Endpoints
 

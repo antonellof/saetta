@@ -1,9 +1,10 @@
-# monitor, status, stop
+# monitor, status, stop, state
 
 One Saetta server runs on a Mac at a time. These commands look at it and stop it, whichever way it was started (`saetta serve`, or `saetta start` for an agent).
 
 ```sh
 saetta monitor | status | stop           # live view, state, stop
+saetta state [clear [<pack>]]            # conversations saved on disk
 ```
 
 ## saetta monitor
@@ -37,7 +38,11 @@ saetta: server running, pid <pid>, http://127.0.0.1:8080 (auto)
 
 ## saetta stop
 
-`saetta stop` stops the running server (waiting up to 30 s for it to finish).
+`saetta stop` stops the running server (waiting up to 30 s for it to finish). The request in progress ends and the server saves its conversations before it exits ([Sessions](sessions.md#conversations-on-disk)).
+
+## saetta state
+
+`saetta state` lists the conversations saved on disk (`~/.saetta/state`) by model, with their size and when they were last used; `saetta state clear [<pack>]` removes them (every model's, or one pack's). The folder holds up to 20 GB and drops what has not been used for 7 days on its own.
 
 ## Logs
 

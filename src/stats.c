@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <math.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <time.h>
 #include <unistd.h>
@@ -171,7 +172,10 @@ static void *loop(void *p) {
             lonely_ticks = live == 0 && !busy ? lonely_ticks + 1 : 0;
             if (lonely_ticks >= 10) { // 10 checks, 2 s apart
                 dbg("saetta: no agent session has been alive for 20 s; stopping\n");
-                exit(0);
+                // the server's own stop (server_serve's SIGTERM handler): the request in
+                // progress ends and the conversations are saved before it exits
+                kill(getpid(), SIGTERM);
+                return NULL;
             }
         }
         struct timespec ts = {0, 100 * 1000000};

@@ -20,7 +20,19 @@ saetta code --no-session                  # do not save this one
 
 In the agent, `/resume` opens a picker of earlier sessions, searchable by their messages and names, and `/new` starts a fresh one.
 
+## Conversations on disk
+
 With the model in the agent's process, the engine's state of the conversation (its KV cache and recurrent state) is saved to `~/.saetta/state` in the background at the end of each turn. A session resumed later, or forked from an earlier message with `/fork`, continues from that state instead of reading its whole history again: only the new message is read. A session another terminal joins (`saetta start code` beside a running one) resumes from saved states but does not save its own. The folder keeps up to 20 GB in all and nothing unused for 7 days; states are tied to the pack, the engine build and this Mac, and checked at every read. `SAETTA_STATE=0` turns it off. Not yet for Inkling 2 Mini, DeepSeek-V4.1-Flash or with a LoRA adapter.
+
+The server (`saetta serve`, and `saetta start` for Claude Code, pi or opencode) saves to the same folder, so its conversations survive a restart: an agent started again on a resumed session, or a server stopped and started again, continues from the saved state and reads only the new messages. The HTTP API has no end of a turn of its own, so the server saves a conversation when a reply ends without a tool call (the agent's turn is over), when nothing has come for 30 seconds after a reply that ended in a tool call (`SAETTA_STATE_IDLE`), and when it is stopped (`saetta stop`, Ctrl+C, or `saetta start`'s agent quitting): the request in progress ends, the conversation is saved, and the server exits within 10 seconds (`SAETTA_STATE_EXIT_S`; a second Ctrl+C exits at once). Saetta Code and the server read each other's states. A saved state holds the prompt's tokens, so it holds your conversation: the files are readable by your user only and stay on this Mac. `saetta state` shows what is kept, by model; `saetta state clear` removes everything, `saetta state clear <pack>` one model's.
+
+```sh
+saetta state                 # what is kept, by model
+saetta state clear           # remove every saved conversation
+saetta state clear coder     # only the Coder pack's
+```
+
+## Checkpoints, read-ahead and files
 
 While a conversation is in memory, the engine also keeps checkpoints (message starts at least 1024 tokens apart, plus each request's start; up to 16 for the conversation in use, the recent ones dense and the older ones spaced out, and 3 while another conversation runs: its most recent, its last request's start and its oldest), so a retried turn, an edited message or a `/fork` restarts at the nearest checkpoint instead of reading the history again. In Saetta Code it restarts in the same conversation; over the HTTP API (`saetta serve`, Claude Code, pi, opencode) the request goes to another conversation, which starts from a copy of that history, unless the conversation limit is reached. For Qwen3.8-Flash-Next, Qwen3.8-27B, Inkling 2 Mini (its checkpoints moved down to a multiple of 256 tokens) and DeepSeek-V4.1-Flash (none closer than 33 tokens to a prompt's end). Each checkpoint takes 118 MB (Flash-Next), 157 MB (27B), about 172 MB (Inkling 2 Mini: a copy of its sliding-window rings and conv states) or 10.5 MB (DeepSeek-V4.1-Flash: a copy of its window rings and compressor state) of memory, counted when the context limit is fitted to this Mac; when memory runs short, the checkpoints of conversations not in use go first. A saved state holds the conversation's last two checkpoints (Qwen3.8 only).
 

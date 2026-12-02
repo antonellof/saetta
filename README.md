@@ -143,7 +143,7 @@ saetta code --model myprovider/my-model
 
 ## The agent
 
-pi 1.5.2's tools, system prompt, `AGENTS.md`/`CLAUDE.md`, skills, prompt files, sessions and terminal UI, sharing pi's `~/.pi/agent` setup: each continues the other's sessions. Requests and session files match pi's byte for byte on 63 recorded scenarios, the interactive screens on 82, rpc mode on 12. Not supported: pi's TypeScript extensions, image input.
+pi 1.5.2's tools, system prompt, `AGENTS.md`/`CLAUDE.md`, skills, prompt files, prompt templates, themes, packages, sessions and terminal UI, sharing pi's `~/.pi/agent` setup: each continues the other's sessions. Requests and session files match pi's byte for byte on 63 recorded scenarios, the interactive screens on 82, rpc mode on 12. Not supported: pi's TypeScript extensions, image input.
 
 <p align="center">
   <img src="web/assets/code/tools.png" width="900" alt="Saetta Code fixes parseDuration in src/duration.ts with the edit tool, shows the diff, runs node --test: 5 pass, 0 fail">
@@ -154,6 +154,7 @@ pi 1.5.2's tools, system prompt, `AGENTS.md`/`CLAUDE.md`, skills, prompt files, 
 saetta code -c                          # continue this folder's last session
 saetta code -p "fix the failing test"   # print mode (--mode json, --mode rpc as pi)
 saetta code --subagents                 # up to 3 child agents at once
+saetta code install git:github.com/u/r  # a pi package: skills, prompt templates, themes
 ```
 
 - **Sessions resume instantly**: the engine's state is saved with each session, so `-c`, `/resume` and `/fork` read only what is new ([Sessions](docs/sessions.md)).

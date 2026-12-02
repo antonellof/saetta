@@ -982,7 +982,7 @@ static const char *last_assistant_text(Arena *a, const JValue *msgs) {
 }
 
 // get_commands: the extension commands (Saetta Code's built-in /mcp, as pi's built-in mcp
-// extension registers it), then the skills.
+// extension registers it), the prompt templates, then the skills.
 static JValue *commands_json(Arena *a) {
     JValue *list = json_new(a, J_ARRAY);
     JValue *mcp = json_new(a, J_OBJECT);
@@ -997,6 +997,21 @@ static JValue *commands_json(Arena *a) {
     json_put(a, mcp, S("sourceInfo"), si);
     json_push(a, list, mcp);
     const CodeResources *res = code_resources(R.ops->env(R.h));
+    for (size_t i = 0; res && i < res->nprompts; i++) {
+        const CodePrompt *p = &res->prompts[i];
+        JValue *c = json_new(a, J_OBJECT);
+        json_put(a, c, S("name"), json_string(a, p->name));
+        json_put(a, c, S("description"), json_string(a, p->description));
+        json_put(a, c, S("source"), jstr(a, "prompt"));
+        JValue *s = json_new(a, J_OBJECT);
+        json_put(a, s, S("path"), jstr(a, p->file));
+        if (p->si.source) json_put(a, s, S("source"), jstr(a, p->si.source));
+        if (p->si.scope) json_put(a, s, S("scope"), jstr(a, p->si.scope));
+        if (p->si.origin) json_put(a, s, S("origin"), jstr(a, p->si.origin));
+        if (p->si.base_dir) json_put(a, s, S("baseDir"), jstr(a, p->si.base_dir));
+        json_put(a, c, S("sourceInfo"), s);
+        json_push(a, list, c);
+    }
     for (size_t i = 0; res && i < res->nskills; i++) {
         const CodeSkill *k = &res->skills[i];
         JValue *c = json_new(a, J_OBJECT);

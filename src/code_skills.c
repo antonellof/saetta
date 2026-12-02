@@ -21,8 +21,11 @@
 // across folders, is used), a YAML parse error's own message (a generic one is shown), and the
 // reload box pi draws for the moment a reload takes.
 #include "code_res.h"
+#include "code_pkg.h"
 #include "code_res_ui.h"
+#include "code_tui_theme.h"
 
+#include <dirent.h>
 #include <fnmatch.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -242,7 +245,9 @@ static bool enabled_by_overrides(Arena *a, const char *file, const VecStr *entri
     return on;
 }
 
-// ---- the package manager's skill resolution (resolve) ----------------------------------------------
+// ---- the package manager's resolution (resolve) -----------------------------------------------------
+
+typedef VEC(CodeDiag) VecDiag;
 
 typedef struct {
     const char *path;
@@ -250,6 +255,10 @@ typedef struct {
     bool enabled;
 } Res;
 typedef VEC(Res) VecRes;
+
+// RESOURCE_TYPES, in pi's order
+enum { RT_EXT, RT_SKILLS, RT_PROMPTS, RT_THEMES, RT_N };
+static const char *const RT_NAME[RT_N] = {"extensions", "skills", "prompts", "themes"};
 
 // addResource: the first of a path wins.
 static void add_resource(VecRes *acc, const char *path, CodeSourceInfo meta, bool enabled) {
@@ -259,66 +268,462 @@ static void add_resource(VecRes *acc, const char *path, CodeSourceInfo meta, boo
     vec_push(acc, ((Res){path, meta, enabled}));
 }
 
-// collectFilesFromPaths(paths, "skills")
-static void collect_files(Arena *a, const char *const *paths, size_t n, CodePaths *out) {
+static int cmp_cstr(const void *x, const void *y) { return strcmp(*(const char *const *)x, *(const char *const *)y); }
+
+// readdirSync's entries of dir (name order), without "." and ".."; is_dir / is_file follow links.
+typedef struct {
+    const char *name, *path;
+    bool is_dir, is_file;
+} Dirent;
+typedef VEC(Dirent) VecDirent;
+
+static void read_dir(Arena *a, const char *dir, VecDirent *out) {
+    DIR *d = opendir(dir);
+    if (!d) return;
+    CodePaths names = {0};
+    for (struct dirent *e; (e = readdir(d));)
+        if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) vec_push(&names, arena_strdup(a, e->d_name));
+    closedir(d);
+    qsort(names.ptr, names.len, sizeof *names.ptr, cmp_cstr);
+    for (size_t i = 0; i < names.len; i++) {
+        const char *p = code_path_join(a, dir, names.ptr[i]);
+        struct stat st;
+        if (stat(p, &st)) continue;
+        vec_push(out, ((Dirent){names.ptr[i], p, S_ISDIR(st.st_mode), S_ISREG(st.st_mode)}));
+    }
+    vec_free(&names);
+}
+
+static bool ends_with(const char *s, const char *suffix) {
+    size_t n = strlen(s), k = strlen(suffix);
+    return n >= k && !strcmp(s + n - k, suffix);
+}
+
+// collectFiles(dir, /\.md$/ or /\.json$/): every matching file below dir, hidden entries and
+// node_modules skipped (.gitignore / .ignore / .fdignore rules are not applied).
+static void collect_ext_files(Arena *a, const char *dir, const char *ext, bool recursive, CodePaths *out) {
+    VecDirent es = {0};
+    read_dir(a, dir, &es);
+    for (size_t i = 0; i < es.len; i++) {
+        const Dirent *e = &es.ptr[i];
+        if (e->name[0] == '.' || !strcmp(e->name, "node_modules")) continue;
+        if (e->is_dir && recursive) collect_ext_files(a, e->path, ext, true, out);
+        else if (e->is_file && ends_with(e->name, ext)) vec_push(out, (char *)e->path);
+    }
+    vec_free(&es);
+}
+
+// readPiManifest's extensions (package.json "pi"), or NULL
+static const JValue *pi_manifest(Arena *a, const char *dir) {
+    const JValue *pkg = code_read_json_object(a, code_path_join(a, dir, "package.json"));
+    const JValue *pi = json_get(pkg, "pi");
+    return json_is(pi, J_OBJECT) ? pi : NULL;
+}
+
+// resolveExtensionEntries: package.json pi.extensions that exist, else index.ts, else index.js
+static bool extension_entries(Arena *a, const char *dir, CodePaths *out) {
+    const JValue *ex = json_get(pi_manifest(a, dir), "extensions");
+    size_t before = out->len;
+    for (size_t i = 0; json_is(ex, J_ARRAY) && i < ex->arr.len; i++) {
+        const char *p = json_str(ex->arr.items[i]);
+        if (p && code_path_exists(code_path_resolve(a, dir, p))) vec_push(out, code_path_resolve(a, dir, p));
+    }
+    if (out->len > before) return true;
+    const char *ts = code_path_join(a, dir, "index.ts"), *js = code_path_join(a, dir, "index.js");
+    if (code_path_exists(ts)) vec_push(out, (char *)ts);
+    else if (code_path_exists(js)) vec_push(out, (char *)js);
+    else return false;
+    return true;
+}
+
+// collectAutoExtensionEntries
+static void collect_extensions(Arena *a, const char *dir, CodePaths *out) {
+    if (!code_path_exists(dir) || extension_entries(a, dir, out)) return;
+    VecDirent es = {0};
+    read_dir(a, dir, &es);
+    for (size_t i = 0; i < es.len; i++) {
+        const Dirent *e = &es.ptr[i];
+        if (e->name[0] == '.' || !strcmp(e->name, "node_modules")) continue;
+        if (e->is_file && (ends_with(e->name, ".ts") || ends_with(e->name, ".js"))) vec_push(out, (char *)e->path);
+        else if (e->is_dir) extension_entries(a, e->path, out);
+    }
+    vec_free(&es);
+}
+
+// collectResourceFiles(dir, type)
+static void resource_files(Arena *a, const char *dir, int type, CodePaths *out) {
+    if (type == RT_SKILLS) code_collect_skill_entries(a, dir, false, out);
+    else if (type == RT_EXT) collect_extensions(a, dir, out);
+    else collect_ext_files(a, dir, type == RT_PROMPTS ? ".md" : ".json", true, out);
+}
+
+// collectFilesFromPaths(paths, type)
+static void collect_files(Arena *a, const char *const *paths, size_t n, int type, CodePaths *out) {
     for (size_t i = 0; i < n; i++) {
         if (!code_path_exists(paths[i])) continue;
         if (code_path_isfile(paths[i])) vec_push(out, (char *)paths[i]);
-        else if (code_path_isdir(paths[i])) code_collect_skill_entries(a, paths[i], false, out);
+        else if (code_path_isdir(paths[i])) resource_files(a, paths[i], type, out);
+    }
+}
+
+// applyPatterns for one of the files: includes (all without any), excludes, force-includes,
+// force-excludes.
+static bool patterns_on(Arena *a, const char *f, const Patterns *p, const char *base) {
+    bool on = !p->inc.len || matches_any(a, f, p->inc.ptr, p->inc.len, base);
+    if (on && p->exc.len && matches_any(a, f, p->exc.ptr, p->exc.len, base)) on = false;
+    if (!on && p->force_inc.len && matches_exact(a, f, p->force_inc.ptr, p->force_inc.len, base)) on = true;
+    if (on && p->force_exc.len && matches_exact(a, f, p->force_exc.ptr, p->force_exc.len, base)) on = false;
+    return on;
+}
+
+// applyPatterns' split of a pattern list: every entry is a pattern ("+", "-", "!" or an include)
+static void all_patterns(const VecStr *entries, Patterns *p) {
+    for (size_t i = 0; i < entries->len; i++) {
+        Str e = entries->ptr[i];
+        if (str_starts(e, S("+"))) vec_push(&p->force_inc, str_sub(e, 1, e.len));
+        else if (str_starts(e, S("-"))) vec_push(&p->force_exc, str_sub(e, 1, e.len));
+        else if (str_starts(e, S("!"))) vec_push(&p->exc, str_sub(e, 1, e.len));
+        else vec_push(&p->inc, e);
     }
 }
 
 // resolveLocalEntries: the settings entries of one scope, relative to its folder.
-static void resolve_local(Arena *a, const VecStr *entries, CodeSourceInfo meta, const char *base, const char *home, VecRes *acc) {
+static void resolve_local(Arena *a, const VecStr *entries, int type, CodeSourceInfo meta, const char *base, const char *home, VecRes *acc) {
     if (!entries->len) return;
     VecStr plain = {0};
     Patterns p = {0};
     split_patterns(entries, &p, &plain);
     CodePaths resolved = {0}, files = {0};
     for (size_t i = 0; i < plain.len; i++) vec_push(&resolved, resolve_input(a, arena_strndup(a, plain.ptr[i].ptr, plain.ptr[i].len), base, home));
-    collect_files(a, (const char *const *)resolved.ptr, resolved.len, &files);
-    // applyPatterns: includes (all without any), excludes, force-includes, force-excludes
-    for (size_t i = 0; i < files.len; i++) {
-        const char *f = files.ptr[i];
-        bool on = !p.inc.len || matches_any(a, f, p.inc.ptr, p.inc.len, base);
-        if (on && p.exc.len && matches_any(a, f, p.exc.ptr, p.exc.len, base)) on = false;
-        if (!on && p.force_inc.len && matches_exact(a, f, p.force_inc.ptr, p.force_inc.len, base)) on = true;
-        if (on && p.force_exc.len && matches_exact(a, f, p.force_exc.ptr, p.force_exc.len, base)) on = false;
-        add_resource(acc, f, meta, on);
-    }
+    collect_files(a, (const char *const *)resolved.ptr, resolved.len, type, &files);
+    for (size_t i = 0; i < files.len; i++) add_resource(acc, files.ptr[i], meta, patterns_on(a, files.ptr[i], &p, base));
     vec_free(&plain);
     patterns_free(&p);
     vec_free(&resolved);
     vec_free(&files);
 }
 
+static void add_files(Arena *a, const CodePaths *files, CodeSourceInfo meta, const VecStr *overrides, VecRes *acc) {
+    for (size_t i = 0; i < files->len; i++) add_resource(acc, files->ptr[i], meta, enabled_by_overrides(a, files->ptr[i], overrides, meta.base_dir));
+}
+
 static void add_auto(Arena *a, const char *dir, bool mode_agents, CodeSourceInfo meta, const VecStr *overrides, VecRes *acc) {
     CodePaths files = {0};
     code_collect_skill_entries(a, dir, mode_agents, &files);
-    for (size_t i = 0; i < files.len; i++) add_resource(acc, files.ptr[i], meta, enabled_by_overrides(a, files.ptr[i], overrides, meta.base_dir));
+    add_files(a, &files, meta, overrides, acc);
     vec_free(&files);
 }
 
-// resourcePrecedenceRank: project settings, project auto, user settings, user auto.
+// resourcePrecedenceRank: project settings, project auto, user settings, user auto, packages.
 static int rank(const CodeSourceInfo *m) {
+    if (m->origin && !strcmp(m->origin, "package")) return 4;
     return (!strcmp(m->scope, "project") ? 0 : 2) + (!strcmp(m->source, "local") ? 0 : 1);
 }
 
-// DefaultPackageManager.resolve, the skills: the resources in precedence order, the first of a
-// real path kept.
-static void resolve_skills(Arena *a, const char *cwd, const char *agent_dir, const char *home, bool trusted, const Settings *st,
-                           VecRes *out) {
-    VecRes acc = {0};
-    VecStr g = {0}, p = {0};
-    string_entries(json_get(st->global, "skills"), &g);
-    string_entries(json_get(st->project, "skills"), &p);
+// ---- packages (resolvePackageSources, collectPackageResources) -------------------------------------
+
+// The package's resource lists: saetta-plugin.json (Saetta Code's own manifest: "skills",
+// "prompts", "themes", "extensions"), else package.json's "pi" (readPiManifest). has[type]: the
+// field is an array of strings.
+typedef struct {
+    VecStr list[RT_N];
+    bool has[RT_N], any;
+} Manifest;
+
+static void read_manifest(Arena *a, const char *root, Manifest *m) {
+    *m = (Manifest){0};
+    const JValue *obj = code_read_json_object(a, code_path_join(a, root, "saetta-plugin.json"));
+    if (!obj) obj = pi_manifest(a, root);
+    for (int t = 0; obj && t < RT_N; t++) {
+        const JValue *v = json_get(obj, RT_NAME[t]);
+        if (!json_is(v, J_ARRAY)) continue;
+        bool strings = true;
+        for (size_t i = 0; i < v->arr.len; i++) strings &= json_is(v->arr.items[i], J_STRING);
+        if (!strings) continue;
+        m->has[t] = m->any = true;
+        string_entries(v, &m->list[t]);
+    }
+}
+
+static void manifest_free(Manifest *m) {
+    for (int t = 0; t < RT_N; t++) vec_free(&m->list[t]);
+}
+
+static bool is_override(Str e) { return str_starts(e, S("!")) || str_starts(e, S("+")) || str_starts(e, S("-")); }
+
+// collectFilesFromManifestEntries: the entries that are not overrides, resolved from root, a glob
+// expanded over the package's files.
+static void manifest_files(Arena *a, const VecStr *entries, const char *root, int type, CodePaths *out) {
+    CodePaths paths = {0};
+    for (size_t i = 0; i < entries->len; i++) {
+        Str e = entries->ptr[i];
+        if (is_override(e)) continue;
+        const char *ez = arena_strndup(a, e.ptr, e.len);
+        if (!strpbrk(ez, "*?[{")) {
+            vec_push(&paths, code_path_resolve(a, root, ez));
+            continue;
+        }
+        // expandPackageGlob: the package's files (and folders) matching the pattern
+        CodePaths all = {0};
+        collect_ext_files(a, root, "", true, &all);
+        for (size_t k = 0; k < all.len; k++) {
+            const char *rel = all.ptr[k] + strlen(root) + 1;
+            if (mm(rel, str(ez))) vec_push(&paths, all.ptr[k]);
+            // a folder that matches (skills/*)
+            for (const char *d = code_path_dirname(a, all.ptr[k]); strlen(d) > strlen(root); d = code_path_dirname(a, d))
+                if (mm(d + strlen(root) + 1, str(ez))) {
+                    bool dup = false;
+                    for (size_t j = 0; j < paths.len && !dup; j++) dup = !strcmp(paths.ptr[j], d);
+                    if (!dup) vec_push(&paths, (char *)d);
+                }
+        }
+        vec_free(&all);
+    }
+    collect_files(a, (const char *const *)paths.ptr, paths.len, type, out);
+    vec_free(&paths);
+}
+
+// collectManifestFiles: the files the manifest enables (its overrides applied), else the
+// conventional folder's.
+static void package_all_files(Arena *a, const char *root, const Manifest *m, int type, CodePaths *out) {
+    if (m->has[type] && m->list[type].len) {
+        CodePaths all = {0};
+        manifest_files(a, &m->list[type], root, type, &all);
+        VecStr ov = {0};
+        for (size_t i = 0; i < m->list[type].len; i++)
+            if (is_override(m->list[type].ptr[i])) vec_push(&ov, m->list[type].ptr[i]);
+        Patterns p = {0};
+        all_patterns(&ov, &p);
+        for (size_t i = 0; i < all.len; i++)
+            if (!ov.len || patterns_on(a, all.ptr[i], &p, root)) vec_push(out, all.ptr[i]);
+        patterns_free(&p);
+        vec_free(&ov);
+        vec_free(&all);
+        return;
+    }
+    const char *conv = code_path_join(a, root, RT_NAME[type]);
+    if (code_path_exists(conv)) resource_files(a, conv, type, out);
+}
+
+// collectPackageResources: true when the package has any resource. filter: the settings entry's
+// object form ({source, skills: [...], ..., autoload}), or NULL.
+static bool collect_package(Arena *a, const char *root, const JValue *filter, CodeSourceInfo meta, VecRes acc[RT_N]) {
+    Manifest m;
+    read_manifest(a, root, &m);
+    bool any = false;
+    if (filter) {
+        bool delta = json_is(json_get(filter, "autoload"), J_BOOL) && !json_get(filter, "autoload")->b;
+        for (int t = 0; t < RT_N; t++) {
+            const JValue *pats = json_get(filter, RT_NAME[t]);
+            VecStr user = {0};
+            string_entries(pats, &user);
+            if (delta) {
+                // applyPackageDeltaFilter / applyAutoloadDisabledPatterns: each pattern sets the files it names
+                if (user.len) {
+                    CodePaths all = {0};
+                    package_all_files(a, root, &m, t, &all);
+                    for (size_t i = 0; i < all.len; i++) {
+                        int state = -1;
+                        for (size_t k = 0; k < user.len; k++) {
+                            Str u = user.ptr[k];
+                            bool pre = is_override(u), on = !str_starts(u, S("-")) && !str_starts(u, S("!"));
+                            bool exact = str_starts(u, S("+")) || str_starts(u, S("-"));
+                            Str target = pre ? str_sub(u, 1, u.len) : u;
+                            if (exact ? matches_exact(a, all.ptr[i], &target, 1, root) : matches_any(a, all.ptr[i], &target, 1, root)) state = on;
+                        }
+                        if (state >= 0) add_resource(&acc[t], all.ptr[i], meta, state);
+                    }
+                    vec_free(&all);
+                }
+            } else if (json_is(pats, J_ARRAY)) {
+                // applyPackageFilter: [] disables every file of the type
+                CodePaths all = {0};
+                package_all_files(a, root, &m, t, &all);
+                Patterns p = {0};
+                all_patterns(&user, &p);
+                for (size_t i = 0; i < all.len; i++) add_resource(&acc[t], all.ptr[i], meta, user.len && patterns_on(a, all.ptr[i], &p, root));
+                patterns_free(&p);
+                vec_free(&all);
+            } else {
+                CodePaths all = {0};
+                package_all_files(a, root, &m, t, &all);
+                for (size_t i = 0; i < all.len; i++) add_resource(&acc[t], all.ptr[i], meta, true);
+                vec_free(&all);
+            }
+            vec_free(&user);
+        }
+        manifest_free(&m);
+        return true;
+    }
+    for (int t = 0; t < RT_N; t++) {
+        if (m.any && !m.has[t]) continue;
+        CodePaths all = {0};
+        if (m.any) {
+            // addManifestEntries: the listed files the manifest's overrides keep
+            package_all_files(a, root, &m, t, &all);
+            any = true;
+        } else {
+            const char *conv = code_path_join(a, root, RT_NAME[t]);
+            if (code_path_exists(conv)) {
+                resource_files(a, conv, t, &all);
+                any = true;
+            }
+        }
+        for (size_t i = 0; i < all.len; i++) add_resource(&acc[t], all.ptr[i], meta, true);
+        vec_free(&all);
+    }
+    manifest_free(&m);
+    return any || m.any;
+}
+
+typedef VEC(CodePkgMcp) VecPkgMcp;
+
+// a package's MCP servers (saetta-plugin.json "mcpServers"), once per manifest
+static void add_pkg_mcp(Arena *a, const char *root, const char *source, bool project, const JValue *filter, VecPkgMcp *out) {
+    const char *manifest = code_path_join(a, root, "saetta-plugin.json");
+    const JValue *obj = code_read_json_object(a, manifest);
+    if (!json_is(json_get(obj, "mcpServers"), J_OBJECT)) return;
+    for (size_t i = 0; i < out->len; i++)
+        if (!strcmp(out->ptr[i].manifest, manifest)) return;
+    CodePkgMcp m = {.manifest = manifest, .root = root, .source = source, .project = project};
+    const JValue *f = json_get(filter, "mcpServers");
+    if (json_is(f, J_ARRAY)) {
+        const char **names = ARENA_ARRAY(a, const char *, f->arr.len + 1);
+        for (size_t i = 0; i < f->arr.len; i++)
+            if (json_str(f->arr.items[i])) names[m.nfilter++] = json_str(f->arr.items[i]);
+        m.filter = names;
+        m.filtered = true;
+    }
+    vec_push(out, m);
+}
+
+typedef struct {
+    const JValue *pkg;
+    bool project;
+} PkgEntry;
+typedef VEC(PkgEntry) VecPkgEntry;
+
+static const char *pkg_source(const JValue *pkg) {
+    return json_is(pkg, J_STRING) ? json_str(pkg) : json_str(json_get(pkg, "source"));
+}
+
+static bool autoload_off(const JValue *pkg) {
+    const JValue *v = json_get(pkg, "autoload");
+    return json_is(pkg, J_OBJECT) && json_is(v, J_BOOL) && !v->b;
+}
+
+// resolve's packages: project entries first, deduplicated by identity (the project's wins, an
+// autoload:false project entry is a delta over the user's), each installed when missing, then
+// its resources collected.
+static void resolve_packages(Arena *a, const CodeEnv *env, const char *cwd, const char *agent_dir, const char *home, const Settings *st,
+                             VecRes acc[RT_N], VecDiag *diags, VecPkgMcp *mcp) {
+    VecPkgEntry all = {0}, list = {0};
+    CodePaths ids = {0}, list_ids = {0};
+    for (int p = 1; p >= 0; p--) {
+        const JValue *arr = json_get(p ? st->project : st->global, "packages");
+        for (size_t i = 0; json_is(arr, J_ARRAY) && i < arr->arr.len; i++)
+            if (pkg_source(arr->arr.items[i])) vec_push(&all, ((PkgEntry){arr->arr.items[i], p == 1}));
+    }
     const char *project_base = code_path_join(a, cwd, ".pi");
-    resolve_local(a, &p, (CodeSourceInfo){"local", "project", "top-level", NULL}, project_base, home, &acc);
-    resolve_local(a, &g, (CodeSourceInfo){"local", "user", "top-level", NULL}, agent_dir, home, &acc);
+    for (size_t i = 0; i < all.len; i++) {
+        PkgSource s = code_pkg_parse(a, pkg_source(all.ptr[i].pkg));
+        char *id = (char *)code_pkg_identity(a, &s, all.ptr[i].project ? project_base : agent_dir, home);
+        vec_push(&ids, id);
+        ptrdiff_t seen = -1;
+        for (size_t k = 0; k < list.len && seen < 0; k++)
+            if (!strcmp(list_ids.ptr[k], id)) seen = (ptrdiff_t)k;
+        if (seen < 0) {
+            vec_push(&list, all.ptr[i]);
+            vec_push(&list_ids, id);
+        } else if (list.ptr[seen].project && !all.ptr[i].project) {
+            if (autoload_off(list.ptr[seen].pkg)) {
+                vec_push(&list, all.ptr[i]);
+                vec_push(&list_ids, id);
+            }
+        } else if (all.ptr[i].project) list.ptr[seen] = all.ptr[i];
+    }
+    for (size_t i = 0; i < list.len; i++) {
+        const PkgEntry *e = &list.ptr[i];
+        const char *src = pkg_source(e->pkg);
+        const JValue *filter = json_is(e->pkg, J_OBJECT) ? e->pkg : NULL;
+        // findAutoloadDeltaBase: an autoload:false project entry resolves to the user's package
+        const char *rsrc = src;
+        bool rproject = e->project;
+        if (e->project && autoload_off(e->pkg))
+            for (size_t k = 0; k < list.len; k++)
+                if (!list.ptr[k].project && !strcmp(list_ids.ptr[k], list_ids.ptr[i])) {
+                    rsrc = pkg_source(list.ptr[k].pkg);
+                    rproject = false;
+                    break;
+                }
+        PkgSource s = code_pkg_parse(a, rsrc);
+        CodeSourceInfo meta = {src, e->project ? "project" : "user", "package", NULL};
+        if (s.type == PKG_LOCAL) {
+            const char *p = code_pkg_install_path(a, env, &s, rproject);
+            if (!code_path_exists(p)) continue;
+            if (code_path_isfile(p)) {
+                meta.base_dir = code_path_dirname(a, p);
+                add_resource(&acc[RT_EXT], p, meta, true);
+            } else if (code_path_isdir(p)) {
+                meta.base_dir = p;
+                add_pkg_mcp(a, p, src, e->project, filter, mcp);
+                if (!collect_package(a, p, filter, meta, acc) && !code_path_isfile(code_path_join(a, p, "saetta-plugin.json")))
+                    add_resource(&acc[RT_EXT], p, meta, true);
+            }
+            continue;
+        }
+        const char *dir = code_pkg_install_path(a, env, &s, rproject);
+        if (!dir) continue;
+        bool need = !code_path_exists(dir);
+        if (!need && s.type == PKG_NPM && s.pinned) {
+            // installedNpmMatchesConfiguredVersion, for an exact version
+            const JValue *pj = code_read_json_object(a, code_path_join(a, dir, "package.json"));
+            const char *v = json_str(json_get(pj, "version")), *want = s.version + (s.version[0] == 'v' || s.version[0] == '=');
+            need = !v || strcmp(v, want);
+        }
+        if (need) {
+            const char *why = NULL;
+            if (code_pkg_offline()) continue;
+            if (!code_pkg_install_missing(a, env, &s, rproject, &why)) {
+                vec_push(diags, ((CodeDiag){.type = "warning", .message = why ? why : "install failed", .path = rsrc}));
+                continue;
+            }
+            dir = code_pkg_install_path(a, env, &s, rproject);
+        }
+        meta.base_dir = dir;
+        add_pkg_mcp(a, dir, src, e->project, filter, mcp);
+        collect_package(a, dir, filter, meta, acc);
+    }
+    vec_free(&all);
+    vec_free(&list);
+    vec_free(&ids);
+    vec_free(&list_ids);
+}
+
+// DefaultPackageManager.resolve: every type's resources in precedence order, the first of a real
+// path kept. Packages first (installed when missing), then each scope's settings entries, then
+// the folders found by convention.
+static void resolve_all(Arena *a, const CodeEnv *env, const char *cwd, const char *agent_dir, const char *home, bool trusted,
+                        const Settings *st, VecRes out[RT_N], VecDiag *pkg_diags, VecPkgMcp *mcp) {
+    VecRes acc[RT_N] = {0};
+    resolve_packages(a, env, cwd, agent_dir, home, st, acc, pkg_diags, mcp);
+    const char *project_base = code_path_join(a, cwd, ".pi");
+    VecStr g[RT_N] = {0}, p[RT_N] = {0};
+    for (int t = 0; t < RT_N; t++) {
+        string_entries(json_get(st->global, RT_NAME[t]), &g[t]);
+        string_entries(json_get(st->project, RT_NAME[t]), &p[t]);
+        resolve_local(a, &p[t], t, (CodeSourceInfo){"local", "project", "top-level", NULL}, project_base, home, &acc[t]);
+        resolve_local(a, &g[t], t, (CodeSourceInfo){"local", "user", "top-level", NULL}, agent_dir, home, &acc[t]);
+    }
     // addAutoDiscoveredResources
+    CodeSourceInfo pmeta = {"auto", "project", "top-level", project_base}, umeta = {"auto", "user", "top-level", agent_dir};
     const char *user_agents = code_path_join(a, home, ".agents/skills");
-    if (trusted) add_auto(a, code_path_join(a, project_base, "skills"), false, (CodeSourceInfo){"auto", "project", "top-level", project_base}, &p, &acc);
     if (trusted) {
+        CodePaths ex = {0};
+        collect_extensions(a, code_path_join(a, project_base, "extensions"), &ex);
+        add_files(a, &ex, pmeta, &p[RT_EXT], &acc[RT_EXT]);
+        vec_free(&ex);
+        add_auto(a, code_path_join(a, project_base, "skills"), false, pmeta, &p[RT_SKILLS], &acc[RT_SKILLS]);
         // collectAncestorAgentsSkillDirs: cwd up to the git repository's root (or /)
         const char *git_root = NULL;
         for (const char *d = cwd;;) {
@@ -334,43 +739,64 @@ static void resolve_skills(Arena *a, const char *cwd, const char *agent_dir, con
             const char *sd = code_path_join(a, d, ".agents/skills");
             if (strcmp(sd, user_agents)) {
                 const char *base = code_path_dirname(a, sd);
-                add_auto(a, sd, true, (CodeSourceInfo){"auto", "project", "top-level", base}, &p, &acc);
+                add_auto(a, sd, true, (CodeSourceInfo){"auto", "project", "top-level", base}, &p[RT_SKILLS], &acc[RT_SKILLS]);
             }
             if (git_root && !strcmp(d, git_root)) break;
             const char *up = code_path_dirname(a, d);
             if (!strcmp(up, d)) break;
             d = up;
         }
+        CodePaths pr = {0}, th = {0};
+        collect_ext_files(a, code_path_join(a, project_base, "prompts"), ".md", false, &pr);
+        add_files(a, &pr, pmeta, &p[RT_PROMPTS], &acc[RT_PROMPTS]);
+        collect_ext_files(a, code_path_join(a, project_base, "themes"), ".json", false, &th);
+        add_files(a, &th, pmeta, &p[RT_THEMES], &acc[RT_THEMES]);
+        vec_free(&pr);
+        vec_free(&th);
     }
-    add_auto(a, code_path_join(a, agent_dir, "skills"), false, (CodeSourceInfo){"auto", "user", "top-level", agent_dir}, &g, &acc);
-    add_auto(a, user_agents, true, (CodeSourceInfo){"auto", "user", "top-level", code_path_dirname(a, user_agents)}, &g, &acc);
+    {
+        CodePaths ex = {0}, pr = {0}, th = {0};
+        collect_extensions(a, code_path_join(a, agent_dir, "extensions"), &ex);
+        add_files(a, &ex, umeta, &g[RT_EXT], &acc[RT_EXT]);
+        add_auto(a, code_path_join(a, agent_dir, "skills"), false, umeta, &g[RT_SKILLS], &acc[RT_SKILLS]);
+        add_auto(a, user_agents, true, (CodeSourceInfo){"auto", "user", "top-level", code_path_dirname(a, user_agents)}, &g[RT_SKILLS],
+                 &acc[RT_SKILLS]);
+        collect_ext_files(a, code_path_join(a, agent_dir, "prompts"), ".md", false, &pr);
+        add_files(a, &pr, umeta, &g[RT_PROMPTS], &acc[RT_PROMPTS]);
+        collect_ext_files(a, code_path_join(a, agent_dir, "themes"), ".json", false, &th);
+        add_files(a, &th, umeta, &g[RT_THEMES], &acc[RT_THEMES]);
+        vec_free(&ex);
+        vec_free(&pr);
+        vec_free(&th);
+    }
     // toResolvedPaths: a stable sort by rank, then the first of each real path
-    Res *v = acc.ptr;
-    for (size_t i = 1; i < acc.len; i++) // insertion sort keeps the order of equal ranks
-        for (size_t k = i; k > 0 && rank(&v[k - 1].meta) > rank(&v[k].meta); k--) {
-            Res t = v[k];
-            v[k] = v[k - 1];
-            v[k - 1] = t;
+    for (int t = 0; t < RT_N; t++) {
+        Res *v = acc[t].ptr;
+        for (size_t i = 1; i < acc[t].len; i++) // insertion sort keeps the order of equal ranks
+            for (size_t k = i; k > 0 && rank(&v[k - 1].meta) > rank(&v[k].meta); k--) {
+                Res tmp = v[k];
+                v[k] = v[k - 1];
+                v[k - 1] = tmp;
+            }
+        CodePaths seen = {0};
+        for (size_t i = 0; i < acc[t].len; i++) {
+            char *key = path_key(a, v[i].path);
+            bool dup = false;
+            for (size_t k = 0; k < seen.len && !dup; k++) dup = !strcmp(seen.ptr[k], key);
+            if (dup) continue;
+            vec_push(&seen, key);
+            vec_push(&out[t], v[i]);
         }
-    CodePaths seen = {0};
-    for (size_t i = 0; i < acc.len; i++) {
-        char *key = path_key(a, v[i].path);
-        bool dup = false;
-        for (size_t k = 0; k < seen.len && !dup; k++) dup = !strcmp(seen.ptr[k], key);
-        if (dup) continue;
-        vec_push(&seen, key);
-        vec_push(out, v[i]);
+        vec_free(&seen);
+        vec_free(&acc[t]);
+        vec_free(&g[t]);
+        vec_free(&p[t]);
     }
-    vec_free(&seen);
-    vec_free(&acc);
-    vec_free(&g);
-    vec_free(&p);
 }
 
 // ---- loading the skills (skills.ts loadSkills, includeDefaults false) -----------------------------
 
 typedef VEC(CodeSkill) VecSkill;
-typedef VEC(CodeDiag) VecDiag;
 
 static void diag(Arena *a, VecDiag *d, const char *type, const char *message, const char *path) {
     vec_push(d, ((CodeDiag){.type = type, .message = arena_strdup(a, message), .path = path}));
@@ -481,15 +907,265 @@ static CodeSourceInfo source_for(Arena *a, const CodeSkill *s, const VecRes *met
     return s->si;
 }
 
-// resource-loader.ts reload, the skills and the context files.
+// ---- prompt templates (prompt-templates.ts) ----------------------------------------------------------
+
+static bool g_no_prompts;
+static const char *const *g_prompt_paths;
+static size_t g_nprompt_paths;
+
+void code_prompts_options(bool no_prompts, const char *const *paths, size_t n) {
+    g_no_prompts = no_prompts;
+    g_prompt_paths = paths;
+    g_nprompt_paths = n;
+}
+
+typedef VEC(CodePrompt) VecPrompt;
+
+// The first n code points of s (String.prototype.slice on text that is mostly BMP).
+static Str first_chars(Str s, size_t n, bool *cut) {
+    size_t i = 0, k = 0;
+    while (i < s.len && k < n) {
+        unsigned char c = (unsigned char)s.ptr[i];
+        i += c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+        k++;
+    }
+    if (i > s.len) i = s.len;
+    *cut = i < s.len;
+    return str_sub(s, 0, i);
+}
+
+// loadTemplateFromFile
+static void load_prompt_file(Arena *a, const char *path, CodeSourceInfo si, VecPrompt *out, VecDiag *d) {
+    Str content, body;
+    CodeFrontmatter fm;
+    if (!code_read_text(a, path, &content)) {
+        vec_push(d, ((CodeDiag){.type = "warning", .message = "failed to read prompt template file", .path = path}));
+        return;
+    }
+    if (!code_frontmatter(a, content, &fm) || !code_frontmatter_body(a, content, &body)) {
+        vec_push(d, ((CodeDiag){.type = "warning", .message = "failed to parse prompt template file", .path = path}));
+        return;
+    }
+    const char *base = code_path_basename(path);
+    size_t bl = strlen(base);
+    Str name = str_n(base, bl >= 3 && !strcmp(base + bl - 3, ".md") ? bl - 3 : bl);
+    Str description = fm.has_description ? fm.description : S("");
+    if (!description.len) {
+        // the first line that is not blank, its first 60 characters
+        for (size_t i = 0; i <= body.len;) {
+            size_t e = i;
+            while (e < body.len && body.ptr[e] != '\n') e++;
+            Str line = str_sub(body, i, e);
+            if (!code_js_blank(line)) {
+                bool cut;
+                Str head = first_chars(line, 60, &cut);
+                description = cut ? str(arena_printf(a, "%.*s...", (int)head.len, head.ptr)) : head;
+                break;
+            }
+            i = e + 1;
+        }
+    }
+    vec_push(out, ((CodePrompt){.name = str(arena_strndup(a, name.ptr, name.len)), .description = description,
+                                .argument_hint = fm.has_argument_hint ? fm.argument_hint : S(""), .content = body, .file = path, .si = si}));
+}
+
+// loadPromptTemplates({includeDefaults: false, promptPaths}): a folder's top-level .md files, or
+// a .md file; each with the resolved resource's source, else a local one.
+static void load_prompts(Arena *a, const CodePaths *paths, const VecRes *meta, VecPrompt *out, VecDiag *d) {
+    for (size_t i = 0; i < paths->len; i++) {
+        const char *p = paths->ptr[i];
+        if (!code_path_exists(p)) continue;
+        CodePaths files = {0};
+        if (code_path_isdir(p)) collect_ext_files(a, p, ".md", false, &files);
+        else if (code_path_isfile(p) && ends_with(p, ".md")) vec_push(&files, (char *)p);
+        for (size_t k = 0; k < files.len; k++) {
+            CodeSourceInfo si = {"local", NULL, "top-level", code_path_dirname(a, files.ptr[k])};
+            for (size_t m = 0; m < meta->len; m++)
+                if (!strcmp(meta->ptr[m].path, files.ptr[k]) || code_path_within(meta->ptr[m].path, files.ptr[k])) {
+                    si = meta->ptr[m].meta;
+                    break;
+                }
+            load_prompt_file(a, files.ptr[k], si, out, d);
+        }
+        vec_free(&files);
+    }
+}
+
+// parseCommandArgs: whitespace-separated, '...' and "..." quoted (\" inside); an unterminated
+// quote makes its quote character an ordinary one.
+void code_prompt_args(Arena *a, Str s, VecStr *out) {
+    Buf cur = {0};
+    bool has = false;
+    char in_quote = 0;
+    size_t quote_start = 0;
+    for (size_t i = 0; i < s.len; i++) {
+        char c = s.ptr[i];
+        if (in_quote) {
+            if (c == '\\' && i + 1 < s.len && s.ptr[i + 1] == in_quote) {
+                buf_addc(&cur, in_quote);
+                i++;
+            } else if (c == in_quote) in_quote = 0;
+            else buf_addc(&cur, c);
+        } else if ((c == '"' || c == '\'') && !has) {
+            in_quote = c;
+            quote_start = i;
+            has = true;
+        } else if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v') {
+            if (has) {
+                vec_push(out, str(arena_strndup(a, cur.ptr ? cur.ptr : "", cur.len)));
+                cur.len = 0;
+                has = false;
+            }
+        } else {
+            buf_addc(&cur, c);
+            has = true;
+        }
+        if (in_quote && i == s.len - 1) {
+            in_quote = 0;
+            cur.len = 0;
+            buf_addc(&cur, s.ptr[quote_start]);
+            i = quote_start;
+        }
+    }
+    if (has) vec_push(out, str(arena_strndup(a, cur.ptr ? cur.ptr : "", cur.len)));
+    buf_free(&cur);
+}
+
+static void join_args(Buf *b, const Str *args, size_t from, size_t to) {
+    for (size_t i = from; i < to; i++) {
+        if (i > from) buf_addc(b, ' ');
+        buf_addstr(b, args[i]);
+    }
+}
+
+static bool digits(Str s, size_t i, size_t *end) {
+    size_t k = i;
+    while (k < s.len && s.ptr[k] >= '0' && s.ptr[k] <= '9') k++;
+    *end = k;
+    return k > i;
+}
+
+static size_t num(Str s, size_t from, size_t to) {
+    size_t v = 0;
+    for (size_t i = from; i < to; i++) v = v * 10 + (size_t)(s.ptr[i] - '0');
+    return v;
+}
+
+// substituteArgs: ${N:-default}, ${@:-default}, ${ARGUMENTS:-default}, ${@:N}, ${@:N:L}, $ARGUMENTS,
+// $@, $N (one-based).
+Str code_prompt_substitute(Arena *a, Str c, const Str *args, size_t n) {
+    Buf b = {0};
+    for (size_t i = 0; i < c.len;) {
+        if (c.ptr[i] != '$' || i + 1 >= c.len) {
+            buf_addc(&b, c.ptr[i++]);
+            continue;
+        }
+        size_t j = i + 1, e;
+        if (c.ptr[j] == '{') {
+            size_t k = j + 1;
+            // \$\{(\d+|ARGUMENTS|@):-([^}]*)\}
+            size_t tend = 0;
+            int kind = 0; // 1 number, 2 all
+            if (digits(c, k, &e)) tend = e, kind = 1;
+            else if (str_starts(str_sub(c, k, c.len), S("ARGUMENTS"))) tend = k + 9, kind = 2;
+            else if (k < c.len && c.ptr[k] == '@') tend = k + 1, kind = 2;
+            if (kind && tend + 1 < c.len && c.ptr[tend] == ':' && c.ptr[tend + 1] == '-') {
+                size_t d0 = tend + 2, d1 = d0;
+                while (d1 < c.len && c.ptr[d1] != '}') d1++;
+                if (d1 < c.len) {
+                    Buf v = {0};
+                    if (kind == 2) join_args(&v, args, 0, n);
+                    else {
+                        size_t idx = num(c, k, tend);
+                        if (idx >= 1 && idx <= n) buf_addstr(&v, args[idx - 1]);
+                    }
+                    if (v.len) buf_addstr(&b, buf_str(&v));
+                    else buf_addstr(&b, str_sub(c, d0, d1));
+                    buf_free(&v);
+                    i = d1 + 1;
+                    continue;
+                }
+            }
+            // \$\{@:(\d+)(?::(\d+))?\}
+            if (k + 1 < c.len && c.ptr[k] == '@' && c.ptr[k + 1] == ':' && digits(c, k + 2, &e)) {
+                size_t start = num(c, k + 2, e);
+                size_t len = SIZE_MAX, e2 = e;
+                bool ok = false;
+                if (e < c.len && c.ptr[e] == '}') ok = true, e2 = e;
+                else if (e + 1 < c.len && c.ptr[e] == ':' && digits(c, e + 1, &e2) && e2 < c.len && c.ptr[e2] == '}') {
+                    len = num(c, e + 1, e2);
+                    ok = true;
+                }
+                if (ok) {
+                    size_t s0 = start ? start - 1 : 0;
+                    if (s0 > n) s0 = n;
+                    size_t s1 = len == SIZE_MAX || s0 + len > n ? n : s0 + len;
+                    join_args(&b, args, s0, s1);
+                    i = e2 + 1;
+                    continue;
+                }
+            }
+            buf_addc(&b, c.ptr[i++]);
+            continue;
+        }
+        // \$(ARGUMENTS|@|\d+)
+        if (str_starts(str_sub(c, j, c.len), S("ARGUMENTS"))) {
+            join_args(&b, args, 0, n);
+            i = j + 9;
+        } else if (c.ptr[j] == '@') {
+            join_args(&b, args, 0, n);
+            i = j + 1;
+        } else if (digits(c, j, &e)) {
+            size_t idx = num(c, j, e);
+            if (idx >= 1 && idx <= n) buf_addstr(&b, args[idx - 1]);
+            i = e;
+        } else buf_addc(&b, c.ptr[i++]);
+    }
+    Str r = str(arena_strndup(a, b.ptr ? b.ptr : "", b.len));
+    buf_free(&b);
+    return r;
+}
+
+// expandPromptTemplate: "/name args" (^\/([^\s]+)(?:\s+([\s\S]*))?$) as the template's body
+static const char *prompt_expand(Arena *a, const CodeEnv *env, const char *text) {
+    if (text[0] != '/') return text;
+    const char *p = text + 1;
+    size_t nl = strcspn(p, " \t\n\r\f\v");
+    if (!nl) return text;
+    Str name = str_n(p, nl), rest = S("");
+    if (p[nl]) {
+        const char *q = p + nl;
+        while (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r' || *q == '\f' || *q == '\v') q++;
+        rest = str(q);
+    }
+    const CodeResources *res = code_resources(env);
+    for (size_t i = 0; i < res->nprompts; i++) {
+        if (!str_eq(res->prompts[i].name, name)) continue;
+        VecStr args = {0};
+        code_prompt_args(a, rest, &args);
+        Str out = code_prompt_substitute(a, res->prompts[i].content, args.ptr, args.len);
+        vec_free(&args);
+        return str_z(a, out);
+    }
+    return text;
+}
+
+// resource-loader.ts reload: the skills, prompt templates, themes, extensions and context files.
 static void load_all(Arena *a, const CodeEnv *env, CodeResources *res) {
     const char *cwd = code_path_resolve(a, "/", env->cwd);
     const char *agent_dir = code_path_resolve(a, cwd, env->agent_dir);
     const char *home = env->home;
     bool trusted = code_trust_trusted(env);
     Settings st = load_settings(a, cwd, agent_dir, trusted);
-    VecRes resolved = {0};
-    resolve_skills(a, cwd, agent_dir, home, trusted, &st, &resolved);
+    VecRes all[RT_N] = {0};
+    VecDiag pkg_diags = {0};
+    VecPkgMcp pkg_mcp = {0};
+    resolve_all(a, env, cwd, agent_dir, home, trusted, &st, all, &pkg_diags, &pkg_mcp);
+    res->npkg_mcp = pkg_mcp.len;
+    res->pkg_mcp = ARENA_ARRAY(a, CodePkgMcp, pkg_mcp.len + 1);
+    for (size_t i = 0; i < pkg_mcp.len; i++) res->pkg_mcp[i] = pkg_mcp.ptr[i];
+    vec_free(&pkg_mcp);
+    VecRes resolved = all[RT_SKILLS];
     // mergePaths(enabled, --skill paths): resolved, the first of a real path
     CodePaths paths = {0}, keys = {0};
     for (size_t pass = 0; pass < 2; pass++) {
@@ -526,6 +1202,70 @@ static void load_all(Arena *a, const CodeEnv *env, CodeResources *res) {
     res->diags = ARENA_ARRAY(a, CodeDiag, res->ndiags + 1);
     for (size_t i = 0; i < l.diags.len; i++) res->diags[i] = l.diags.ptr[i];
     for (size_t i = 0; i < l.collisions.len; i++) res->diags[l.diags.len + i] = l.collisions.ptr[i];
+    // prompt templates: the enabled ones, then the --prompt-template paths (mergePaths)
+    {
+        CodePaths pp = {0}, pk = {0};
+        for (size_t pass = 0; pass < 2; pass++) {
+            size_t n = pass ? g_nprompt_paths : (g_no_prompts ? 0 : all[RT_PROMPTS].len);
+            for (size_t i = 0; i < n; i++) {
+                if (!pass && !all[RT_PROMPTS].ptr[i].enabled) continue;
+                const char *p = pass ? resolve_input(a, g_prompt_paths[i], cwd, home) : all[RT_PROMPTS].ptr[i].path;
+                char *key = path_key(a, p);
+                bool dup = false;
+                for (size_t k = 0; k < pk.len && !dup; k++) dup = !strcmp(pk.ptr[k], key);
+                if (dup) continue;
+                vec_push(&pk, key);
+                vec_push(&pp, (char *)p);
+            }
+        }
+        VecPrompt pr = {0};
+        VecDiag pd = {0};
+        load_prompts(a, &pp, &all[RT_PROMPTS], &pr, &pd);
+        // dedupePrompts: the first of a name wins
+        res->prompts = ARENA_ARRAY(a, CodePrompt, pr.len + 1);
+        for (size_t i = 0; i < pr.len; i++) {
+            const CodePrompt *winner = NULL;
+            for (size_t k = 0; k < res->nprompts && !winner; k++)
+                if (str_eq(res->prompts[k].name, pr.ptr[i].name)) winner = &res->prompts[k];
+            if (winner)
+                vec_push(&pd, ((CodeDiag){.type = "collision",
+                                          .message = arena_printf(a, "name \"/%.*s\" collision", (int)pr.ptr[i].name.len, pr.ptr[i].name.ptr),
+                                          .path = pr.ptr[i].file, .name = pr.ptr[i].name, .winner = winner->file, .loser = pr.ptr[i].file}));
+            else res->prompts[res->nprompts++] = pr.ptr[i];
+        }
+        res->nprompt_diags = pd.len;
+        res->prompt_diags = ARENA_ARRAY(a, CodeDiag, pd.len + 1);
+        for (size_t i = 0; i < pd.len; i++) res->prompt_diags[i] = pd.ptr[i];
+        vec_free(&pr);
+        vec_free(&pd);
+        vec_free(&pp);
+        vec_free(&pk);
+    }
+    // themes and extensions: the enabled files
+    for (int t = RT_EXT; t <= RT_THEMES; t += RT_THEMES - RT_EXT) {
+        CodeResFile *v = ARENA_ARRAY(a, CodeResFile, all[t].len + 1);
+        size_t n = 0;
+        for (size_t i = 0; i < all[t].len; i++)
+            if (all[t].ptr[i].enabled) v[n++] = (CodeResFile){all[t].ptr[i].path, all[t].ptr[i].meta};
+        if (t == RT_EXT) res->extensions = v, res->nextensions = n;
+        else res->themes = v, res->nthemes = n;
+    }
+    // the theme files, by their "name" (code_tui_theme.c: /theme and settings "theme")
+    {
+        const char **names = ARENA_ARRAY(a, const char *, res->nthemes + 1), **tpaths = ARENA_ARRAY(a, const char *, res->nthemes + 1);
+        size_t n = 0;
+        for (size_t i = 0; i < res->nthemes; i++) {
+            char *nm = theme_file_name(res->themes[i].path);
+            if (!nm) continue;
+            names[n] = arena_strdup(a, nm);
+            tpaths[n++] = res->themes[i].path;
+            free(nm);
+        }
+        theme_set_files(names, tpaths, n);
+    }
+    res->npackage_diags = pkg_diags.len;
+    res->package_diags = ARENA_ARRAY(a, CodeDiag, pkg_diags.len + 1);
+    for (size_t i = 0; i < pkg_diags.len; i++) res->package_diags[i] = pkg_diags.ptr[i];
     res->context = (CodePaths){0};
     code_prompt_context_paths(a, env, trusted, &res->context);
     res->loaded = true;
@@ -535,7 +1275,8 @@ static void load_all(Arena *a, const CodeEnv *env, CodeResources *res) {
     vec_free(&l.reals);
     vec_free(&paths);
     vec_free(&keys);
-    vec_free(&resolved);
+    for (int t = 0; t < RT_N; t++) vec_free(&all[t]);
+    vec_free(&pkg_diags);
 }
 
 const CodeResources *code_resources(const CodeEnv *env) {
@@ -567,7 +1308,7 @@ void code_resources_reload(const CodeEnv *env) {
 
 // ---- /skill:name (agent-session.ts) ----------------------------------------------------------------
 
-const char *code_skill_expand(Arena *a, const CodeEnv *env, const char *text, const char **error) {
+static const char *skill_expand(Arena *a, const CodeEnv *env, const char *text, const char **error) {
     if (error) *error = NULL;
     if (strncmp(text, "/skill:", 7)) return text;
     const char *sp = strchr(text, ' ');
@@ -591,6 +1332,11 @@ const char *code_skill_expand(Arena *a, const CodeEnv *env, const char *text, co
     char *block = arena_printf(a, "<skill name=\"%.*s\" location=\"%s\">\nReferences are relative to %s.\n\n%.*s\n</skill>", (int)skill->name.len,
                                skill->name.ptr, skill->file, skill->base_dir, (int)body.len, body.ptr);
     return args.len ? arena_printf(a, "%s\n\n%.*s", block, (int)args.len, args.ptr) : block;
+}
+
+// AgentSession.prompt: the skill command, then the prompt templates.
+const char *code_skill_expand(Arena *a, const CodeEnv *env, const char *text, const char **error) {
+    return prompt_expand(a, env, skill_expand(a, env, text, error));
 }
 
 // parseSkillBlock: the regex
@@ -722,10 +1468,16 @@ Comp *code_skill_block_comp(Str text, Str *user_message) {
 
 // ---- the "/" list (createBaseAutocompleteProvider) -------------------------------------------------
 
-// getAutocompleteSourceTag for a skill: its scope's letter.
-static const char *source_tag(const CodeSourceInfo *si) {
+// getAutocompleteSourceTag: the scope's letter, with an npm or git package's source.
+static const char *source_tag_a(Arena *a, const CodeSourceInfo *si) {
     if (!si->source || !strcmp(si->source, "builtin")) return NULL;
-    return !strcmp(si->scope, "user") ? "u" : !strcmp(si->scope, "project") ? "p" : "t";
+    const char *scope = !si->scope ? "t" : !strcmp(si->scope, "user") ? "u" : !strcmp(si->scope, "project") ? "p" : "t";
+    Str src = code_js_trim(str(si->source));
+    if (str_eqz(src, "auto") || str_eqz(src, "local") || str_eqz(src, "cli")) return scope;
+    if (str_starts(src, S("npm:"))) return arena_printf(a, "%s:%.*s", scope, (int)src.len, src.ptr);
+    PkgSource g = code_pkg_parse(a, str_z(a, src));
+    if (g.type == PKG_GIT) return arena_printf(a, "%s:git:%s/%s%s%s", scope, g.host, g.path, g.ref ? "@" : "", g.ref ? g.ref : "");
+    return scope;
 }
 
 static bool enable_skill_commands(Arena *a, const CodeEnv *env) {
@@ -746,19 +1498,28 @@ const SlashCmd *code_skill_commands(const SlashCmd *builtin, size_t n, size_t *o
     bool on = env && enable_skill_commands(&tmp, env);
     arena_reset(&tmp);
     const CodeResources *res = env ? code_resources(env) : NULL;
-    size_t k = on && res ? res->nskills : 0;
+    size_t k = on && res ? res->nskills : 0, np = res ? res->nprompts : 0;
     free(g_cmds);
     arena_reset(a);
-    g_cmds = xcalloc(n + k + 1, sizeof *g_cmds);
+    g_cmds = xcalloc(n + np + k + 1, sizeof *g_cmds);
     memcpy(g_cmds, builtin, n * sizeof *g_cmds);
+    // the prompt templates (with their argument hint), then the skill commands
+    for (size_t i = 0; i < np; i++) {
+        const CodePrompt *p = &res->prompts[i];
+        const char *tag = source_tag_a(a, &p->si);
+        g_cmds[n + i].name = arena_strndup(a, p->name.ptr, p->name.len);
+        g_cmds[n + i].description = tag ? arena_printf(a, "[%s] %.*s", tag, (int)p->description.len, p->description.ptr)
+                                        : arena_strndup(a, p->description.ptr, p->description.len);
+        if (p->argument_hint.len) g_cmds[n + i].hint = arena_strndup(a, p->argument_hint.ptr, p->argument_hint.len);
+    }
     for (size_t i = 0; i < k; i++) {
         const CodeSkill *s = &res->skills[i];
-        const char *tag = source_tag(&s->si);
-        g_cmds[n + i].name = arena_printf(a, "skill:%.*s", (int)s->name.len, s->name.ptr);
-        g_cmds[n + i].description = tag ? arena_printf(a, "[%s] %.*s", tag, (int)s->description.len, s->description.ptr)
-                                        : arena_strndup(a, s->description.ptr, s->description.len);
+        const char *tag = source_tag_a(a, &s->si);
+        g_cmds[n + np + i].name = arena_printf(a, "skill:%.*s", (int)s->name.len, s->name.ptr);
+        g_cmds[n + np + i].description = tag ? arena_printf(a, "[%s] %.*s", tag, (int)s->description.len, s->description.ptr)
+                                             : arena_strndup(a, s->description.ptr, s->description.len);
     }
-    *out_n = n + k;
+    *out_n = n + np + k;
     return g_cmds;
 }
 
@@ -898,6 +1659,98 @@ static void section(Lines *out, int width, const char *name, ThemeColor color, S
     buf_free(&h);
 }
 
+// isPackageSource
+static bool is_package(const CodeSourceInfo *si) { return si && si->origin && !strcmp(si->origin, "package"); }
+
+// getShortPath for a package's file: relative to the package folder
+static const char *short_path(Arena *a, const char *p, const CodeSourceInfo *si, const char *home) {
+    if (is_package(si) && si->base_dir && code_path_within(si->base_dir, p) && strcmp(si->base_dir, p))
+        return path_relative(a, si->base_dir, p);
+    return display_path(a, p, home);
+}
+
+typedef struct {
+    const char *path;
+    const CodeSourceInfo *si;
+    const char *label; // what the line shows (NULL: the path for display)
+} GroupItem;
+
+static int cmp_items(const void *x, const void *y) { return locale_cmp(((const GroupItem *)x)->path, ((const GroupItem *)y)->path); }
+
+// buildScopeGroups and formatScopeGroups: project, user, path; in each the plain paths sorted,
+// then each package's (its source in the link color, sorted), its files below it.
+static void scope_groups(Arena *a, GroupItem *items, size_t n, const char *home, bool extensions, Buf *body) {
+    static const char *const groups[] = {"project", "user", "path"};
+    for (size_t g = 0; g < COUNT(groups); g++) {
+        GroupItem *plain = ARENA_ARRAY(a, GroupItem, n + 1), *pk = ARENA_ARRAY(a, GroupItem, n + 1);
+        size_t np = 0, nk = 0;
+        for (size_t i = 0; i < n; i++) {
+            if (strcmp(scope_group(items[i].si), groups[g])) continue;
+            if (is_package(items[i].si)) pk[nk++] = items[i];
+            else plain[np++] = items[i];
+        }
+        if (!np && !nk) continue;
+        if (body->len) buf_addc(body, '\n');
+        buf_adds(body, "  ");
+        th_fgz(body, T_ACCENT, groups[g]);
+        qsort(plain, np, sizeof *plain, cmp_items);
+        for (size_t i = 0; i < np; i++) {
+            const char *shown = plain[i].label ? plain[i].label : display_path(a, plain[i].path, home);
+            if (extensions) {
+                size_t l = strlen(shown);
+                if (l > 9 && (!strcmp(shown + l - 9, "/index.ts") || !strcmp(shown + l - 9, "/index.js"))) shown = arena_strndup(a, shown, l - 9);
+            }
+            fg_line(body, T_DIM, arena_printf(a, "    %s", shown));
+        }
+        // the packages by source, sorted
+        const char **srcs = ARENA_ARRAY(a, const char *, nk + 1);
+        size_t ns = 0;
+        for (size_t i = 0; i < nk; i++) {
+            bool seen = false;
+            for (size_t k = 0; k < ns && !seen; k++) seen = !strcmp(srcs[k], pk[i].si->source);
+            if (!seen) srcs[ns++] = pk[i].si->source;
+        }
+        qsort(srcs, ns, sizeof *srcs, cmp_strs);
+        for (size_t k = 0; k < ns; k++) {
+            buf_adds(body, "\n    ");
+            th_fgz(body, T_MD_LINK, srcs[k]);
+            GroupItem *mine = ARENA_ARRAY(a, GroupItem, nk + 1);
+            size_t nm = 0;
+            for (size_t i = 0; i < nk; i++)
+                if (!strcmp(pk[i].si->source, srcs[k])) mine[nm++] = pk[i];
+            qsort(mine, nm, sizeof *mine, cmp_items);
+            for (size_t i = 0; i < nm; i++) {
+                const char *shown = mine[i].label ? mine[i].label : short_path(a, mine[i].path, mine[i].si, home);
+                if (extensions) {
+                    size_t l = strlen(shown);
+                    if (l > 9 && (!strcmp(shown + l - 9, "/index.ts") || !strcmp(shown + l - 9, "/index.js"))) shown = arena_strndup(a, shown, l - 9);
+                }
+                fg_line(body, T_DIM, arena_printf(a, "      %s", shown));
+            }
+        }
+    }
+}
+
+// formatCompactList: the names sorted, comma separated
+static void compact_list(Arena *a, const char **names, size_t n, Buf *body) {
+    qsort(names, n, sizeof *names, cmp_strs);
+    Buf l = {0};
+    for (size_t i = 0; i < n; i++) {
+        if (i) buf_adds(&l, ", ");
+        buf_adds(&l, names[i]);
+    }
+    th_fgz(body, T_DIM, arena_printf(a, "  %.*s", (int)l.len, l.ptr ? l.ptr : ""));
+    buf_free(&l);
+}
+
+// an extension's compact label: a package's source, else the file's name (index.ts: its folder's)
+static const char *extension_label(Arena *a, const CodeResFile *f) {
+    if (is_package(&f->si)) return f->si.source;
+    const char *b = code_path_basename(f->path);
+    if (!strcmp(b, "index.ts") || !strcmp(b, "index.js")) return code_path_basename(code_path_dirname(a, f->path));
+    return b;
+}
+
 static Lines g_list_lines;
 static int g_list_w = -1, g_list_exp = -1;
 static char *g_list_theme;
@@ -937,20 +1790,9 @@ static void build_listing(int width, bool expanded, Lines *out) {
     }
     if (res->nskills) {
         if (expanded) {
-            // buildScopeGroups and formatScopeGroups: project, user, path; paths sorted
-            static const char *const groups[] = {"project", "user", "path"};
-            for (size_t g = 0; g < COUNT(groups); g++) {
-                const char **paths = ARENA_ARRAY(&a, const char *, res->nskills);
-                size_t n = 0;
-                for (size_t i = 0; i < res->nskills; i++)
-                    if (!strcmp(scope_group(&res->skills[i].si), groups[g])) paths[n++] = res->skills[i].file;
-                if (!n) continue;
-                if (body.len) buf_addc(&body, '\n');
-                buf_adds(&body, "  ");
-                th_fgz(&body, T_ACCENT, groups[g]);
-                qsort(paths, n, sizeof *paths, cmp_strs);
-                for (size_t i = 0; i < n; i++) fg_line(&body, T_DIM, arena_printf(&a, "    %s", display_path(&a, paths[i], home)));
-            }
+            GroupItem *items = ARENA_ARRAY(&a, GroupItem, res->nskills);
+            for (size_t i = 0; i < res->nskills; i++) items[i] = (GroupItem){res->skills[i].file, &res->skills[i].si, NULL};
+            scope_groups(&a, items, res->nskills, home, false, &body);
         } else {
             const char **names = ARENA_ARRAY(&a, const char *, res->nskills);
             size_t n = 0;
@@ -958,21 +1800,66 @@ static void build_listing(int width, bool expanded, Lines *out) {
                 Str t = code_js_trim(res->skills[i].name);
                 if (t.len) names[n++] = arena_strndup(&a, t.ptr, t.len);
             }
-            qsort(names, n, sizeof *names, cmp_strs);
-            Buf l = {0};
-            for (size_t i = 0; i < n; i++) {
-                if (i) buf_adds(&l, ", ");
-                buf_adds(&l, names[i]);
-            }
-            th_fgz(&body, T_DIM, arena_printf(&a, "  %.*s", (int)l.len, l.ptr ? l.ptr : ""));
-            buf_free(&l);
+            compact_list(&a, names, n, &body);
         }
         section(out, width, "Skills", T_MD_HEADING, buf_str(&body));
+        body.len = 0;
+    }
+    if (res->nprompts) {
+        if (expanded) {
+            GroupItem *items = ARENA_ARRAY(&a, GroupItem, res->nprompts);
+            for (size_t i = 0; i < res->nprompts; i++)
+                items[i] = (GroupItem){res->prompts[i].file, &res->prompts[i].si,
+                                       arena_printf(&a, "/%.*s", (int)res->prompts[i].name.len, res->prompts[i].name.ptr)};
+            scope_groups(&a, items, res->nprompts, home, false, &body);
+        } else {
+            const char **names = ARENA_ARRAY(&a, const char *, res->nprompts);
+            for (size_t i = 0; i < res->nprompts; i++) names[i] = arena_printf(&a, "/%.*s", (int)res->prompts[i].name.len, res->prompts[i].name.ptr);
+            compact_list(&a, names, res->nprompts, &body);
+        }
+        section(out, width, "Prompts", T_MD_HEADING, buf_str(&body));
+        body.len = 0;
+    }
+    if (res->nextensions) {
+        if (expanded) {
+            GroupItem *items = ARENA_ARRAY(&a, GroupItem, res->nextensions);
+            for (size_t i = 0; i < res->nextensions; i++) items[i] = (GroupItem){res->extensions[i].path, &res->extensions[i].si, NULL};
+            scope_groups(&a, items, res->nextensions, home, true, &body);
+        } else {
+            // a package's extensions under its source, once
+            const char **names = ARENA_ARRAY(&a, const char *, res->nextensions);
+            size_t n = 0;
+            for (size_t i = 0; i < res->nextensions; i++) {
+                const char *l = extension_label(&a, &res->extensions[i]);
+                bool seen = false;
+                for (size_t k = 0; k < n && !seen; k++) seen = !strcmp(names[k], l);
+                if (!seen) names[n++] = l;
+            }
+            compact_list(&a, names, n, &body);
+        }
+        // Saetta Code's difference: pi's TypeScript extensions are listed, not run
+        fg_line(&body, T_MUTED, "  (not run: Saetta Code runs no pi extensions)");
+        section(out, width, "Extensions", T_MD_HEADING, buf_str(&body));
         body.len = 0;
     }
     if (res->ndiags) {
         format_diags(&a, res, home, &body);
         section(out, width, "Skill warnings", T_WARNING, buf_str(&body));
+        body.len = 0;
+    }
+    if (res->nprompt_diags) {
+        CodeResources only = {.diags = res->prompt_diags, .ndiags = res->nprompt_diags};
+        format_diags(&a, &only, home, &body);
+        section(out, width, "Prompt conflicts", T_WARNING, buf_str(&body));
+        body.len = 0;
+    }
+    if (res->npackage_diags) {
+        for (size_t i = 0; i < res->npackage_diags; i++) {
+            const CodeDiag *d = &res->package_diags[i];
+            fg_line(&body, T_WARNING, arena_printf(&a, "  %s", d->path));
+            fg_line(&body, T_WARNING, arena_printf(&a, "    %s", d->message));
+        }
+        section(out, width, "Extension issues", T_WARNING, buf_str(&body));
         body.len = 0;
     }
     buf_free(&body);

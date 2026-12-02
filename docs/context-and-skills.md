@@ -67,6 +67,35 @@ Each skill also becomes a command, `/skill:name`, which puts the skill into the 
 
 ![A skill loaded at startup and invoked with /skill:name](../web/assets/code/skill.png)
 
+## Prompt templates
+
+A prompt template is a Markdown file whose name becomes a command: `review.md` is `/review`. Typing `/review src/main.c "error paths"` sends the file's text with the arguments filled in, as pi does: `$1`, `$2`, ... for each argument, `$@` or `$ARGUMENTS` for all of them, `${2:-default}` for a default and `${@:2}` for the arguments from the second on. Quotes group an argument.
+
+```markdown
+---
+description: Review a file
+argument-hint: <file> [focus]
+---
+Review $1, focusing on ${2:-correctness}.
+```
+
+Templates are found in `prompts/` in the agent folder, `.pi/prompts/` (trusted projects), the `prompts` entries of settings.json and packages. `--prompt-template PATH` loads one more; `--no-prompt-templates` (`-np`) turns discovery off.
+
+## Packages
+
+Saetta Code installs pi packages: skills, prompt templates and themes shared on npm or git. They go where pi puts them, so a package installed by one is seen by the other.
+
+```sh
+saetta code install npm:@someone/pi-tools      # npm, a version with @1.2.3
+saetta code install git:github.com/user/repo   # git, a tag or commit with @v1
+saetta code install ./my-package -l            # a local folder; -l: this project's .pi/settings.json
+saetta code list                               # what is installed, user and project
+saetta code update                             # every package not pinned to a version
+saetta code remove npm:@someone/pi-tools       # uninstall works too
+```
+
+A package declares its resources in package.json under `"pi"` (`skills`, `prompts`, `themes`, `extensions`) or keeps them in folders of those names. A `saetta-plugin.json` at the package's root takes the place of package.json's `"pi"` and can also declare MCP servers ([MCP](mcp.md#servers-from-packages)). The `packages` entry in settings.json can be a source or an object filtering what it loads, as in pi: `{"source": "npm:pkg", "prompts": ["!prompts/off.md"]}`. A configured package that is missing is installed at startup (not with `PI_OFFLINE=1`). Project packages load only in a trusted project. Extensions, pi's TypeScript plugins, are listed at startup but not run.
+
 ## Project trust
 
 Project resources can change what the agent does, so a folder with them (in `.pi/`: `settings.json`, `mcp.json`, `skills`, `SYSTEM.md`, `APPEND_SYSTEM.md` and pi's other resource folders; or `.agents/skills`) is trusted before they load. Trust is shared with pi through `trust.json` in the agent folder.

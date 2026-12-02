@@ -46,6 +46,20 @@ Header values resolve `$VAR`, `${VAR}` and `!command` as API keys do (see [Model
 
 Over HTTP, as in pi, the agent opens the server's GET stream once the session starts, so the server can send requests (such as `ping`) and notifications (such as a changed tool list) at any time. A server that answers the GET with 405 has no such stream. A dropped stream is reopened after the server's `retry` delay, or after 1 s doubling up to 30 s, at most 5 times in a row. A response stream that ends before the answer is resumed with `Last-Event-ID` when the server gave its events ids. Tools a server adds or removes are offered to the model from its next request on.
 
+### Servers from packages
+
+A package installed with `saetta code install` can bring MCP servers in a `saetta-plugin.json` at its root, in the `mcp.json` format:
+
+```json
+{
+  "mcpServers": {
+    "search": { "command": "./bin/search", "exposure": "direct" }
+  }
+}
+```
+
+A package's stdio server runs in the package's folder (a relative `cwd` starts from there), and a command written as a path (`./bin/search`) is the package's file. A project package's servers start only in a trusted project, and cannot use `auth`. The package entry in settings.json can keep some servers only: `{"source": "npm:pkg", "mcpServers": ["search"]}`, or `["!search"]` to leave one out, `[]` for none. A server of the same name in an `mcp.json` replaces the package's, and an entry with only `enabled` or `exposure` overrides it. `/mcp` saves its changes to a package's server that way, in the global `mcp.json` (the project's for a project package), and never edits the package. This is Saetta Code's own: pi's packages have no MCP servers.
+
 ## /mcp
 
 `/mcp` lists the servers with their state (connecting, connected, needs sign-in, failed) and tools. From it you can reconnect a server, enable or disable it, change its exposure, and sign in or out. The change is saved to the `mcp.json` the server came from, or as a project override.

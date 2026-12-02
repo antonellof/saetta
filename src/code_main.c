@@ -15,6 +15,7 @@
 #include "code_durable.h"
 #include "code_mcp.h"
 #include "code_oai.h"
+#include "code_pkg.h"
 #include "code_res.h"
 #include "code_rpc.h"
 #include "code_share.h"
@@ -51,9 +52,10 @@ typedef struct {
     const char *provider, *model, *thinking, *mode, *system_prompt, *tools, *pack, *ctx, *session;
     const char *kwargs;  // --default-chat-template-kwargs (with --pack)
     DownloadLoras loras; // --lora-modules and --lora (with --pack)
-    bool print, cont, no_session, no_tools, no_skills, no_mcp, subagents, recover;
+    bool print, cont, no_session, no_tools, no_skills, no_prompt_templates, no_mcp, subagents, recover;
     int approve; // --approve 1, --no-approve 0, else -1
     VEC(const char *) skills;
+    VEC(const char *) prompt_templates; // --prompt-template
     VEC(const char *) prompts;
     VEC(const char *) append;
 } Args;
@@ -168,6 +170,8 @@ static Err parse_args(Arena *a, const char *const *v, size_t n, Args *o) {
         else if (!strcmp(x, "--no-tools") || !strcmp(x, "-nt")) o->no_tools = true;
         else if (!strcmp(x, "--skill") && more) vec_push(&o->skills, v[++i]);
         else if (!strcmp(x, "--no-skills") || !strcmp(x, "-ns")) o->no_skills = true;
+        else if (!strcmp(x, "--prompt-template") && more) vec_push(&o->prompt_templates, v[++i]);
+        else if (!strcmp(x, "--no-prompt-templates") || !strcmp(x, "-np")) o->no_prompt_templates = true;
         else if (!strcmp(x, "--approve") || !strcmp(x, "-a")) o->approve = 1;
         else if (!strcmp(x, "--no-approve") || !strcmp(x, "-na")) o->approve = 0;
         else if (!strcmp(x, "--no-mcp")) o->no_mcp = true;
@@ -199,6 +203,15 @@ static Err parse_args(Arena *a, const char *const *v, size_t n, Args *o) {
                    "  --system-prompt T, --append-system-prompt T   text or a file\n"
                    "  --skill PATH             load a skill file or folder (can be repeated)\n"
                    "  --no-skills, -ns         no skill discovery (--skill paths still load)\n"
+                   "  --prompt-template PATH   load a prompt template file or folder (can be repeated)\n"
+                   "  --no-prompt-templates, -np   no prompt template discovery\n"
+                   "\n"
+                   "Packages (pi's: npm, git or a local folder; skills, prompt templates and themes load,\n"
+                   "extensions are listed, not run; pi shares the installs):\n"
+                   "  saetta code install <source> [-l]   install and add to settings.json \"packages\"\n"
+                   "  saetta code remove <source> [-l]    remove (alias: uninstall)\n"
+                   "  saetta code update [source]         update installed packages\n"
+                   "  saetta code list                    list configured packages\n"
                    "  --approve, -a            trust this project for the session (--no-approve, -na: do not)\n"
                    "  --pack P                 run the model in this process (a download name such as coder, or a\n"
                    "                           folder): no server, no HTTP; the requests are the same\n"
@@ -2149,6 +2162,10 @@ static CodeUiModel *list_models(Arena *a, const Run *r, size_t *n, CodeUiModel *
     const uint64_t ram = fit_ram_bytes();
     // the downloaded packs' model ids, for the adapters without a pack that fits
     const char *have_id[DOWNLOAD_NPACKS] = {0};
+    // where each pack's rows end in out (its drafter and adapters included), so that an adapter
+    // listed apart goes right after its base model's rows; SIZE_MAX: the pack is not listed
+    size_t group_end[DOWNLOAD_NPACKS];
+    for (size_t i = 0; i < DOWNLOAD_NPACKS; i++) group_end[i] = SIZE_MAX;
     for (size_t i = 0; i < download_npacks(); i++) {
         const DownloadPack *p = &download_packs[i];
         if (!p->min_ram_gb) continue; // adapters are listed under their base model
@@ -2175,10 +2192,12 @@ static CodeUiModel *list_models(Arena *a, const Run *r, size_t *n, CodeUiModel *
         if (dr)
             out[(*n)++] = (CodeUiModel){.provider = "saetta", .id = dr->name, .name = dr->title, .pack = true, .drafter = true,
                                         .unavailable = !dhave, .too_big = m.too_big, .disk_gb = dr->disk_gb, .min_ram_gb = p->min_ram_gb};
+        group_end[i] = *n;
         if (!have) continue;
         const ModelInfo *mi = model_info_dir(a, dir);
         have_id[i] = mi ? mi->id : NULL;
         if (!m.too_big) list_adapters(a, r, ads, nads, &m, p->name, have_id[i], cur, out, n, current);
+        group_end[i] = *n;
     }
     if (r->pack && !current->id) { // a pack folder that is not a known download
         CodeUiModel m = {.provider = "saetta", .id = r->pack, .name = r->base_id ? r->base_id : r->model.id, .reasoning = true,
@@ -2191,25 +2210,65 @@ static CodeUiModel *list_models(Arena *a, const Run *r, size_t *n, CodeUiModel *
     }
     // the adapters not downloaded (a download from the list, then a switch to it on a base model
     // here), and those whose base model is not here (greyed)
+    // Each goes right after the rows of its base model: the pack it would run on, else (a catalog
+    // adapter) where the catalog lists it, else the listed pack whose repository name is closest to
+    // that base model's; else at the end of the packs.
+    CodeUiModel *late = ARENA_ARRAY(a, CodeUiModel, nads + 1);
+    size_t *late_at = ARENA_ARRAY(a, size_t, nads + 1), nlate = 0;
     for (size_t k = 0; k < nads; k++) {
         const DownloadAdapter *ad = &ads[k];
         // the base pack it would run on: the current one when it fits, else the first that does
         const char *then = NULL;
+        size_t anchor = SIZE_MAX;
         for (int pass = 0; pass < 2 && !then; pass++)
             for (size_t i = 0; i < download_npacks() && !then; i++) {
                 const DownloadPack *p = &download_packs[i];
                 if (!have_id[i] || (ram && ((uint64_t)p->min_ram_gb << 30) > ram) || (pass == 0 && !pack_is_current(a, r, p)))
                     continue;
-                if (ad->have ? !download_lora_check(a, ad->dir, have_id[i]) : download_lora_base_fits(ad->base, have_id[i]))
+                if (ad->have ? !download_lora_check(a, ad->dir, have_id[i]) : download_lora_base_fits(ad->base, have_id[i])) {
                     then = p->name;
+                    anchor = i;
+                }
             }
         if (ad->have && then) continue; // listed under its base models
+        // a catalog adapter: after the last listed pack before its own catalog entry (27b-pi
+        // follows 27b-4bit)
+        if (anchor == SIZE_MAX && ad->dl)
+            for (size_t i = (size_t)(ad->dl - download_packs); i-- > 0 && anchor == SIZE_MAX;)
+                if (group_end[i] != SIZE_MAX) anchor = i;
+        // else the pack whose repository name is closest to the base model's: it starts with it,
+        // the shortest such (Qwen3.8-27B-4bit before Qwen3.8-27B-TURBO-...)
+        if (anchor == SIZE_MAX && ad->base) {
+            size_t best = SIZE_MAX;
+            for (size_t i = 0; i < download_npacks(); i++) {
+                const DownloadPack *p = &download_packs[i];
+                if (!p->min_ram_gb || group_end[i] == SIZE_MAX || !p->repo) continue;
+                const char *bl = strrchr(ad->base, '/'), *rl = strrchr(p->repo, '/');
+                bl = bl ? bl + 1 : ad->base;
+                rl = rl ? rl + 1 : p->repo;
+                if (bl[0] && !strncasecmp(rl, bl, strlen(bl)) && strlen(rl) < best) best = strlen(rl), anchor = i;
+            }
+        }
         const char *bt = base_title(a, ad->base);
         CodeUiModel m = {.provider = "saetta", .id = ad->key, .name = ad->title, .reasoning = true, .context_window = 204800,
                          .pack = true, .adapter = true, .unavailable = !ad->have, .disk_gb = ad->disk_gb,
                          .note = arena_printf(a, "adapter of %s", bt), .then = then ? arena_printf(a, "%s+%s", then, ad->key) : NULL,
                          .blocked = then ? NULL : arena_printf(a, "needs %s, not on this Mac", bt)};
-        out[(*n)++] = m;
+        late[nlate] = m;
+        late_at[nlate++] = anchor != SIZE_MAX && group_end[anchor] != SIZE_MAX ? group_end[anchor] : *n;
+    }
+    // inserted in place, stable: the ones at the same position keep their order
+    if (nlate) {
+        size_t total = *n + nlate;
+        CodeUiModel *merged = ARENA_ARRAY(a, CodeUiModel, cap + 1);
+        size_t w = 0;
+        for (size_t pos = 0; pos <= *n; pos++) {
+            for (size_t k = 0; k < nlate; k++)
+                if (late_at[k] == pos) merged[w++] = late[k];
+            if (pos < *n) merged[w++] = out[pos];
+        }
+        memcpy(out, merged, total * sizeof *out);
+        *n = total;
     }
     for (size_t i = 0; providers && json_is(providers, J_OBJECT) && i < providers->obj.len; i++) {
         const JMember *p = &providers->obj.items[i];
@@ -2981,6 +3040,12 @@ Err code_run(const char *const *args, size_t n, int *code) {
     // sees it), kept only when it checks out (instance.c)
     instance_inproc_take_inherited();
     *code = 1;
+    // the package commands (pi install / remove / update / list)
+    int pc = code_pkg_cli(args, n);
+    if (pc >= 0) {
+        *code = pc;
+        return NULL;
+    }
     Arena arena = {0};
     Arena *a = &arena;
     Args o = {.approve = -1};
@@ -3158,6 +3223,7 @@ Err code_run(const char *const *args, size_t n, int *code) {
     r.env.thinking = level;
     // project trust (the startup prompt in the interactive mode), then the skills and context files
     code_skills_options(o.no_skills, o.skills.ptr, o.skills.len);
+    code_prompts_options(o.no_prompt_templates, o.prompt_templates.ptr, o.prompt_templates.len);
     code_trust_override(o.approve);
     code_trust_resolve(&r.env, tty);
     (void)code_resources(&r.env);
@@ -3220,6 +3286,7 @@ done:
     vec_free(&o.prompts);
     vec_free(&o.append);
     vec_free(&o.skills);
+    vec_free(&o.prompt_templates);
     arena_reset(a);
     return e;
 }

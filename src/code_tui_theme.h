@@ -84,8 +84,17 @@ void theme_system_ex(const TermColors *tc, ColorMode mode, bool pending, ThemeSg
 
 // ---- named themes ------------------------------------------------------------------------------
 
-// Names in the order /theme lists them: "saetta", "system", "dark", "light".
+// Names in the order /theme lists them: "saetta", "system", "dark", "light", then the theme files
+// registered with theme_set_files.
 size_t theme_names(const char *const **names);
+// pi's theme files (~/.pi/agent/themes, .pi/themes, settings "themes", packages): name -> path,
+// the first of a name kept, never one of the built-in names. Replaces the previous set.
+void theme_set_files(const char *const *names, const char *const *paths, size_t n);
+// A registered theme file's path, or NULL.
+const char *theme_file_path(const char *name);
+// The "name" of the theme file at path (malloc'd), or NULL when pi would not load it (unreadable,
+// not JSON, no "colors" object, an invalid color, a name with "/").
+char *theme_file_name(const char *path);
 
 // The named theme. "system" is theme_system. "dark" and "light" are pi's built-in themes (dark.json,
 // light.json): fixed OKHSL colors, independent of the terminal's colors and of appearance.

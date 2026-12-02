@@ -18,6 +18,7 @@
 #include "code_cfg.h"
 #include "code_mcp_oauth.h"
 #include "code_oai.h"
+#include "code_res.h"
 #include "code_tui.h"
 #include "hash.h"
 #include "metal/shim.h"
@@ -872,6 +873,7 @@ struct Conn {
 // McpServer (index.ts)
 typedef struct {
     char *name, *source, *scope, *override;
+    char *save; // a package's server: the mcp.json its /mcp changes go to, as an override
     JValue *config;
     Conn *conn;
     char *message;
@@ -3218,26 +3220,88 @@ static void sync_resource_tools_l(void) {
 static Str strip_bom(Str s) { return s.len >= 3 && !memcmp(s.ptr, "\xef\xbb\xbf", 3) ? str_sub(s, 3, s.len) : s; }
 
 typedef struct {
-    char *name, *source, *scope, *override;
+    char *name, *source, *scope, *override, *save;
+    bool pkg;
     JValue *config;
 } Entry;
 typedef VEC(Entry) EntryVec;
 
-static void read_config_file(const char *path, bool project, EntryVec *servers) {
+// where a configuration comes from: the global mcp.json, the project's, a user package's
+// saetta-plugin.json, a project package's
+enum { CFG_GLOBAL, CFG_PROJECT, CFG_PKG_USER, CFG_PKG_PROJECT };
+
+static void apply_config(const char *path, JValue *parsed, int kind, const char *save, EntryVec *servers);
+
+static JValue *read_config_json(const char *path) {
     char *text = NULL;
     size_t len = 0;
     if (!file_exists(path) || read_file(path, 64 << 20, &text, &len)) {
         free(text);
-        return;
+        return NULL;
     }
-    Arena *a = &G.arena;
     char *perr = NULL;
-    JValue *parsed = code_oai_js_parse(a, strip_bom(str_n(text, len)), &perr);
+    JValue *parsed = code_oai_js_parse(&G.arena, strip_bom(str_n(text, len)), &perr);
     free(text);
-    if (!parsed) {
-        vec_push(&G.config_errors, mfmt("%s: %s", path, perr));
-        return;
+    if (!parsed) vec_push(&G.config_errors, mfmt("%s: %s", path, perr));
+    return parsed;
+}
+
+static void read_config_file(const char *path, bool project, EntryVec *servers) {
+    JValue *parsed = read_config_json(path);
+    if (parsed) apply_config(path, parsed, project ? CFG_PROJECT : CFG_GLOBAL, NULL, servers);
+}
+
+// a package's path ("./bin/x", "lib/server") resolved from the package's folder
+static JValue *pkg_path(Arena *a, const char *root, const char *p) {
+    if (p[0] == '/' || p[0] == '~' || p[0] == '$') return jstr(a, p);
+    return jstr(a, code_path_join(a, root, p));
+}
+
+// A package's servers (saetta-plugin.json "mcpServers"), with the package entry's filter: a
+// stdio server runs in the package's folder (a relative cwd from there), and a command written
+// as a path ("./bin/search") is the package's file. Read before the mcp.json files, which can
+// override a package's server or replace it.
+static void read_package_config(const CodePkgMcp *m, EntryVec *servers) {
+    Arena *a = &G.arena;
+    JValue *parsed = read_config_json(m->manifest);
+    if (!parsed) return;
+    const JValue *ms = json_get(parsed, "mcpServers");
+    if (!is_record(ms)) return;
+    JValue *kept = json_new(a, J_OBJECT);
+    for (size_t i = 0; i < ms->obj.len; i++) {
+        Str name = ms->obj.items[i].key;
+        JValue *value = ms->obj.items[i].val;
+        if (m->filtered) {
+            bool any_allow = false, allowed = false, excluded = false;
+            for (size_t k = 0; k < m->nfilter; k++) {
+                const char *f = m->filter[k];
+                if (f[0] == '!') excluded |= str_eqz(name, f + 1);
+                else {
+                    any_allow = true;
+                    allowed |= str_eqz(name, f);
+                }
+            }
+            if (excluded || (any_allow ? !allowed : !m->nfilter)) continue;
+        }
+        if (is_record(value) && json_str(json_get(value, "command"))) {
+            JValue *v = obj_spread(a, value);
+            const char *cmd = json_str(json_get(value, "command")), *cwd = json_str(json_get(value, "cwd"));
+            if (!strncmp(cmd, "./", 2) || !strncmp(cmd, "../", 3)) jput(a, v, "command", pkg_path(a, m->root, cmd));
+            jput(a, v, "cwd", cwd ? pkg_path(a, m->root, cwd) : jstr(a, m->root));
+            value = v;
+        }
+        json_put(a, kept, name, value);
     }
+    JValue *wrapped = json_new(a, J_OBJECT);
+    jput(a, wrapped, "mcpServers", kept);
+    const char *save = m->project ? mfmt("%s/.pi/mcp.json", G.cwd) : mfmt("%s/mcp.json", G.agent_dir);
+    apply_config(m->manifest, wrapped, m->project ? CFG_PKG_PROJECT : CFG_PKG_USER, arena_strdup(a, save), servers);
+    free((char *)save);
+}
+
+static void apply_config(const char *path, JValue *parsed, int kind, const char *save, EntryVec *servers) {
+    Arena *a = &G.arena;
+    bool project = kind == CFG_PROJECT || kind == CFG_PKG_PROJECT, pkg = kind >= CFG_PKG_USER;
     const JValue *ms = json_get(parsed, "mcpServers");
     if (!is_record(parsed) || (ms && !is_record(ms))) {
         vec_push(&G.config_errors, mfmt("%s: expected an object with an \"mcpServers\" object", path));
@@ -3251,7 +3315,11 @@ static void read_config_file(const char *path, bool project, EntryVec *servers) 
         Entry *base = NULL;
         for (size_t k = 0; k < servers->len; k++)
             if (!strcmp(servers->ptr[k].name, name)) base = &servers->ptr[k];
-        if (project && is_record(value) && is_override(value)) {
+        if (pkg && base) {
+            vec_push(&G.config_errors, mfmt("%s: server \"%s\" is already defined by %s", path, name, base->source));
+            continue;
+        }
+        if (!pkg && (project || (base && base->pkg)) && is_record(value) && is_override(value)) {
             static const char *const keys[] = {"enabled", "exposure", "toolExposure"};
             bool extra = false;
             for (size_t k = 0; k < value->obj.len; k++) {
@@ -3301,7 +3369,8 @@ static void read_config_file(const char *path, bool project, EntryVec *servers) 
             vec_push(&G.config_errors, mfmt("%s: server \"%s\": auth is only allowed in the global mcp.json", path, name));
             continue;
         }
-        Entry e = {name, arena_strdup(a, path), project ? "project" : "global", NULL, config};
+        const char *scope = kind == CFG_PKG_USER ? "package" : kind == CFG_PKG_PROJECT ? "project package" : project ? "project" : "global";
+        Entry e = {name, arena_strdup(a, path), (char *)scope, NULL, (char *)save, pkg, config};
         if (base) *base = e; // Map.set keeps the first position
         else vec_push(servers, e);
     }
@@ -3544,6 +3613,9 @@ void code_mcp_start(const CodeEnv *env, bool enabled, const char *const *allow, 
     bool trusted = code_project_trusted(&t, env);
     arena_reset(&t);
     EntryVec entries = {0};
+    // the packages' servers first (code_skills.c: enabled packages, a project's only when trusted)
+    const CodeResources *res = code_resources(env);
+    for (size_t i = 0; i < res->npkg_mcp; i++) read_package_config(&res->pkg_mcp[i], &entries);
     char *global = mfmt("%s/mcp.json", env->agent_dir);
     read_config_file(global, false, &entries);
     free(global);
@@ -3557,6 +3629,7 @@ void code_mcp_start(const CodeEnv *env, bool enabled, const char *const *allow, 
         s->source = strdup(entries.ptr[i].source);
         s->scope = strdup(entries.ptr[i].scope);
         s->override = dupz(entries.ptr[i].override);
+        s->save = dupz(entries.ptr[i].save);
         s->config = entries.ptr[i].config;
         vec_push(&G.servers, s);
     }
@@ -4329,7 +4402,7 @@ out:
 // saveConfig: the change saved to the server's mcp.json (inProject: as an override in the
 // project's), then applied to the entry. NULL or the message.
 static char *save_config_l(Server *s, int enabled, const char *exposure, bool in_project) {
-    const char *override = in_project ? G.project_config : s->override;
+    const char *override = in_project ? G.project_config : s->override ? s->override : s->save;
     const char *path = override ? override : s->source;
     char *e = update_server_config(path, s->name, enabled, exposure, override != NULL);
     if (e) {
@@ -4514,7 +4587,10 @@ static void menu_servers_l(McpMenu *m) {
     for (size_t i = 0; i < G.servers.len; i++) {
         Server *s = sorted[i];
         char *st = describe_state_l(s, true);
-        menu_item(m, s->name, s->name, mfmt("%s \xc2\xb7 %s \xc2\xb7 %s", st, exposure_of(s->config), s->override ? "global, project override" : s->scope));
+        char *sc = s->override ? mfmt("%s, %s override", s->scope, G.project_config && !strcmp(s->override, G.project_config) ? "project" : "global")
+                               : strdup(s->scope);
+        menu_item(m, s->name, s->name, mfmt("%s \xc2\xb7 %s \xc2\xb7 %s", st, exposure_of(s->config), sc));
+        free(sc);
         free(st);
     }
     free(sorted);
@@ -4546,8 +4622,11 @@ static void menu_server_l(const char *name, McpMenu *m) {
         m->cancel_label = strdup("back");
         return;
     }
-    const char *saved = s->override ? "saved to the project mcp.json" : !strcmp(s->scope, "global") ? "saved to the global mcp.json" : "saved to the project mcp.json";
-    bool in_project = !strcmp(s->scope, "global") && !s->override && G.project_config;
+    const char *target = s->override ? s->override : s->save ? s->save : s->source;
+    const char *saved = G.project_config && !strcmp(target, G.project_config) ? "saved to the project mcp.json"
+                        : !strcmp(s->scope, "project") ? "saved to the project mcp.json"
+                                                       : "saved to the global mcp.json";
+    bool in_project = (!strcmp(s->scope, "global") || !strcmp(s->scope, "package")) && !s->override && G.project_config;
     const char *ips = "saved to the project mcp.json";
     Conn *c = s->conn;
     if (!is_enabled(s)) {
@@ -4565,7 +4644,8 @@ static void menu_server_l(const char *name, McpMenu *m) {
     }
     char *tr = describe_transport(s->config);
     char *st = describe_state_l(s, false);
-    m->details = s->override ? mfmt("%s\n%s: %s\nproject override: %s\nState: %s", tr, s->scope, s->source, s->override, st)
+    m->details = s->override ? mfmt("%s\n%s: %s\n%s override: %s\nState: %s", tr, s->scope, s->source,
+                                    G.project_config && !strcmp(s->override, G.project_config) ? "project" : "global", s->override, st)
                              : mfmt("%s\n%s: %s\nState: %s", tr, s->scope, s->source, st);
     free(tr);
     free(st);

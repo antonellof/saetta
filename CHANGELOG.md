@@ -5,6 +5,16 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+### Added
+
+- Saetta Code installs pi packages: `saetta code install | remove | update | list` with npm, git and local sources, into the folders pi uses, so pi and Saetta Code share them. Packages bring skills, prompt templates and themes; pi's TypeScript extensions are listed but not run. A package's `saetta-plugin.json` can also declare MCP servers, which run from the package's folder; `/mcp` saves changes to them as overrides in `mcp.json`.
+- Prompt templates as in pi: `/name args` expands a Markdown file from `prompts/`, `.pi/prompts/`, settings or a package, with `$1`, `$@` and `${N:-default}`; `--prompt-template` and `--no-prompt-templates`.
+- pi theme files (JSON with hex, OKLCH or OKHSL colors) in `/theme`.
+
+### Fixed
+
+- The model list shows a LoRA adapter after the pack it runs on, not at the end.
+
 ## [0.33.0] - 2026-12-01
 
 ### Added

@@ -13,11 +13,14 @@
 // is left to right, Math.round rounds half up, and Math.hypot is V8's (scaled, Kahan summed).
 #include "code_tui_theme.h"
 
+#include "json.h"
+
 #include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 // ---- JavaScript numerics ----------------------------------------------------------------------------
 
@@ -1038,9 +1041,195 @@ void theme_brand(bool light, uint8_t amber[3], uint8_t purple[3]) {
 
 static const char *const THEME_NAMES[] = {"saetta", "system", "dark", "light"};
 
+// ---- theme files (theme.ts loadThemeFromPath, createTheme; tui colors.ts parseColor) ---------------
+
+// The token names (theme-tokens.ts), by ThemeFg and ThemeBgToken.
+static const char *const TOKEN_NAMES[NTOK] = {
+    "accent", "border", "borderAccent", "borderMuted", "success", "error", "warning", "muted", "dim", "text", "thinkingText",
+    "scrollbarTrack", "scrollbarThumb", "searchMatchText", "userMessageText", "customMessageText", "customMessageLabel",
+    "toolTitle", "toolOutput", "mdHeading", "mdLink", "mdLinkUrl", "mdCode", "mdCodeBlock", "mdCodeBlockBorder", "mdQuote",
+    "mdQuoteBorder", "mdHr", "mdListBullet", "toolDiffAdded", "toolDiffRemoved", "toolDiffContext", "syntaxComment",
+    "syntaxKeyword", "syntaxFunction", "syntaxVariable", "syntaxString", "syntaxNumber", "syntaxType", "syntaxOperator",
+    "syntaxPunctuation", "thinkingOff", "thinkingMinimal", "thinkingLow", "thinkingMedium", "thinkingHigh", "thinkingXhigh",
+    "thinkingMax", "bashMode",
+    [BG(TH_BG_SELECTED)] = "selectedBg", [BG(TH_BG_SEARCH_MATCH)] = "searchMatchBg", [BG(TH_BG_USER_MESSAGE)] = "userMessageBg",
+    [BG(TH_BG_CUSTOM_MESSAGE)] = "customMessageBg", [BG(TH_BG_TOOL_PENDING)] = "toolPendingBg",
+    [BG(TH_BG_TOOL_SUCCESS)] = "toolSuccessBg", [BG(TH_BG_TOOL_ERROR)] = "toolErrorBg"};
+
+// withThemeTokenFallbacks: an omitted token takes another's value.
+static int token_fallback(int tok) {
+    switch (tok) {
+    case TH_FG_SCROLLBAR_TRACK: return TH_FG_MUTED;
+    case TH_FG_SCROLLBAR_THUMB: return TH_FG_TEXT;
+    case BG(TH_BG_SEARCH_MATCH): return BG(TH_BG_SELECTED);
+    case TH_FG_SEARCH_MATCH_TEXT: return TH_FG_TEXT;
+    case TH_FG_THINKING_MAX: return TH_FG_THINKING_XHIGH;
+    default: return -1;
+    }
+}
+
+// the registered theme files: names (as their "name" field) and paths, from the resource loader
+static char **g_file_names, **g_file_paths;
+static size_t g_nfiles;
+static const char **g_all_names;
+
+void theme_set_files(const char *const *names, const char *const *paths, size_t n) {
+    for (size_t i = 0; i < g_nfiles; i++) {
+        free(g_file_names[i]);
+        free(g_file_paths[i]);
+    }
+    free(g_file_names);
+    free(g_file_paths);
+    free(g_all_names);
+    g_all_names = NULL;
+    g_file_names = calloc(n + 1, sizeof *g_file_names);
+    g_file_paths = calloc(n + 1, sizeof *g_file_paths);
+    g_nfiles = 0;
+    for (size_t i = 0; i < n; i++) {
+        bool dup = false;
+        for (size_t k = 0; k < COUNT(THEME_NAMES) && !dup; k++) dup = !strcmp(THEME_NAMES[k], names[i]);
+        for (size_t k = 0; k < g_nfiles && !dup; k++) dup = !strcmp(g_file_names[k], names[i]);
+        if (dup) continue; // the built-in themes and the first file of a name win
+        g_file_names[g_nfiles] = strdup(names[i]);
+        g_file_paths[g_nfiles++] = strdup(paths[i]);
+    }
+}
+
+// a number as NUMBER_PATTERN reads it, then optional suffix; false when it is not one
+static bool css_number(const char **p, double *v) {
+    char *end;
+    while (**p == ' ' || **p == '\t') (*p)++;
+    *v = strtod(*p, &end);
+    if (end == *p) return false;
+    *p = end;
+    return true;
+}
+
+// parseColor on a resolved value: "#rgb" / "#rrggbb", oklch(L[%] C H[deg]), okhsl(H[deg] S[%] L[%]).
+static bool parse_color_str(const char *s, ThemeValue *v) {
+    memset(v, 0, sizeof *v);
+    if (!s[0]) return true; // the terminal's default color
+    if (s[0] == '#') {
+        size_t n = strlen(s + 1);
+        unsigned x[6];
+        if (n != 3 && n != 6) return false;
+        for (size_t i = 0; i < n; i++) {
+            char c = s[1 + i];
+            int d = c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : -1;
+            if (d < 0) return false;
+            x[i] = (unsigned)d;
+        }
+        v->kind = TH_VALUE_RGB;
+        for (int i = 0; i < 3; i++) v->rgb[i] = (uint8_t)(n == 3 ? x[i] * 17 : x[2 * i] * 16 + x[2 * i + 1]);
+        return true;
+    }
+    bool lch = !strncasecmp(s, "oklch(", 6), hsl = !strncasecmp(s, "okhsl(", 6);
+    if (!lch && !hsl) return false;
+    const char *p = s + 6;
+    double a, b, c;
+    bool pa = false, pb = false, pc = false;
+    if (!css_number(&p, &a)) return false;
+    if (*p == '%') pa = true, p++;
+    else if (hsl && !strncasecmp(p, "deg", 3)) p += 3;
+    if (!css_number(&p, &b)) return false;
+    if (*p == '%') pb = true, p++;
+    if (!css_number(&p, &c)) return false;
+    if (*p == '%') pc = true, p++;
+    else if (lch && !strncasecmp(p, "deg", 3)) p += 3;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p++ != ')' || *p) return false;
+    Rgb rgb;
+    if (lch) {
+        if (pb || pc) return false;
+        double l = a / (pa ? 100 : 1);
+        if (l < 0 || l > 1 || b < 0) return false;
+        rgb = oklch_rgb(l, b, c);
+    } else {
+        if (pa) return false;
+        double sat = b / (pb ? 100 : 1), light = c / (pc ? 100 : 1);
+        if (sat < 0 || sat > 1 || light < 0 || light > 1) return false;
+        rgb = okhsl_rgb(a, sat, light);
+    }
+    v->kind = TH_VALUE_RGB;
+    v->rgb[0] = (uint8_t)js_round(rgb.r);
+    v->rgb[1] = (uint8_t)js_round(rgb.g);
+    v->rgb[2] = (uint8_t)js_round(rgb.b);
+    return true;
+}
+
+// resolveVarRefs then parseColor: a number (an ANSI index), "", a color, or a variable's name
+static bool resolve_color(const JValue *val, const JValue *vars, ThemeValue *v, int depth) {
+    if (depth > 32) return false; // a circular reference
+    if (json_is(val, J_INTEGER)) {
+        if (val->i < 0 || val->i > 255) return false;
+        memset(v, 0, sizeof *v);
+        v->kind = TH_VALUE_INDEX;
+        v->index = (uint8_t)val->i;
+        return true;
+    }
+    const char *s = json_str(val);
+    if (!s) return false;
+    if (!s[0] || s[0] == '#' || !strncasecmp(s, "oklch(", 6) || !strncasecmp(s, "okhsl(", 6)) return parse_color_str(s, v);
+    const JValue *ref = json_get(vars, s);
+    return ref && resolve_color(ref, vars, v, depth + 1);
+}
+
+// The theme file at path: its "name" (NULL when the file is not a theme pi would load).
+static bool load_theme_file(const char *path, ThemeValue vals[NTOK], char **name, bool *has_appearance, bool *light) {
+    char *text = NULL;
+    size_t len = 0;
+    if (read_file(path, 1 << 20, &text, &len)) return false;
+    Arena a = {0};
+    JValue *root = NULL;
+    size_t skip = len >= 3 && !memcmp(text, "\xEF\xBB\xBF", 3) ? 3 : 0;
+    bool ok = !json_parse(&a, str_n(text + skip, len - skip), true, &root) && json_is(root, J_OBJECT) &&
+              json_is(json_get(root, "colors"), J_OBJECT);
+    if (ok) {
+        const JValue *colors = json_get(root, "colors"), *vars = json_get(root, "vars");
+        bool set[NTOK] = {0};
+        for (int tok = 0; tok < NTOK && ok; tok++) {
+            const JValue *c = json_get(colors, TOKEN_NAMES[tok]);
+            if (!c) continue;
+            ok = resolve_color(c, vars, &vals[tok], 0);
+            set[tok] = true;
+        }
+        for (int tok = 0; tok < NTOK && ok; tok++) {
+            if (set[tok]) continue;
+            int f = token_fallback(tok);
+            if (f >= 0 && set[f]) vals[tok] = vals[f];
+            else memset(&vals[tok], 0, sizeof vals[tok]); // omitted: the terminal's default color
+        }
+        const char *nm = json_str(json_get(root, "name")), *ap = json_str(json_get(root, "appearance"));
+        if (name) *name = nm && nm[0] && !strchr(nm, '/') ? strdup(nm) : NULL;
+        if (has_appearance) *has_appearance = ap && (!strcmp(ap, "light") || !strcmp(ap, "dark"));
+        if (light) *light = ap && !strcmp(ap, "light");
+    }
+    arena_reset(&a);
+    free(text);
+    return ok;
+}
+
+char *theme_file_name(const char *path) {
+    ThemeValue vals[NTOK];
+    char *name = NULL;
+    if (!load_theme_file(path, vals, &name, NULL, NULL)) return NULL;
+    return name;
+}
+
 size_t theme_names(const char *const **names) {
-    *names = THEME_NAMES;
-    return sizeof THEME_NAMES / sizeof THEME_NAMES[0];
+    if (!g_all_names) {
+        g_all_names = calloc(COUNT(THEME_NAMES) + g_nfiles + 1, sizeof *g_all_names);
+        for (size_t i = 0; i < COUNT(THEME_NAMES); i++) g_all_names[i] = THEME_NAMES[i];
+        for (size_t i = 0; i < g_nfiles; i++) g_all_names[COUNT(THEME_NAMES) + i] = g_file_names[i];
+    }
+    *names = g_all_names;
+    return COUNT(THEME_NAMES) + g_nfiles;
+}
+
+const char *theme_file_path(const char *name) {
+    for (size_t i = 0; i < g_nfiles; i++)
+        if (!strcmp(g_file_names[i], name)) return g_file_paths[i];
+    return NULL;
 }
 
 bool theme_named(const char *name, const TermColors *tc, ColorMode mode, int appearance, ThemeSgr fg[THEME_NFG],
@@ -1060,6 +1249,10 @@ bool theme_named(const char *name, const TermColors *tc, ColorMode mode, int app
             light = terminal_is_light(rgb_of(tc->bg), tc->has_fg ? &f : NULL);
         } else light = hint_is_light(tc);
         saetta_values(light ? SAETTA_LIGHT : SAETTA_DARK, vals);
+    } else if (theme_file_path(name)) {
+        bool has_ap = false;
+        if (!load_theme_file(theme_file_path(name), vals, NULL, &has_ap, &light)) return false;
+        if (!has_ap) light = tc && tc->has_bg ? terminal_is_light(rgb_of(tc->bg), NULL) : hint_is_light(tc);
     } else return false;
     emit_sgr(vals, mode, fg, bg, NULL, NULL);
     if (is_light) *is_light = light;

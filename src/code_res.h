@@ -32,6 +32,8 @@ typedef struct {
     bool has_name, has_description; // the value is a string
     Str name, description;
     bool disable; // "disable-model-invocation": true
+    bool has_argument_hint; // "argument-hint", a string (prompt templates)
+    Str argument_hint;
 } CodeFrontmatter;
 bool code_frontmatter(Arena *a, Str content, CodeFrontmatter *out);
 // stripFrontmatter(content); false when the yaml package would throw.
@@ -45,8 +47,8 @@ void code_prompt_context_paths(Arena *a, const CodeEnv *env, bool trusted, CodeP
 
 // ---- skills (code_skills.c) ------------------------------------------------------------------------
 
-// SourceInfo: where a resource comes from (source "auto", "local", "cli"; scope "user",
-// "project", "temporary"; origin "top-level").
+// SourceInfo: where a resource comes from (source "auto", "local", "cli", or a package's source
+// string; scope "user", "project", "temporary"; origin "top-level" or "package").
 typedef struct {
     const char *source, *scope, *origin, *base_dir;
 } CodeSourceInfo;
@@ -65,11 +67,46 @@ typedef struct {
     const char *winner, *loser;
 } CodeDiag;
 
+// A prompt template (prompt-templates.ts PromptTemplate): /name expands to its body.
+typedef struct {
+    Str name, description, argument_hint, content;
+    const char *file;
+    CodeSourceInfo si;
+} CodePrompt;
+
+// A resource file Saetta Code lists without loading it (an extension: Saetta Code runs none) or
+// loads elsewhere (a theme file, code_tui_theme.c): its path and where it comes from.
+typedef struct {
+    const char *path;
+    CodeSourceInfo si;
+} CodeResFile;
+
+// A package's MCP servers: the "mcpServers" object of its saetta-plugin.json (manifest, its folder
+// root), from a user or a project package (source: the settings entry). filter: the package entry's
+// "mcpServers" list when it has one (filtered): names to keep, "!name" to leave out, [] for none.
+typedef struct {
+    const char *manifest, *root, *source;
+    bool project, filtered;
+    const char *const *filter;
+    size_t nfilter;
+} CodePkgMcp;
+
 typedef struct {
     CodeSkill *skills;
     size_t nskills;
     CodeDiag *diags;
     size_t ndiags;
+    CodePrompt *prompts; // deduplicated by name, the first kept
+    size_t nprompts;
+    CodeDiag *prompt_diags; // read errors and name collisions
+    size_t nprompt_diags;
+    CodeResFile *themes, *extensions;
+    size_t nthemes, nextensions;
+    // packages that could not be installed ("warning", the source as path)
+    CodePkgMcp *pkg_mcp;
+    size_t npkg_mcp;
+    CodeDiag *package_diags;
+    size_t npackage_diags;
     CodePaths context; // the context files (code_prompt_context_paths)
     // the --skill paths that do not exist (resource-loader.ts: errors unless already a diagnostic)
     bool loaded;
@@ -83,7 +120,14 @@ const CodeResources *code_resources(const CodeEnv *env);
 void code_resources_reload(const CodeEnv *env);
 // AgentSession._expandSkillCommand: "/skill:name args" as the skill block, else text itself.
 // error (may be NULL) gets the read or parse error of a known skill.
+// Then, as AgentSession.prompt does, the prompt templates: "/name args" as the template's body
+// with the arguments substituted (expandPromptTemplate).
 const char *code_skill_expand(Arena *a, const CodeEnv *env, const char *text, const char **error);
+// The --no-prompt-templates and --prompt-template controls.
+void code_prompts_options(bool no_prompts, const char *const *paths, size_t n);
+// prompt-templates.ts parseCommandArgs and substituteArgs.
+void code_prompt_args(Arena *a, Str args, VecStr *out);
+Str code_prompt_substitute(Arena *a, Str content, const Str *args, size_t nargs);
 
 // The settings as pi's SettingsManager merges them: agent_dir/settings.json, deep-merged with the
 // project's .pi/settings.json when the folder is trusted (an object; never NULL).

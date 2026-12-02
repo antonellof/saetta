@@ -9,6 +9,7 @@ At the first start, before the first prompt, the agent asks for a theme. `/theme
 | `saetta` | the default: macOS's system colors, light or dark to match the terminal's background |
 | `system` | the terminal's own palette |
 | `dark`, `light` | pi's built-in themes |
+| any other | a pi theme file: `themes/` in the agent folder, `.pi/themes/` (trusted projects), settings.json `themes` and packages |
 
 Colors use 24-bit color when the terminal supports it; `PI_TRUE_COLOR=1` forces it and `PI_TRUE_COLOR=0` forces 256 colors. `PI_HYPERLINKS=1` or `0` turns clickable links on or off when the terminal is not detected correctly.
 

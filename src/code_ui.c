@@ -3426,7 +3426,8 @@ static void open_theme(bool first) {
             d = !strcmp(names[i], "saetta")   ? "macOS colors, light or dark as this Mac is"
                 : !strcmp(names[i], "system") ? "pi's colors, matched to this terminal's"
                 : !strcmp(names[i], "dark")   ? "pi's dark theme"
-                                              : "pi's light theme";
+                : !strcmp(names[i], "light")  ? "pi's light theme"
+                                              : "a theme file";
         else if (!strcmp(names[i], cur)) d = "(current)";
         sel_add(&U->list, names[i], names[i], d);
         if (!strcmp(names[i], cur)) U->list.selected = i;

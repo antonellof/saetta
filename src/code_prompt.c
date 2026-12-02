@@ -377,7 +377,7 @@ typedef struct {
     bool btrue; // FM_OTHER: the boolean true
 } FmVal;
 typedef struct {
-    FmVal name, description, disable;
+    FmVal name, description, disable, argument_hint;
 } Frontmatter;
 
 typedef struct {
@@ -803,6 +803,7 @@ static bool parse_frontmatter(Arena *a, Str content, Frontmatter *fm) {
         if (str_eqz(key, "name")) fm->name = val;
         else if (str_eqz(key, "description")) fm->description = val;
         else if (str_eqz(key, "disable-model-invocation")) fm->disable = val;
+        else if (str_eqz(key, "argument-hint")) fm->argument_hint = val;
         i = j;
     }
     vec_free(&ls);
@@ -1185,6 +1186,8 @@ bool code_frontmatter(Arena *a, Str content, CodeFrontmatter *out) {
     out->has_description = fm.description.kind == FM_STRING;
     out->description = fm.description.s;
     out->disable = fm.disable.kind == FM_OTHER && fm.disable.btrue;
+    out->has_argument_hint = fm.argument_hint.kind == FM_STRING;
+    out->argument_hint = fm.argument_hint.s;
     return true;
 }
 

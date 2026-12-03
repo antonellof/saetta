@@ -197,7 +197,15 @@ typedef struct Engine {
     bool idle_pending;
     bool saved_set[MAX_CONV];
     uint64_t saved_gen[MAX_CONV];
+    // saetta serve's start states (serve_save_start): the sha256 of each conversation start (its
+    // first message's tokens) saved or found in the store by this process, the last START_SEEN
+    // of them, so each is looked up once
+    uint8_t start_seen[8][32];
+    size_t n_start_seen;
+    // the token of the system role after im_start (Qwen; UINT32_MAX: none)
+    uint32_t sys_role;
 } Engine;
+#define START_SEEN 8
 
 // saetta serve was asked to stop (SIGTERM, SIGINT): the request in progress ends as if its client
 // had left, then the server saves and exits (server_serve).
@@ -1255,6 +1263,19 @@ static bool msg_start_id(const Engine *e, uint32_t id) {
     return false;
 }
 
+// saetta serve (Qwen chat format): where the first message of the prompt ids[0..n) ends when it is
+// the system's (the system prompt and the tools, which every session of an agent shares), at
+// ST_MIN_TOKENS or more (ids[p], the next message's im_start, is in ids): serve_save_start saves
+// the conversation's start there, and generate_reply cuts the prompt there so a checkpoint holds it. 0 otherwise (a conversation that
+// starts with the user's own text shares nothing).
+static size_t serve_start_end(const Engine *e, const uint32_t *ids, size_t n) {
+    if (!e->serve_saves || !e->store || e->sys_role == UINT32_MAX || n <= ST_MIN_TOKENS) return 0;
+    if (ids[0] != e->im_start || ids[1] != e->sys_role) return 0;
+    for (size_t p = 2; p < n; p++)
+        if (ids[p] == e->im_start) return p >= ST_MIN_TOKENS ? p : 0;
+    return 0;
+}
+
 static Err hook_chunk_done(void *ctx, size_t pos) {
     Hook *h = ctx;
     while (h->ci < h->ncuts && h->cuts[h->ci] < pos) h->ci++;
@@ -1325,6 +1346,9 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
             // sessions sharing its system prompt and tools, other subagents of its parent), and,
             // when the caller asks (saetta_fork_point: Saetta Code's agent with subagents, whose
             // prompts are this one less its generation prompt), just before its generation prompt
+            // saetta serve: the end of a system message first (its start state's checkpoint)
+            const size_t sb = serve_start_end(e, ids, n);
+            if (sb > reused) ncuts = session_point_cuts_add(cuts, ncuts, cap, reused, n, sb);
             size_t src = 0, left = shared_elsewhere(e, ids, n, &src);
             if (left > 0) {
                 ncuts = session_point_cuts_add(cuts, ncuts, cap, reused, n, left - 1);
@@ -2145,10 +2169,73 @@ static void serve_save(Engine *e, size_t i) {
     e->saved_gen[i] = e->conv_gen[i];
 }
 
+// saetta serve (Qwen chat format): the active conversation's start, its first message when it is
+// the system's (the system prompt and the tools: every session of an agent sends the same ones, in any project; Claude Code's are about
+// 17K tokens), saved as a state of its own once the conversation holds a checkpoint there. A new
+// session on a server that has not read that start (a restarted one: saetta start runs one per
+// agent run) restores it from the store instead of reading it (state_restore: its snapshot is a
+// prefix of the new prompt). The state's chunks are the conversation's own (same lineage, same
+// keys), so its later saves reuse them and this one writes only its tail and snapshot when they are
+// there; a start under ST_MIN_TOKENS is not saved. In the request's turn, after its reply.
+static void serve_save_start(Engine *e) {
+    size_t i = e->active;
+    Session *s = e->s;
+    if (e->conv_lora[i] != -1) return;
+    // the point at b (its tokens are ptoks[0..b), its MTP row pairs ptoks[b])
+    size_t b = serve_start_end(e, s->ptoks.ptr, s->ptoks.len);
+    if (!b) return;
+    int k = session_point_at(s->pts, b);
+    if (k < 0 || !s->pts[k].gdn) return;
+    uint8_t h[32];
+    Sha256 sh;
+    sha256_init(&sh);
+    sha256_update(&sh, s->ptoks.ptr, b * sizeof(uint32_t));
+    sha256_final(&sh, h);
+    for (size_t q = 0; q < e->n_start_seen && q < START_SEEN; q++)
+        if (!memcmp(e->start_seen[q], h, 32)) return;
+    // a state with a snapshot at b for these tokens is there already (another session's start, or a
+    // state this conversation was restored from); recorded once found or saved (a save the store
+    // refuses is tried again after the next request)
+    char name[33];
+    if (state_store_find(e->store, s->ptoks.ptr, b + 1, b - 1, name, NULL) == b) {
+        memcpy(e->start_seen[e->n_start_seen++ % START_SEEN], h, 32);
+        return;
+    }
+    StLayout lay;
+    if (!session_state_layout(s, 2 + (size_t)k, b, &lay)) return;
+    void *hold[3];
+    size_t nh = 0;
+    hold[nh++] = sx_buffer_retain(s->kv);
+    if (s->ixk) hold[nh++] = sx_buffer_retain(s->ixk);
+    if (s->bk) hold[nh++] = sx_buffer_retain(s->bk);
+    if (!e->lin_set[i]) {
+        arc4random_buf(e->lin[i], 16);
+        e->lin_set[i] = true;
+    }
+    if (b > e->lin_hw[i]) e->lin_hw[i] = b;
+    // the speculation controller a conversation starts with (apply's for a fresh start): a session
+    // restored from it learns its own, as one that read its start
+    const Point *pt = &s->pts[k];
+    StMeta meta = {.nsnap = 1, .extra_len = sizeof(SpecSaved)};
+    SpecSaved sv = {SPEC_SAVED_MAGIC, GATE_INIT, DEPTH_INIT};
+    memcpy(meta.extra, &sv, sizeof sv);
+    meta.snap[0] = (StSnap){b, {pt->prev[0], pt->prev[1]}, pt->since_eos, false, true, s->ptoks.ptr[b]};
+    memcpy(meta.lineage, e->lin[i], 16);
+    size_t ninh = MIN(e->ninh[i], b / ST_CHUNK);
+    if (state_store_save(e->store, &lay, s->ptoks.ptr, b, &meta, (const uint8_t (*)[32])e->inh[i], ninh, hold, nh, release_buf)) {
+        memcpy(e->start_seen[e->n_start_seen++ % START_SEEN], h, 32);
+        dbg("state: saved the conversation's start, %zu tokens\n", b);
+    }
+}
+
 // After a request that succeeded (in its turn): a reply without a tool call ends the agent's turn
 // and is saved now; a tool call leaves the conversation pending (the agent sends its result next).
-static void serve_after_reply(Engine *e) {
+// Either way, after a request that succeeded (ok), the conversation's start is saved once
+// (serve_save_start): a request cut short at the cut at the start's end (a client gone, a stop)
+// left the MTP head's row there unwritten, which the next chunk writes.
+static void serve_after_reply(Engine *e, bool ok) {
     if (!e->serve_saves || !e->store) return;
+    if (ok) serve_save_start(e);
     if (e->turn_open) e->idle_pending = true; // every changed conversation, at the idle save
     else serve_save(e, e->active);
 }
@@ -2523,7 +2610,7 @@ static Err connection(Engine *e, int fd, bool guard, void (*authed)(void *), voi
             Err err = counting ? count_tokens(e, &a, c, &h, bs, &w.status) : handle(e, &a, c, &h, bs, fmt, &w);
             if (!counting) {
                 if (err) e->turn_open = true; // a reply cut short: pending, as after a tool call
-                serve_after_reply(e);
+                serve_after_reply(e, err == NULL);
             }
             turn_done(e);
             if (err) {
@@ -2706,6 +2793,8 @@ static Err engine_open(Arena *arena, const char *dir, const char *const *loras, 
     if (chat_is_qwen(model_info(m)->chat) && !tokenizer_token_id(tok, S("<|im_start|>"), &e->im_start)) e->im_start = UINT32_MAX;
     e->n_msg_start = 0;
     if (model_info(m)->chat == CHAT_QWEN && e->im_start != UINT32_MAX) e->msg_start[e->n_msg_start++] = e->im_start;
+    e->sys_role = UINT32_MAX;
+    if (e->n_msg_start && e->msg_start[0] == e->im_start && !tokenizer_token_id(tok, S("system"), &e->sys_role)) e->sys_role = UINT32_MAX;
     if (model_info(m)->chat == CHAT_INKLING) {
         static const char *const roles[] = {"<|message_user|>", "<|message_model|>", "<|message_system|>", "<|message_tool|>"};
         for (size_t i = 0; i < 4; i++) {

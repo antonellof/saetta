@@ -1,5 +1,5 @@
 // Checkpoints at message boundaries through the in-process engine (src/server.c), with a model (one
-// engine for all six tests, which run in this order):
+// engine for all seven tests, which run in this order):
 // a request whose prompt leaves the conversation's history at a message start restarts at that
 // start's checkpoint, and what it generates equals the same request read on without a restart
 // (greedy, speculation as configured). Needs SAETTA_POINTS_TEST_PACK (a Qwen3.8 pack: the Coder or
@@ -466,6 +466,75 @@ TEST(points_engine_serve_saves_at_turn_end) {
     dbg("points_engine: serve saves, B %zu tokens, restored at %zu; answers %s | %s; tool reply %s\n", nB, r, cB1, cB2, cT);
     server_engine_serve_saves(e, false);
     free(bB), free(cB1), free(bT), free(cT), free(bX), free(bY), free(bZ), free(cB2);
+}
+
+// [system s (2500 words), user u (300 words)] with the lookup tool (in the system message), its call
+// forced when force; greedy, no thinking
+static char *body_sys(uint32_t sys, uint32_t u, bool force) {
+    Buf b = {0};
+    buf_adds(&b, "{\"messages\":[{\"role\":\"system\",\"content\":\"");
+    words(&b, sys, 2500);
+    buf_adds(&b, "\"},{\"role\":\"user\",\"content\":\"");
+    words(&b, u, 300);
+    buf_adds(&b, " Which topic numbers came up? One line.\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":"
+                 "\"lookup\",\"description\":\"Looks up a topic by its number\",\"parameters\":{\"type\":\"object\","
+                 "\"properties\":{\"topic\":{\"type\":\"string\"}},\"required\":[\"topic\"]}}}]");
+    if (force) buf_adds(&b, ",\"tool_choice\":{\"type\":\"function\",\"function\":{\"name\":\"lookup\"}}");
+    buf_adds(&b, ",\"max_tokens\":24,\"temperature\":0,\"chat_template_kwargs\":{\"enable_thinking\":false}}");
+    char *r = strdup(b.ptr);
+    buf_free(&b);
+    return r;
+}
+
+// saetta serve's start states: a session's first message (its system prompt) is saved as a state
+// of its own after its first request, even one that ends in a tool call (nothing else is saved
+// then), once; a new session with the same system message on a server that no longer holds it (a
+// restarted one) restores it from the store, and answers as the same request read from 0.
+TEST(points_engine_serve_saves_the_start) {
+    const char *pack = getenv("SAETTA_POINTS_TEST_PACK");
+    if (!pack) SKIP("SAETTA_POINTS_TEST_PACK not set (loads a model)");
+    Engine *e = engine_for(pack);
+    EXPECT(e != NULL);
+    if (!e) return;
+    if (!has_store && strstr(server_engine_model(e), "inkling")) SKIP("Inkling 2 has no saved-state layout");
+    EXPECT(has_store);
+    if (!has_store) return;
+    size_t r;
+    // Q's answer read from 0 (in process: no serve save; Q may answer or call the tool)
+    char *q = body_sys(70, 72, false), *p = body_sys(70, 71, true);
+    char *cQ1 = chat_s(e, q, NULL, &r);
+    EXPECT_EQ(r, 0);
+    size_t nQ = atomic_load(&server_engine_stats(e)->prompt_total);
+    server_engine_serve_saves(e, true);
+    server_engine_state_flush(e);
+    size_t n0 = count_states(store_root);
+    // P over HTTP: it starts at Q's checkpoint at its user message (a copy of Q's rows) and ends in
+    // a tool call: only its start is saved
+    char *cP = http_chat(e, p, &r);
+    size_t rP = r;
+    EXPECT(strstr(last_http, "\"finish_reason\":\"tool_calls\"") != NULL);
+    EXPECT(rP >= ST_MIN_TOKENS);
+    server_engine_state_flush(e);
+    EXPECT_EQ(count_states(store_root), n0 + 1);
+    // three other conversations from 0 in every slot (in process: no serve save)
+    char *bX = body(94, NULL, 0, 4), *bY = body(95, NULL, 0, 4), *bZ = body(96, NULL, 0, 4);
+    free(chat_s(e, bX, NULL, &r));
+    EXPECT_EQ(r, 0);
+    free(chat_s(e, bY, NULL, &r));
+    EXPECT_EQ(r, 0);
+    free(chat_s(e, bZ, NULL, &r));
+    EXPECT_EQ(r, 0);
+    // Q over HTTP: restored at the start P saved, the same answer as read from 0; its reply ends its
+    // turn, so its conversation is saved, and its start (the same) is not saved again
+    char *cQ2 = http_chat(e, q, &r);
+    EXPECT_EQ(r, rP);
+    EXPECT(r < nQ - 1);
+    EXPECT_STR(str(cQ2), str(cQ1));
+    server_engine_state_flush(e);
+    EXPECT_EQ(count_states(store_root), n0 + 2);
+    dbg("points_engine: serve start state, %zu of %zu tokens restored; answers %s | %s\n", r, nQ, cQ1, cQ2);
+    server_engine_serve_saves(e, false);
+    free(q), free(p), free(cQ1), free(cP), free(bX), free(bY), free(bZ), free(cQ2);
     char cmd[200];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", store_root);
     (void)system(cmd);

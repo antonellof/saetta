@@ -5,6 +5,10 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+### Added
+
+- The server keeps the start that new sessions share. After a session's first request, `saetta serve` (and `saetta start` for Claude Code, pi and opencode) saves the first message, when it is the system prompt with the tool definitions, as a state of its own in `~/.saetta/state`. A new session of the same agent on a server that has not read it yet restores it instead of reading it: Claude Code's first request on a new server reads about 2,200 of its 19,500 tokens instead of all of them: its prompt took 2.6 s instead of 8.5 s on the Coder pack (median of 3). pi's and Saetta Code's starts (about 1,250 tokens) are too short to be saved.
+
 ## [0.36.0] - 2026-12-02
 
 ### Added

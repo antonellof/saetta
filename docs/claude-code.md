@@ -11,7 +11,7 @@ saetta download coder      # once (or the pack that fits this Mac: saetta downlo
 saetta start claude        # starts the server, then Claude Code pointed at it
 ```
 
-Run it in your project folder, as you would run `claude`. The first start loads the model (5 to 10 s); Claude Code opens when the server is ready. When you quit Claude Code the server stops, unless another session still uses it.
+Run it in your project folder, as you would run `claude`. The first start loads the model (5 to 10 s); Claude Code opens when the server is ready. When you quit Claude Code the server stops, unless another session still uses it. Conversations are saved to `~/.saetta/state` when the server stops, so `--continue` and `--resume` read only the new messages, and Claude Code's system prompt and tools (about 17,000 tokens, the same in every project) are read once and then restored on later starts ([Sessions](sessions.md#conversations-on-disk)).
 
 Everything after `--` goes to Claude Code:
 

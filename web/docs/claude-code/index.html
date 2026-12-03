@@ -46,7 +46,7 @@
     <div class="wrap">
       <a class="brand" href="/">
         <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><path d="M18.5 3 7 18h7.5L12 29l13-16h-7.8z" fill="currentColor"/></svg>
-        Saetta <span class="ver">v0.36.0</span>
+        Saetta <span class="ver">v0.37.0</span>
       </a>
       <nav class="links">
         <button class="icon-btn nav-menu" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav-pages">
@@ -92,7 +92,7 @@
 <h2 id="quick-start"><a class="anchor" href="#quick-start" aria-hidden="true" tabindex="-1">#</a>Quick start</h2>
 <div class="code doc-code"><div class="code-head"><span>shell</span><button class="copy" type="button">Copy</button></div><pre><code>saetta download coder      <span class="hljs-comment"># once (or the pack that fits this Mac: saetta download)</span>
 saetta start claude        <span class="hljs-comment"># starts the server, then Claude Code pointed at it</span></code></pre></div>
-<p>Run it in your project folder, as you would run <code>claude</code>. The first start loads the model (5 to 10 s); Claude Code opens when the server is ready. When you quit Claude Code the server stops, unless another session still uses it.</p>
+<p>Run it in your project folder, as you would run <code>claude</code>. The first start loads the model (5 to 10 s); Claude Code opens when the server is ready. When you quit Claude Code the server stops, unless another session still uses it. Conversations are saved to <code>~/.saetta/state</code> when the server stops, so <code>--continue</code> and <code>--resume</code> read only the new messages, and Claude Code&#39;s system prompt and tools (about 17,000 tokens, the same in every project) are read once and then restored on later starts (<a href="/docs/sessions/#conversations-on-disk">Sessions</a>).</p>
 <p>Everything after <code>--</code> goes to Claude Code:</p>
 <div class="code doc-code"><div class="code-head"><span>shell</span><button class="copy" type="button">Copy</button></div><pre><code>saetta start claude -- -p <span class="hljs-string">&quot;fix the failing test in tests/test_parser.py&quot;</span>   <span class="hljs-comment"># one turn, no interface</span>
 saetta start claude -- --<span class="hljs-built_in">continue</span>                                          <span class="hljs-comment"># resume the last conversation</span>

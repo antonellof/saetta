@@ -42,6 +42,7 @@ static const char *const engine_env_other[] = {
     "SAETTA_QGEN_BENCH", "SAETTA_RAM_GB",      "SAETTA_SPIN",         "SAETTA_TIMING",       "SAETTA_VERIFY_DUMP",  "SAETTA_VERIFY_DUMP_FREE",
     "SAETTA_VERIFY_FREE_RUN", "SAETTA_VERIFY_LAYERS",
     "SAETTA_PREREAD",
+    "SAETTA_ROOM_GB", // the memory conversations may take, an experiment (server.c room_for)
     "SAETTA_EXPERIMENTAL", // which download entries are listed (download.c)
     "SAETTA_STATE", "SAETTA_STATE_IDLE", "SAETTA_STATE_EXIT_S", // saetta serve's saves (server.c)
     "SAETTA_MTP_FULL",

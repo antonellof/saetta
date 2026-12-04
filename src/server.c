@@ -126,6 +126,9 @@ typedef struct Engine {
     size_t active;
     uint64_t clock;
     size_t max_conv;
+    // SAETTA_ROOM_GB (an experiment): the GPU memory conversations may take beyond what the engine
+    // held when it came up (room_alloc0), as on a Mac with less memory; 0: the machine's own limits
+    uint64_t room_cap, room_alloc0;
     // LoRA adapter (model_lora_find index, -1: none) whose state each conversation holds: its
     // KV cache, restore and prefix points depend on it, so reuse stays within one adapter
     int conv_lora[MAX_CONV];
@@ -328,6 +331,10 @@ static uint64_t free_bytes(Engine *e) {
 // working-set limit, while RAM has room; inactive pages are not counted, they hold the
 // mapped weights).
 static bool room_for(Engine *e, uint64_t bytes, uint64_t gpu_margin) {
+    if (e->room_cap) {
+        const uint64_t al = sx_device_allocated_size(e->g->dev), used = al > e->room_alloc0 ? al - e->room_alloc0 : 0;
+        if (used + bytes > e->room_cap) return false;
+    }
     if (free_bytes(e) >= bytes + gpu_margin) return true;
     uint32_t free_pages = 0;
     uint64_t page = 16384;
@@ -1325,6 +1332,10 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
     TRY(apply(e, start, true));
     const char *pv = getenv("SAETTA_POINTS");
     bool points_on = pv ? pv[0] != '0' : true;
+    // SAETTA_POINTS=generic (an ablation): only the checkpoints a server that knows nothing of the
+    // conversation's structure would keep: the request's start, multiples of PT_EVERY and where the
+    // prompt leaves another conversation's tokens; no message starts, system end or fork point
+    const bool generic = pv && strcmp(pv, "generic") == 0;
     if (n - 1 > reused) {
         // the checkpoints of this prompt: one at its start (where the conversation's history ends
         // and the new messages begin: a retry, an edit or a /fork of this request restarts there; no
@@ -1341,21 +1352,21 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
             }
             size_t cap = (n - 1 - reused) / PT_GAP + 6;
             cuts = ARENA_ARRAY(a, size_t, cap);
-            ncuts = session_point_cuts_any(ids, n, reused, e->msg_start, e->n_msg_start, cuts, cap);
+            ncuts = session_point_cuts_any(ids, n, reused, e->msg_start, generic ? 0 : e->n_msg_start, cuts, cap);
             // where the prompt leaves another conversation's tokens (its siblings' start: other
             // sessions sharing its system prompt and tools, other subagents of its parent), and,
             // when the caller asks (saetta_fork_point: Saetta Code's agent with subagents, whose
             // prompts are this one less its generation prompt), just before its generation prompt
             // saetta serve: the end of a system message first (its start state's checkpoint)
             const size_t sb = serve_start_end(e, ids, n);
-            if (sb > reused) ncuts = session_point_cuts_add(cuts, ncuts, cap, reused, n, sb);
+            if (sb > reused && !generic) ncuts = session_point_cuts_add(cuts, ncuts, cap, reused, n, sb);
             size_t src = 0, left = shared_elsewhere(e, ids, n, &src);
             if (left > 0) {
                 ncuts = session_point_cuts_add(cuts, ncuts, cap, reused, n, left - 1);
                 shared_x = left - 1;
                 shared_src = src;
             }
-            if (fork_point_asked(r)) {
+            if (fork_point_asked(r) && !generic) {
                 // at the generation prompt's <|im_start|>, at most n - 1 - point_tail (a later one: the
                 // few tokens of the last message between are read again by the children)
                 size_t x = n - 1 - MIN(n - 1, point_tail(e)), im = n;
@@ -2785,6 +2796,15 @@ static Err engine_open(Arena *arena, const char *dir, const char *const *loras, 
         }
     }
     e->tok = tok;
+    {
+        const char *rv = getenv("SAETTA_ROOM_GB");
+        uint64_t x;
+        if (rv && !parse_u64(str(rv), &x) && x > 0) {
+            e->room_cap = x << 30;
+            e->room_alloc0 = sx_device_allocated_size(g->dev);
+            dbg("saetta: conversations limited to %llu GB of memory (SAETTA_ROOM_GB)\n", (unsigned long long)x);
+        }
+    }
     qgen_prng_init(&e->rng, (uint64_t)(int64_t)wall_ns());
     if ((chat_is_qwen(model_info(m)->chat) || model_info(m)->chat == CHAT_DSV41) && !tokenizer_token_id(tok, S("</think>"), &e->think_end))
         return "BadTokenizer";

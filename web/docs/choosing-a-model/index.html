@@ -46,7 +46,7 @@
     <div class="wrap">
       <a class="brand" href="/">
         <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><path d="M18.5 3 7 18h7.5L12 29l13-16h-7.8z" fill="currentColor"/></svg>
-        Saetta <span class="ver">v0.37.0</span>
+        Saetta <span class="ver">v0.38.0</span>
       </a>
       <nav class="links">
         <button class="icon-btn nav-menu" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav-pages">
@@ -117,6 +117,8 @@
 <tr><td><strong>Ornith-1.5</strong></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
 <tr><td><code>ornith-35b</code></td><td><a href="https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B-MLX-4bit" rel="noopener">Ornith-1.5-35B-A3B</a>, 256 experts, 8 active, 4-bit</td><td>20 GB</td><td>32 GB</td><td>prompt lookup</td><td>Verified 79.0 ⁶, Pro 59.6 ⁶</td><td>67.8 ⁶</td></tr>
 <tr><td><code>ornith-122b</code></td><td><a href="https://huggingface.co/ornith-ai/Ornith-1.5-122B-MLX-4bit" rel="noopener">Ornith-1.5-122B</a>, 256 experts, 8 active, 4-bit</td><td>70 GB</td><td>96 GB</td><td>prompt lookup</td><td>Verified 84.5 ⁶, Pro 76.9 ⁶</td><td>81.2 ⁶</td></tr>
+<tr><td><strong>Qwen4</strong></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><td><code>qwen4-35b</code></td><td><a href="https://huggingface.co/mlx-community/Qwen4-35B-A3B-4bit-text" rel="noopener">Qwen4-35B-A3B</a>, 256 experts, 8 active, 4-bit, text only</td><td>31 GB</td><td>48 GB</td><td>1M context</td><td>n/p (DeepSWE v1.1 61.8 ¹⁰)</td><td>n/p (4.1: 21.2 ¹⁰)</td></tr>
 <tr><td><strong>DeepSeek-V4.1-Flash</strong></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
 <tr><td><code>deepseek-v41-coder</code></td><td><a href="https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF" rel="noopener">DeepSeek-V4.1-Flash Coder</a>, 192 of 384 experts, GGUF (IQ1_M / IQ2 experts) read in place</td><td>183 GB (72 GB of weights, 111 GB Engram table)</td><td>96 GB</td><td>1M context</td><td>Verified 77.0 ⁸</td><td>n/p</td></tr></tbody></table></div>
 <p>SWE-bench and Terminal-Bench are the publishers&#39; scores for the full-precision model, each with its own harness, not measured by Saetta on these packs:</p>
@@ -128,7 +130,7 @@
 <li><a href="https://huggingface.co/Jackrong/Qwopus3.8-27B-Coder-Flash" rel="noopener">Jackrong</a> publishes only its own local tests for Qwopus (an MMLU-Pro subset of 1,500 questions, 93.87; 9 of 9 runs of a 3-task coding-agent test), not comparable with these.</li>
 <li><a href="https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B" rel="noopener">ornith-ai</a> (<a href="https://huggingface.co/ornith-ai/Ornith-1.5-122B" rel="noopener">122B</a>; SWE-bench with OpenHands; Terminal-Bench 2.1 with Terminus-2 for the 35B, with Claude Code for the 122B).</li>
 </ol>
-<p>⁷ <a href="https://huggingface.co/harness-hub/Inkling-2-Mini-pi-adapted" rel="noopener">harness-hub</a> (the adapter under pi at reasoning effort high: SWE-bench Pro&#39;s hard 51 tasks, Terminal-Bench 2.1 avg@3 with 1 h per task; the base model scores 66.7 and 44.2 there, under the same setup). ⁸ <a href="https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF" rel="noopener">ISTA-DASLab</a> (this pack at reasoning effort 50, Saetta&#39;s default for it; 81.2 for the FP8 / FP4 base model). ⁹ <a href="https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF" rel="noopener">prism-ml</a> (the ternary model against Qwen3.8-27B in FP16: SWE-bench Verified 75.6 against 80.6, Terminal-Bench 2.1 60.1 against 70.8, LiveCodeBench v6 83.0 against 87.6, tool-calling average 77.2 against 77.7). n/p: not published (Qwen publishes no Terminal-Bench score for Flash-Next; the fine-tunes publish none for either).</p>
+<p>⁷ <a href="https://huggingface.co/harness-hub/Inkling-2-Mini-pi-adapted" rel="noopener">harness-hub</a> (the adapter under pi at reasoning effort high: SWE-bench Pro&#39;s hard 51 tasks, Terminal-Bench 2.1 avg@3 with 1 h per task; the base model scores 66.7 and 44.2 there, under the same setup). ⁸ <a href="https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF" rel="noopener">ISTA-DASLab</a> (this pack at reasoning effort 50, Saetta&#39;s default for it; 81.2 for the FP8 / FP4 base model). ⁹ <a href="https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF" rel="noopener">prism-ml</a> (the ternary model against Qwen3.8-27B in FP16: SWE-bench Verified 75.6 against 80.6, Terminal-Bench 2.1 60.1 against 70.8, LiveCodeBench v6 83.0 against 87.6, tool-calling average 77.2 against 77.7). n/p: not published (Qwen publishes no Terminal-Bench score for Flash-Next; the fine-tunes publish none for either). ¹⁰ <a href="https://huggingface.co/Qwen/Qwen4-35B-A3B" rel="noopener">Qwen</a> publishes no SWE-bench or Terminal-Bench 2.1 score: DeepSWE v1.1 61.8, and Terminal Bench 4.1 21.2 cited from Artificial Analysis.</p>
 <h2 id="downloading"><a class="anchor" href="#downloading" aria-hidden="true" tabindex="-1">#</a>Downloading</h2>
 <div class="code doc-code"><div class="code-head"><span>shell</span><button class="copy" type="button">Copy</button></div><pre><code>saetta download coder            <span class="hljs-comment"># one pack</span>
 saetta download all              <span class="hljs-comment"># coder and full</span>
@@ -137,7 +139,7 @@ saetta info coder                <span class="hljs-comment"># what a downloaded 
 <p>Downloads are resumable and hash-checked, with 4 parallel file downloads by default (<code>--jobs N</code>). <code>27b-turbo</code>, <code>27b-coder390</code> and <code>27b-fable5</code> (and their 8-bit variants) fetch a GGUF, convert it into a Saetta pack and delete it; see <a href="/docs/gguf-import/">GGUF import</a>. <code>deepseek-v41-coder</code> is a GGUF that Saetta reads in place: its 72 GB of weights stay in memory and its 111 GB Engram table is read from the SSD a row at a time (190 GB of free disk for the download).</p>
 <p>Inside Saetta Code, <code>/model</code> lists every pack, shows its size and the free disk, and downloads the one you pick.</p>
 <h2 id="licenses"><a class="anchor" href="#licenses" aria-hidden="true" tabindex="-1">#</a>Licenses</h2>
-<p>Flash-Next: Qwen Community License 1.0. Qwen3.8-27B, the pi adapter, TURBO, Coder390, Fable-5, Qwopus and Inkling 2 Mini: Apache-2.0. Ornith-1.5 and DeepSeek-V4.1-Flash: MIT. No weights are part of the Saetta repository.</p>
+<p>Flash-Next: Qwen Community License 1.0. Qwen4-35B-A3B, Qwen3.8-27B, the pi adapter, TURBO, Coder390, Fable-5, Qwopus and Inkling 2 Mini: Apache-2.0. Ornith-1.5 and DeepSeek-V4.1-Flash: MIT. No weights are part of the Saetta repository.</p>
       </article>
       <p class="doc-edit"><a href="https://github.com/antonellof/saetta/blob/main/docs/choosing-a-model.md" rel="noopener">Edit this page on GitHub</a></p>
       <nav class="doc-pager" aria-label="Previous and next"><a class="prev" href="/docs/quickstart/"><span>Previous</span>Quickstart</a><a class="next" href="/docs/saetta-code/"><span>Next</span>Overview</a></nav>

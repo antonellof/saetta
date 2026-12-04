@@ -5,6 +5,17 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-04
+
+### Added
+
+- Qwen4-35B-A3B (Qwen, Apache-2.0): a mixture of 256 experts with 8 active per token (about 3B), the architecture of Qwen3.8-Flash-Next at a smaller size. `saetta download qwen4-35b` fetches mlx-community's 4-bit text-only pack (31 GB; Macs with 48 GB or more), then `saetta start code --pack qwen4-35b`. Context up to 1M tokens where memory allows. Its chat format: reasoning effort `xhigh`, `high` (default), `low` or `off`, tool results in their own turn. First version: prompt lookup speeds up answers; this pack has no draft head, and its 4-bit layout (groups of 64) does not use the kernels tuned for the Coder pack yet.
+- Experiment switches, off by default: `SAETTA_POINTS=generic` (the server keeps only the checkpoints a server blind to the conversation's structure would), `SAETTA_ROOM_GB` (caps the GPU memory conversations may take, so evictions follow memory as on a smaller Mac) and `SAETTA_FORK_POINT_HTTP=1` (Saetta Code sends the subagent fork point to a saetta server over plain HTTP too).
+
+### Fixed
+
+- Claude Code requests with thinking disabled no longer carry a reasoning effort to the chat template.
+
 ## [0.37.0] - 2026-12-03
 
 ### Added

@@ -18,7 +18,7 @@ Yes. `saetta start claude` runs Claude Code against Saetta's Anthropic-compatibl
 
 ## Which Mac do I need?
 
-Any Apple Silicon Mac (M1 or later) with 32 GB of memory or more and macOS 26 or later. 32 GB runs Qwen3.8-27B in 4-bit, its Qwopus fine-tune, Ternary Bonsai 2.5 27B, Inkling 2 Mini or Ornith-1.5-35B-A3B, 36 GB the 27B TURBO or Fable-5 coding fine-tunes, 48 GB the 8-bit 27B packs and the Coder390 fine-tune, 96 GB Qwen3.8-Flash-Next Coder, Ornith-1.5-122B or DeepSeek-V4.1-Flash Coder and 128 GB the full Flash-Next. Saetta picks the one that fits. See [Choosing a model](choosing-a-model.md).
+Any Apple Silicon Mac (M1 or later) with 32 GB of memory or more and macOS 26 or later. 32 GB runs Qwen3.8-27B in 4-bit, its Qwopus fine-tune, Ternary Bonsai 2.5 27B, Inkling 2 Mini or Ornith-1.5-35B-A3B, 36 GB the 27B TURBO or Fable-5 coding fine-tunes, 48 GB the 8-bit 27B packs, the Coder390 fine-tune and Qwen4-35B-A3B, 96 GB Qwen3.8-Flash-Next Coder, Ornith-1.5-122B or DeepSeek-V4.1-Flash Coder and 128 GB the full Flash-Next. Saetta picks the one that fits. See [Choosing a model](choosing-a-model.md).
 
 ## Does my code leave my machine?
 
@@ -26,7 +26,7 @@ No. The model runs on your Mac, inside the agent or in a server that listens onl
 
 ## Is Saetta free?
 
-Yes. Saetta is open source under the MIT license. The models keep their own licenses: Qwen3.8-27B and its TURBO, Coder390, Fable-5 and Qwopus fine-tunes are Apache-2.0, Qwen3.8-Flash-Next uses the Qwen Community License.
+Yes. Saetta is open source under the MIT license. The models keep their own licenses: Qwen3.8-27B and its TURBO, Coder390, Fable-5 and Qwopus fine-tunes and Qwen4-35B-A3B are Apache-2.0, Qwen3.8-Flash-Next uses the Qwen Community License.
 
 ## How fast is it?
 
@@ -34,7 +34,7 @@ On an M5 Max with 128 GB, Qwen3.8-Flash-Next reads prompts at 2,200 to 2,400 tok
 
 ## Which models does it run?
 
-Qwen3.8-Flash-Next (the pruned Coder variant and the full model), Qwen3.8-27B in 4-bit and 8-bit, Ternary Bonsai 2.5 27B from prism-ml (Qwen3.8-27B trained to ternary weights), Inkling 2 Mini from Thinking Machines (a 26B mixture of experts with 3.4B active), Ornith-1.5 from ornith-ai (the 35B-A3B and the 122B, mixtures of experts on Qwen3.5) and DeepSeek-V4.1-Flash as ISTA-DASLab's Coder pack, with LoRA adapters and the TURBO, Coder390, Fable-5 and Qwopus coding fine-tunes. Any Qwen3.8-27B GGUF can be converted with `saetta import`. See [GGUF import](gguf-import.md).
+Qwen3.8-Flash-Next (the pruned Coder variant and the full model), Qwen3.8-27B in 4-bit and 8-bit, Ternary Bonsai 2.5 27B from prism-ml (Qwen3.8-27B trained to ternary weights), Inkling 2 Mini from Thinking Machines (a 26B mixture of experts with 3.4B active), Ornith-1.5 from ornith-ai (the 35B-A3B and the 122B, mixtures of experts on Qwen3.5), Qwen4-35B-A3B (a 35B mixture of experts with 3B active) and DeepSeek-V4.1-Flash as ISTA-DASLab's Coder pack, with LoRA adapters and the TURBO, Coder390, Fable-5 and Qwopus coding fine-tunes. Any Qwen3.8-27B GGUF can be converted with `saetta import`. See [GGUF import](gguf-import.md).
 
 ## Can two agents use the model at once?
 

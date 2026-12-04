@@ -10,15 +10,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Saetta: a local coding agent with the model built in, for Apple Silicon Macs</title>
-  <meta name="description" content="Saetta is a local coding agent for Apple Silicon Macs with the model built in: a C port of pi that runs Qwen3.8, Ternary Bonsai 2.5, Inkling 2 Mini, Ornith-1.5 and DeepSeek-V4.1-Flash in its own process, with no Python, no Node and no server. Its engine also serves Claude Code, pi and opencode. It works offline and is open source under the MIT license.">
-  <meta name="keywords" content="Saetta, Saetta Code, Inkling 2 Mini, Qwen3.8, Ornith-1.5, Ternary Bonsai 2.5, DeepSeek-V4.1-Flash, local coding agent, local LLM for coding, local coding model, run LLM locally on Mac, Apple Silicon LLM, pi coding agent, Claude Code local model, offline coding agent, Qwen3.8, Metal inference engine, private code AI">
+  <meta name="description" content="Saetta is a local coding agent for Apple Silicon Macs with the model built in: a C port of pi that runs Qwen3.8, Qwen4, Ternary Bonsai 2.5, Inkling 2 Mini, Ornith-1.5 and DeepSeek-V4.1-Flash in its own process, with no Python, no Node and no server. Its engine also serves Claude Code, pi and opencode. It works offline and is open source under the MIT license.">
+  <meta name="keywords" content="Saetta, Saetta Code, Inkling 2 Mini, Qwen3.8, Qwen4-35B-A3B, Ornith-1.5, Ternary Bonsai 2.5, DeepSeek-V4.1-Flash, local coding agent, local LLM for coding, local coding model, run LLM locally on Mac, Apple Silicon LLM, pi coding agent, Claude Code local model, offline coding agent, Qwen3.8, Metal inference engine, private code AI">
   <link rel="canonical" href="https://www.saetta.dev/">
   <meta name="robots" content="index, follow">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Saetta">
   <meta property="og:title" content="Saetta: a local coding agent with the model built in">
-  <meta property="og:description" content="A local coding agent that runs Qwen3.8, Ternary Bonsai 2.5, Inkling 2 Mini, Ornith-1.5 and DeepSeek-V4.1-Flash in its own process on Apple Silicon Macs, with pi's tools, sessions and terminal UI. Its engine also serves Claude Code, pi and opencode.">
+  <meta property="og:description" content="A local coding agent that runs Qwen3.8, Qwen4, Ternary Bonsai 2.5, Inkling 2 Mini, Ornith-1.5 and DeepSeek-V4.1-Flash in its own process on Apple Silicon Macs, with pi's tools, sessions and terminal UI. Its engine also serves Claude Code, pi and opencode.">
   <meta property="og:image" content="https://www.saetta.dev/assets/og-card.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
@@ -26,7 +26,7 @@
   <meta property="og:url" content="https://www.saetta.dev/">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Saetta: a local coding agent with the model built in">
-  <meta name="twitter:description" content="A local coding agent that runs Qwen3.8, Ternary Bonsai 2.5, Inkling 2 Mini, Ornith-1.5 and DeepSeek-V4.1-Flash in its own process on Apple Silicon Macs. Its engine also serves Claude Code, pi and opencode. Offline and MIT-licensed.">
+  <meta name="twitter:description" content="A local coding agent that runs Qwen3.8, Qwen4, Ternary Bonsai 2.5, Inkling 2 Mini, Ornith-1.5 and DeepSeek-V4.1-Flash in its own process on Apple Silicon Macs. Its engine also serves Claude Code, pi and opencode. Offline and MIT-licensed.">
   <meta name="twitter:image" content="https://www.saetta.dev/assets/og-card.png">
   <script type="application/ld+json">
   {
@@ -34,10 +34,10 @@
     "@type": "SoftwareApplication",
     "name": "Saetta",
     "url": "https://www.saetta.dev/",
-    "description": "Saetta is a local coding agent in C that runs Qwen3.8, Ternary Bonsai 2.5, Inkling 2 Mini, Ornith-1.5 and DeepSeek-V4.1-Flash coding models in its own process on Apple Silicon Macs. Its open-source inference engine, in C and hand-written Metal, also serves Claude Code, pi and opencode.",
+    "description": "Saetta is a local coding agent in C that runs Qwen3.8, Qwen4, Ternary Bonsai 2.5, Inkling 2 Mini, Ornith-1.5 and DeepSeek-V4.1-Flash coding models in its own process on Apple Silicon Macs. Its open-source inference engine, in C and hand-written Metal, also serves Claude Code, pi and opencode.",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "macOS 26 or later, Apple Silicon (M1 or later), 32 GB of memory or more",
-    "softwareVersion": "0.37.0",
+    "softwareVersion": "0.38.0",
     "license": "https://opensource.org/licenses/MIT",
     "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
     "downloadUrl": "https://github.com/antonellof/saetta/releases/latest",
@@ -102,7 +102,7 @@
    "name": "Which Mac do I need to run a coding LLM locally?",
    "acceptedAnswer": {
     "@type": "Answer",
-    "text": "Any Apple Silicon Mac (M1 or later) with 32 GB of memory or more and macOS 26 or later. 32 GB runs Qwen3.8-27B in 4-bit, its Qwopus fine-tune, Ternary Bonsai 2.5 27B, Inkling 2 Mini or Ornith-1.5-35B-A3B, 36 GB the 27B TURBO or Fable-5 coding fine-tunes, 48 GB the 8-bit 27B packs and the Coder390 fine-tune, 96 GB Qwen3.8-Flash-Next Coder, Ornith-1.5-122B or DeepSeek-V4.1-Flash Coder and 128 GB the full Flash-Next. Saetta picks the one that fits."
+    "text": "Any Apple Silicon Mac (M1 or later) with 32 GB of memory or more and macOS 26 or later. 32 GB runs Qwen3.8-27B in 4-bit, its Qwopus fine-tune, Ternary Bonsai 2.5 27B, Inkling 2 Mini or Ornith-1.5-35B-A3B, 36 GB the 27B TURBO or Fable-5 coding fine-tunes, 48 GB the 8-bit 27B packs, the Coder390 fine-tune and Qwen4-35B-A3B, 96 GB Qwen3.8-Flash-Next Coder, Ornith-1.5-122B or DeepSeek-V4.1-Flash Coder and 128 GB the full Flash-Next. Saetta picks the one that fits."
    }
   },
   {
@@ -118,7 +118,7 @@
    "name": "Is Saetta free?",
    "acceptedAnswer": {
     "@type": "Answer",
-    "text": "Yes. Saetta is open source under the MIT license. The models keep their own licenses: Qwen3.8-27B and its TURBO, Coder390, Fable-5 and Qwopus fine-tunes, Ternary Bonsai 2.5 and Inkling 2 Mini are Apache-2.0, Ornith-1.5 and DeepSeek-V4.1-Flash are MIT, Qwen3.8-Flash-Next uses the Qwen Community License."
+    "text": "Yes. Saetta is open source under the MIT license. The models keep their own licenses: Qwen3.8-27B and its TURBO, Coder390, Fable-5 and Qwopus fine-tunes, Ternary Bonsai 2.5, Inkling 2 Mini and Qwen4-35B-A3B are Apache-2.0, Ornith-1.5 and DeepSeek-V4.1-Flash are MIT, Qwen3.8-Flash-Next uses the Qwen Community License."
    }
   },
   {
@@ -134,7 +134,7 @@
    "name": "Which models does it run?",
    "acceptedAnswer": {
     "@type": "Answer",
-    "text": "Qwen3.8-Flash-Next (the pruned Coder variant and the full model), Qwen3.8-27B in 4-bit and 8-bit, Ternary Bonsai 2.5 27B from prism-ml (Qwen3.8-27B trained to ternary weights), Inkling 2 Mini from Thinking Machines (a 26B mixture of experts with 3.4B active), and Ornith-1.5 from ornith-ai (the 35B-A3B and the 122B, mixtures of experts on Qwen3.5) and DeepSeek-V4.1-Flash as ISTA-DASLab's Coder pack, with LoRA adapters and the TURBO, Coder390, Fable-5 and Qwopus coding fine-tunes. Any Qwen3.8-27B GGUF can be converted with saetta import."
+    "text": "Qwen3.8-Flash-Next (the pruned Coder variant and the full model), Qwen3.8-27B in 4-bit and 8-bit, Ternary Bonsai 2.5 27B from prism-ml (Qwen3.8-27B trained to ternary weights), Inkling 2 Mini from Thinking Machines (a 26B mixture of experts with 3.4B active), Ornith-1.5 from ornith-ai (the 35B-A3B and the 122B, mixtures of experts on Qwen3.5), Qwen4-35B-A3B (a 35B mixture of experts with 3B active) and DeepSeek-V4.1-Flash as ISTA-DASLab's Coder pack, with LoRA adapters and the TURBO, Coder390, Fable-5 and Qwopus coding fine-tunes. Any Qwen3.8-27B GGUF can be converted with saetta import."
    }
   }
  ]
@@ -150,7 +150,7 @@
     <div class="wrap">
       <a class="brand" href="#top">
         <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><path d="M18.5 3 7 18h7.5L12 29l13-16h-7.8z" fill="currentColor"/></svg>
-        Saetta <span class="ver">v0.37.0</span>
+        Saetta <span class="ver">v0.38.0</span>
       </a>
       <nav class="links">
         <button class="icon-btn nav-menu" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav-pages">
@@ -180,7 +180,7 @@
       <div class="wrap">
         <a class="pill" href="/docs/changelog/">New in Saetta 0.34.0: Saetta Code installs pi packages, with their skills, prompt templates, themes and MCP servers <span aria-hidden="true">&rarr;</span></a>
         <h1>Saetta: a local coding agent with built-in inference.</h1>
-        <p class="lede">A fully native local coding agent in C, combining an inference engine and agent harness in a single runtime, with no Python, Node or server. A port of pi, built for Apple Silicon (M1 or later with 32 GB of memory or more), running Qwen3.8, Ternary Bonsai 2.5, Inkling 2 Mini, Ornith-1.5 and DeepSeek-V4.1-Flash.</p>
+        <p class="lede">A fully native local coding agent in C, combining an inference engine and agent harness in a single runtime, with no Python, Node or server. A port of pi, built for Apple Silicon (M1 or later with 32 GB of memory or more), running Qwen3.8, Qwen4, Ternary Bonsai 2.5, Inkling 2 Mini, Ornith-1.5 and DeepSeek-V4.1-Flash.</p>
         <div class="code hero-cmd install">
           <div class="code-head">
             <div class="itabs" role="tablist" aria-label="Install">
@@ -246,13 +246,14 @@ saetta serve coder       <span class="c"># http://127.0.0.1:8080/v1</span></pre>
       <div class="wrap">
         <span class="eyebrow">Models</span>
         <h2>Model families</h2>
-        <p class="sub">Saetta Code runs one of six model families, picked by your Mac's memory. <code>saetta download &lt;pack&gt;</code> fetches one, <code>saetta start code --pack &lt;pack&gt;</code> opens the agent on it, and <code>/model</code> switches packs in a running session. A pack too big for this Mac is refused before it loads and greyed out in <code>/model</code>, and the context is sized to the memory left: about 37K tokens with <code>27b-4bit</code> on 32 GB.</p>
+        <p class="sub">Saetta Code runs one of seven model families, picked by your Mac's memory. <code>saetta download &lt;pack&gt;</code> fetches one, <code>saetta start code --pack &lt;pack&gt;</code> opens the agent on it, and <code>/model</code> switches packs in a running session. A pack too big for this Mac is refused before it loads and greyed out in <code>/model</code>, and the context is sized to the memory left: about 37K tokens with <code>27b-4bit</code> on 32 GB.</p>
         <div class="nope">
           <div><h3>Qwen3.8-Flash-Next, from 96 GB</h3><p>The fastest here, with the highest published scores. <code>coder</code> keeps the 256 of 512 experts that matter for code and is the default on 96 GB; <code>full</code> needs 128 GB.</p></div>
           <div><h3>Qwen3.8-27B, from 32 GB</h3><p>Dense, 4-bit or 8-bit. The 8-bit pack takes LoRA adapters such as the one trained for pi. Coding fine-tunes: TURBO, Fable-5 and Coder390 with their MTP draft heads, and Qwopus, distilled from Qwen3.8-Flash-Max.</p></div>
           <div><h3>Ternary Bonsai 2.5, from 32 GB</h3><p>prism-ml's Qwen3.8-27B trained to ternary weights, Apache-2.0: 8.6 GB, the smallest pack here. Prompt lookup speeds up its answers; its MTP draft head is not read yet.</p></div>
           <div><h3>Inkling 2 Mini, from 32 GB</h3><p>Thinking Machines' 26B mixture of experts with 3.4B active per token, context up to 1M tokens where memory allows. Prompt lookup speeds up its answers by default; its DSpark drafter is opt-in. A LoRA adapter trained to drive pi runs on it.</p></div>
           <div><h3>Ornith-1.5, from 32 GB</h3><p>ornith-ai's coding models on Qwen3.5, MIT licensed: mixtures of 256 experts with 8 active per token. The 35B-A3B (about 3B active) fits 32 GB; the 122B needs 96 GB. First version, with prompt lookup.</p></div>
+          <div><h3>Qwen4-35B-A3B, from 48 GB</h3><p>Qwen's mixture of 256 experts with 8 active per token (about 3B), Apache-2.0: the architecture of Flash-Next at a smaller size, context up to 1M tokens where memory allows. First version, with prompt lookup; this pack has no draft head.</p></div>
           <div><h3>DeepSeek-V4.1-Flash, from 96 GB</h3><p>DeepSeek's 763B mixture of experts as ISTA-DASLab's Coder pack, MIT licensed: 192 of 384 experts kept for code at about 2 bits. 72 GB of weights stay in memory and the 111 GB Engram table is read from the SSD by row; context up to 1M tokens where memory allows.</p></div>
         </div>
         <div class="table" style="margin-top: 16px">
@@ -279,12 +280,14 @@ saetta serve coder       <span class="c"># http://127.0.0.1:8080/v1</span></pre>
               <tr><th colspan="7" style="text-align:left">Ornith-1.5</th></tr>
               <tr><td><code>ornith-35b</code></td><td>Ornith-1.5-35B-A3B, 256 experts, 8 active, 4-bit</td><td class="num">20 GB</td><td><span class="tagm">32 GB</span></td><td>prompt lookup</td><td class="num">Verified 79.0, Pro 59.6</td><td class="num">67.8</td></tr>
               <tr><td><code>ornith-122b</code></td><td>Ornith-1.5-122B, 256 experts, 8 active, 4-bit</td><td class="num">70 GB</td><td><span class="tagm">96 GB</span></td><td>prompt lookup</td><td class="num">Verified 84.5, Pro 76.9</td><td class="num">81.2</td></tr>
+              <tr><th colspan="7" style="text-align:left">Qwen4</th></tr>
+              <tr><td><code>qwen4-35b</code></td><td>Qwen4-35B-A3B, 256 experts, 8 active, 4-bit, text only</td><td class="num">31 GB</td><td><span class="tagm">48 GB</span></td><td>prompt lookup; 1M context</td><td class="num">n/p (DeepSWE v1.1 61.8)</td><td class="num">n/p (4.1: 21.2)</td></tr>
               <tr><th colspan="7" style="text-align:left">DeepSeek-V4.1-Flash</th></tr>
               <tr><td><code>deepseek-v41-coder</code></td><td>DeepSeek-V4.1-Flash Coder, 192 of 384 experts, GGUF read in place</td><td class="num">183 GB</td><td><span class="tagm">96 GB</span></td><td>1M context</td><td class="num">Verified 77.0</td><td class="num">n/p</td></tr>
             </tbody>
           </table>
         </div>
-        <p class="note">SWE-bench and Terminal-Bench are the publishers' scores for the full-precision model, each with its own harness, not measured by Saetta: <a href="https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF">ISTA-DASLab</a> (SWE-bench Verified), <a href="https://huggingface.co/Qwen/Qwen3.8-27B">Qwen</a> (SWE-bench Pro, Terminal-Bench 2.1), <a href="https://huggingface.co/harness-hub/Qwen3.8-27B-pi-adapted">harness-hub</a> (the pi adapter under pi, SWE-bench Pro's hard 51 tasks; the base model scores 39.2 and 39.5 there; <a href="https://huggingface.co/harness-hub/Inkling-2-Mini-pi-adapted">Inkling's pi adapter</a> at reasoning effort high, Terminal-Bench 2.1 avg@3 with 1 h per task, where the base model scores 66.7 and 44.2), <a href="https://huggingface.co/thinkingmachines/Inkling-2-Mini">Thinking Machines</a> (Inkling 2 Mini: SWE-bench Verified with bash only, Terminal-Bench 2.1 with pi), <a href="https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B">ornith-ai</a> (SWE-bench with OpenHands; Terminal-Bench 2.1 with Terminus-2 for the 35B, with Claude Code for the 122B), <a href="https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF">prism-ml</a> (the ternary model; Qwen3.8-27B in FP16 scores 80.6 and 70.8) and <a href="https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF">ISTA-DASLab</a> (this pack at reasoning effort 50, Saetta's default for it; 81.2 for the FP8 / FP4 base model). <a href="https://huggingface.co/Jackrong/Qwopus3.8-27B-Coder-Flash">Jackrong</a> publishes only its own local tests for Qwopus. n/p: not published.</p>
+        <p class="note">SWE-bench and Terminal-Bench are the publishers' scores for the full-precision model, each with its own harness, not measured by Saetta: <a href="https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF">ISTA-DASLab</a> (SWE-bench Verified), <a href="https://huggingface.co/Qwen/Qwen3.8-27B">Qwen</a> (SWE-bench Pro, Terminal-Bench 2.1), <a href="https://huggingface.co/harness-hub/Qwen3.8-27B-pi-adapted">harness-hub</a> (the pi adapter under pi, SWE-bench Pro's hard 51 tasks; the base model scores 39.2 and 39.5 there; <a href="https://huggingface.co/harness-hub/Inkling-2-Mini-pi-adapted">Inkling's pi adapter</a> at reasoning effort high, Terminal-Bench 2.1 avg@3 with 1 h per task, where the base model scores 66.7 and 44.2), <a href="https://huggingface.co/thinkingmachines/Inkling-2-Mini">Thinking Machines</a> (Inkling 2 Mini: SWE-bench Verified with bash only, Terminal-Bench 2.1 with pi), <a href="https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B">ornith-ai</a> (SWE-bench with OpenHands; Terminal-Bench 2.1 with Terminus-2 for the 35B, with Claude Code for the 122B), <a href="https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF">prism-ml</a> (the ternary model; Qwen3.8-27B in FP16 scores 80.6 and 70.8) and <a href="https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF">ISTA-DASLab</a> (this pack at reasoning effort 50, Saetta's default for it; 81.2 for the FP8 / FP4 base model). <a href="https://huggingface.co/Jackrong/Qwopus3.8-27B-Coder-Flash">Jackrong</a> publishes only its own local tests for Qwopus. <a href="https://huggingface.co/Qwen/Qwen4-35B-A3B">Qwen</a> publishes no SWE-bench or Terminal-Bench 2.1 score for Qwen4-35B-A3B: DeepSWE v1.1 61.8, and Terminal Bench 4.1 21.2 cited from Artificial Analysis. n/p: not published.</p>
         <p class="note">The fine-tunes and Qwopus also come in 8-bit (<code>27b-turbo-8bit</code>, <code>27b-fable5-8bit</code>, <code>27b-coder390-8bit</code>, <code>27b-qwopus-8bit</code>, 29 to 31 GB, 48 GB of memory). <code>deepseek-v41-coder</code> holds 72 GB of weights in memory and a 111 GB Engram table on the SSD, and needs 190 GB of free disk for the download. <a href="/docs/choosing-a-model/">Every pack</a>. Weights come from Hugging Face at pinned revisions and are never part of the repository.</p>
       </div>
     </section>
@@ -739,11 +742,11 @@ logits       max rel err 6.7e-7</pre>
           <details class="qa"><summary>Can Saetta use a model other than the local one?</summary><p>Yes. By default the model runs inside the agent. It can also use a running Saetta server, or any OpenAI-compatible chat completions server listed in pi's <code>models.json</code>. <code>/model</code> switches between them and adds new ones.</p></details>
           <details class="qa"><summary>Does Saetta support MCP servers?</summary><p>Yes. It reads pi's <code>mcp.json</code> (global, or <code>.pi/mcp.json</code> in a trusted project) and connects to stdio and Streamable HTTP servers. Their tools are offered to the model, and <code>/mcp</code> manages the servers.</p></details>
           <details class="qa"><summary>Can I use Claude Code with a local model?</summary><p>Yes. <code>saetta start claude</code> runs Claude Code against Saetta's Anthropic-compatible API on your own Mac, without editing your Claude Code configuration. pi and opencode work the same way with <code>saetta start pi</code> and <code>saetta start opencode</code>.</p></details>
-          <details class="qa"><summary>Which Mac do I need to run a coding LLM locally?</summary><p>Any Apple Silicon Mac (M1 or later) with 32 GB of memory or more and macOS 26 or later. 32 GB runs Qwen3.8-27B in 4-bit, its Qwopus fine-tune, Ternary Bonsai 2.5 27B, Inkling 2 Mini or Ornith-1.5-35B-A3B, 36 GB the 27B TURBO or Fable-5 coding fine-tunes, 48 GB the 8-bit 27B packs and the Coder390 fine-tune, 96 GB Qwen3.8-Flash-Next Coder, Ornith-1.5-122B or DeepSeek-V4.1-Flash Coder and 128 GB the full Flash-Next. Saetta picks the one that fits.</p></details>
+          <details class="qa"><summary>Which Mac do I need to run a coding LLM locally?</summary><p>Any Apple Silicon Mac (M1 or later) with 32 GB of memory or more and macOS 26 or later. 32 GB runs Qwen3.8-27B in 4-bit, its Qwopus fine-tune, Ternary Bonsai 2.5 27B, Inkling 2 Mini or Ornith-1.5-35B-A3B, 36 GB the 27B TURBO or Fable-5 coding fine-tunes, 48 GB the 8-bit 27B packs, the Coder390 fine-tune and Qwen4-35B-A3B, 96 GB Qwen3.8-Flash-Next Coder, Ornith-1.5-122B or DeepSeek-V4.1-Flash Coder and 128 GB the full Flash-Next. Saetta picks the one that fits.</p></details>
           <details class="qa"><summary>Does my code leave my machine?</summary><p>No. The model runs on your Mac, inside the agent or in a server that listens only on 127.0.0.1, so prompts and code stay local. The network is used to download the model weights from Hugging Face, for the agent's update check at start (<code>SAETTA_SKIP_VERSION_CHECK=1</code> turns it off), and for what you ask for: <code>/share</code>, a remote model or an MCP server you configure.</p></details>
-          <details class="qa"><summary>Is Saetta free?</summary><p>Yes. Saetta is open source under the MIT license. The models keep their own licenses: Qwen3.8-27B and its TURBO, Coder390, Fable-5 and Qwopus fine-tunes, Ternary Bonsai 2.5 and Inkling 2 Mini are Apache-2.0, Ornith-1.5 and DeepSeek-V4.1-Flash are MIT, Qwen3.8-Flash-Next uses the Qwen Community License.</p></details>
+          <details class="qa"><summary>Is Saetta free?</summary><p>Yes. Saetta is open source under the MIT license. The models keep their own licenses: Qwen3.8-27B and its TURBO, Coder390, Fable-5 and Qwopus fine-tunes, Ternary Bonsai 2.5, Inkling 2 Mini and Qwen4-35B-A3B are Apache-2.0, Ornith-1.5 and DeepSeek-V4.1-Flash are MIT, Qwen3.8-Flash-Next uses the Qwen Community License.</p></details>
           <details class="qa"><summary>How fast is it?</summary><p>On an M5 Max with 128 GB, Qwen3.8-Flash-Next reads prompts at 2,200 to 2,400 tokens per second and answers at 66 to 85. M1 to M4 have half-precision kernels of their own on their GPU cores and are slower; they are not yet measured.</p></details>
-          <details class="qa"><summary>Which models does it run?</summary><p>Qwen3.8-Flash-Next (the pruned Coder variant and the full model), Qwen3.8-27B in 4-bit and 8-bit, Ternary Bonsai 2.5 27B from prism-ml (Qwen3.8-27B trained to ternary weights), Inkling 2 Mini from Thinking Machines (a 26B mixture of experts with 3.4B active), and Ornith-1.5 from ornith-ai (the 35B-A3B and the 122B, mixtures of experts on Qwen3.5) and DeepSeek-V4.1-Flash as ISTA-DASLab's Coder pack, with LoRA adapters and the TURBO, Coder390, Fable-5 and Qwopus coding fine-tunes. Any Qwen3.8-27B GGUF can be converted with <code>saetta import</code>.</p></details>
+          <details class="qa"><summary>Which models does it run?</summary><p>Qwen3.8-Flash-Next (the pruned Coder variant and the full model), Qwen3.8-27B in 4-bit and 8-bit, Ternary Bonsai 2.5 27B from prism-ml (Qwen3.8-27B trained to ternary weights), Inkling 2 Mini from Thinking Machines (a 26B mixture of experts with 3.4B active), Ornith-1.5 from ornith-ai (the 35B-A3B and the 122B, mixtures of experts on Qwen3.5), Qwen4-35B-A3B (a 35B mixture of experts with 3B active) and DeepSeek-V4.1-Flash as ISTA-DASLab's Coder pack, with LoRA adapters and the TURBO, Coder390, Fable-5 and Qwopus coding fine-tunes. Any Qwen3.8-27B GGUF can be converted with <code>saetta import</code>.</p></details>
         </div>
       </div>
     </section>

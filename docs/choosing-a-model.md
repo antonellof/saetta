@@ -4,18 +4,20 @@ A pack is a model folder Saetta runs. `saetta download <name>` fetches one at a 
 
 ## By memory
 
-`saetta download` with no name picks by memory: `coder` (Flash-Next, 76 GB) with 96 GB or more, `27b-turbo` (Qwen3.8-27B fine-tune, 20 GB, converted from its GGUF: about 40 GB free disk while it runs) with 36 GB, `27b-4bit` (16 GB) with 32 GB.
+`saetta download` with no name picks by memory: `qwen4-35b` (Qwen4-35B-A3B, 32 GB with its draft head) with 48 GB or more, `27b-turbo` (Qwen3.8-27B fine-tune, 20 GB, converted from its GGUF: about 40 GB free disk while it runs) with 36 GB, `27b-4bit` (16 GB) with 32 GB.
 
 A pack that cannot run on this Mac is refused, and the context shrinks to what memory holds: about 37K tokens with `27b-4bit` on 32 GB. `SAETTA_IGNORE_MEMORY=1` skips the memory checks.
 
-When no pack is named, `saetta start` uses the first downloaded pack that fits this Mac, in this order: coder, full, then the 27B packs.
+When no pack is named, `saetta start` uses `qwen4-35b` when it is downloaded and fits this Mac, else the first downloaded pack that fits, in this order: coder, full, then the 27B packs. With `qwen4-35b` it asks for a 1M-token context (204,800 for the other packs; `--ctx` or `SAETTA_CTX` sets another), and the server lowers it to what this Mac's memory holds.
 
 ## The packs
 
 | name | weights | on disk | Mac memory | options | SWE-bench | Terminal-Bench 2.1 |
 |---|---|---|---|---|---|---|
+| **Qwen4** | | | | | | |
+| **`qwen4-35b`** | [Qwen4-35B-A3B](https://huggingface.co/mlx-community/Qwen4-35B-A3B-4bit-text), 256 experts, 8 active, 4-bit, text only, with the [MTP head](https://huggingface.co/mlx-community/Qwen4-35B-A3B-oQ4e-mtp) | 32 GB | 48 GB | draft head (MTP); 1M context | n/p (DeepSWE v1.1 61.8 ¹⁰) | n/p (4.1: 21.2 ¹⁰) |
 | **Qwen3.8-Flash-Next** | | | | | | |
-| **`coder`** | [Flash-Next Coder](https://huggingface.co/mbrown-uno/Qwen3.8-Flash-Next-GSQ-RCO-Coder-MLX), 256 experts, mixed 4/5/6/8-bit | 76 GB | 96 GB | draft head (MTP) | Verified 79.2 ¹ | n/p |
+| `coder` | [Flash-Next Coder](https://huggingface.co/mbrown-uno/Qwen3.8-Flash-Next-GSQ-RCO-Coder-MLX), 256 experts, mixed 4/5/6/8-bit | 76 GB | 96 GB | draft head (MTP) | Verified 79.2 ¹ | n/p |
 | `full` | [Flash-Next](https://huggingface.co/mlx-community/Qwen3.8-Flash-Next-4bit-mtp), 512 experts, 4-bit | 105 GB | 128 GB | draft head (MTP) | Pro 62.5 ², Verified 82.8 ¹ | n/p |
 | **Qwen3.8-27B** | | | | | | |
 | **`27b-4bit`** | [Qwen3.8-27B](https://huggingface.co/mlx-community/Qwen3.8-27B-4bit), 4-bit | 16 GB | 32 GB | | Pro 61.7 ² | 73.0 ² |
@@ -38,8 +40,6 @@ When no pack is named, `saetta start` uses the first downloaded pack that fits t
 | **Ornith-1.5** | | | | | | |
 | `ornith-35b` | [Ornith-1.5-35B-A3B](https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B-MLX-4bit), 256 experts, 8 active, 4-bit | 20 GB | 32 GB | prompt lookup | Verified 79.0 ⁶, Pro 59.6 ⁶ | 67.8 ⁶ |
 | `ornith-122b` | [Ornith-1.5-122B](https://huggingface.co/ornith-ai/Ornith-1.5-122B-MLX-4bit), 256 experts, 8 active, 4-bit | 70 GB | 96 GB | prompt lookup | Verified 84.5 ⁶, Pro 76.9 ⁶ | 81.2 ⁶ |
-| **Qwen4** | | | | | | |
-| `qwen4-35b` | [Qwen4-35B-A3B](https://huggingface.co/mlx-community/Qwen4-35B-A3B-4bit-text), 256 experts, 8 active, 4-bit, text only | 31 GB | 48 GB | 1M context | n/p (DeepSWE v1.1 61.8 ¹⁰) | n/p (4.1: 21.2 ¹⁰) |
 | **DeepSeek-V4.1-Flash** | | | | | | |
 | `deepseek-v41-coder` | [DeepSeek-V4.1-Flash Coder](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF), 192 of 384 experts, GGUF (IQ1_M / IQ2 experts) read in place | 183 GB (72 GB of weights, 111 GB Engram table) | 96 GB | 1M context | Verified 77.0 ⁸ | n/p |
 

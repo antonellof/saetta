@@ -114,8 +114,8 @@ static const char *install_hint(Agent agent) {
 // A model pack in dir: an MLX pack's config.json or a GGUF pack's shards.
 static bool has_config(Arena *a, const char *dir) { return download_dir_has_pack(a, dir); }
 
-// The pack folder: --pack (name or path), else the first downloaded pack that fits this Mac's
-// memory, in download table order (coder, full, then the 27B packs).
+// The pack folder: --pack (name or path), else download_preferred's (qwen4-35b when downloaded
+// and fitting, else the first downloaded pack that fits, in table order).
 // *out NULL (after a message) when there is none.
 static Err pack_for(Arena *a, const char *arg, const char **out) {
     *out = NULL;
@@ -130,17 +130,12 @@ static Err pack_for(Arena *a, const char *arg, const char **out) {
         dbg("saetta: no model at %s; download it with: saetta download %s\n", dir, pk ? arg : (fit_default_pack() ? fit_default_pack() : "27b-4bit"));
         return OK;
     }
-    // the first downloaded pack that fits this Mac, in table order: coder, full, then the 27B packs
     const uint64_t ram = fit_ram_bytes();
     bool any = false;
-    for (size_t i = 0; i < download_npacks(); i++) {
-        const DownloadPack *p = &download_packs[i];
-        if (p->min_ram_gb == 0) continue; // adapters
+    const DownloadPack *pk = download_preferred(a, &any);
+    if (pk) {
         char *dir;
-        TRY(download_pack_dir(a, p, &dir));
-        if (!has_config(a, dir)) continue;
-        any = true;
-        if (ram && ((uint64_t)p->min_ram_gb << 30) > ram) continue;
+        TRY(download_pack_dir(a, pk, &dir));
         *out = dir;
         return OK;
     }
@@ -711,11 +706,12 @@ static Err run_in(Arena *a, const char *const *args, size_t n, int *code) {
         uint16_t p;
         if (!parse_u16(v, &p)) port = p, port_set = true;
     }
-    uint32_t ctx = 204800;
+    uint32_t ctx = (uint32_t)SESSION_CTX_START;
+    bool ctx_set = false; // --ctx or SAETTA_CTX: kept as given
     v = getenv("SAETTA_CTX");
     if (v) {
         uint32_t c;
-        if (!parse_u32(v, &c)) ctx = c;
+        if (!parse_u32(v, &c)) ctx = c, ctx_set = true;
     }
     bool keep = false;
     const char *const *extra = NULL;
@@ -752,6 +748,7 @@ static Err run_in(Arena *a, const char *const *args, size_t n, int *code) {
         } else if (i + 1 < n && strcmp(x, "--ctx") == 0) {
             i += 1;
             TRY(parse_u32(args[i], &ctx));
+            ctx_set = true;
         } else {
             extra = args + i; // anything else goes to the agent
             n_extra = n - i;
@@ -761,9 +758,16 @@ static Err run_in(Arena *a, const char *const *args, size_t n, int *code) {
     // the model the agent asks for: the adapter's name with --lora, else the pack's base id
     bool is27 = false, inkling = false, dsv41 = false, qwen4 = false;
     const char *moe35_id = NULL, *moe35_name = NULL; // Ornith-1.5, DeepSeek-V4.1, Ternary Bonsai, Qwen4: their own id and name
-    if (pack_arg) {
-        const char *dir;
-        TRY(pack_for(a, pack_arg, &dir));
+    {
+        // the pack named, else the one session() will pick (download_preferred), so that the
+        // context, the limits and the model id follow it
+        const char *dir = NULL;
+        if (pack_arg) TRY(pack_for(a, pack_arg, &dir));
+        else {
+            const DownloadPack *pk = download_preferred(a, NULL);
+            char *d;
+            if (pk && !download_pack_dir(a, pk, &d)) dir = d;
+        }
         if (dir) {
             char *cfg;
             size_t cl;
@@ -775,6 +779,8 @@ static Err run_in(Arena *a, const char *const *args, size_t n, int *code) {
                 inkling = strstr(cfg, "\"inkling2_loop_text\"") != NULL;
                 qwen4 = strstr(cfg, "\"qwen4_moe_text\"") != NULL;
                 if (qwen4) model_ids_dir(a, dir, &moe35_id, &moe35_name);
+                // Qwen4-35B-A3B asks for its full 1M by default (download_default_ctx)
+                if (qwen4 && !ctx_set) ctx = (uint32_t)SESSION_CTX_QWEN4_MAX;
                 if (strstr(cfg, "\"qwen3_5_moe_text\"") != NULL) model_ids_dir(a, dir, &moe35_id, &moe35_name);
                 free(cfg);
             } else if (model_ids_dir(a, dir, &moe35_id, &moe35_name)) {

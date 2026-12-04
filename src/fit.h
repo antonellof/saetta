@@ -32,7 +32,7 @@ uint64_t fit_pack_paged_bytes(const Pack *pack);
 // FIT_RESERVE_GB exceed this Mac's memory; SAETTA_IGNORE_MEMORY=1 loads it anyway.
 Err fit_check_pack(const Pack *pack);
 
-// The download name to suggest on this Mac: "coder" with 96 GB or more, "27b-turbo" with 36
+// The download name to suggest on this Mac: "qwen4-35b" with 48 GB or more, "27b-turbo" with 36
 // (its 18.6 GB leave a 32 GB Mac too little context), "27b-4bit" with 32, else NULL.
 const char *fit_default_pack(void);
 

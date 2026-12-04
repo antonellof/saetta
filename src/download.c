@@ -140,10 +140,13 @@ const DownloadPack download_packs[DOWNLOAD_NPACKS] = {
     {.name = "ornith-122b", .title = "Ornith-1.5-122B", .disk_gb = 70, .min_ram_gb = 96, .repo = "ornith-ai/Ornith-1.5-122B-MLX-4bit",
      .rev = "06a57aba4fbae218efc9716bcdf7d6b3035331c8", .note = "Ornith-1.5-122B, 122B MoE, 4-bit, 70 GB"},
     // Qwen4-35B-A3B (Qwen, Apache-2.0): Flash-Next's architecture at smaller sizes (src/qwen4_35b.c),
-    // the mlx-community text-only 4-bit conversion (affine g64, router bf16, no MTP head, no vision
-    // tower): 29.2 GB, of which 11.5 GB the n-gram tables read by row (48 GB Macs, fit.h)
-    {.name = "qwen4-35b", .title = "Qwen4-35B-A3B", .disk_gb = 32, .min_ram_gb = 48, .repo = "mlx-community/Qwen4-35B-A3B-4bit-text",
-     .rev = "a273992c21ffb7ce7fdfd67c360a6497d5bb364f", .note = "Qwen4-35B-A3B, 35B MoE, 3B active, 4-bit, 29 GB"},
+    // the mlx-community text-only 4-bit conversion (affine g64, router bf16, no vision tower): 29.2
+    // GB, of which 11.5 GB the n-gram tables read by row (48 GB Macs, fit.h); its MTP head (0.5 GB,
+    // dense 8-bit, experts 4-bit g64) from mlx-community's -oQ4e-mtp conversion of the same model
+    {.name = "qwen4-35b", .title = "Qwen4-35B-A3B", .disk_gb = 33, .min_ram_gb = 48, .repo = "mlx-community/Qwen4-35B-A3B-4bit-text",
+     .rev = "a273992c21ffb7ce7fdfd67c360a6497d5bb364f", .note = "Qwen4-35B-A3B, 35B MoE, 3B active, 4-bit, MTP head, 30 GB",
+     .mtp_repo = "mlx-community/Qwen4-35B-A3B-oQ4e-mtp", .mtp_rev = "1818a053e7a73515b84be7661dd628c4db7e375f",
+     .mtp_sha256 = "1fb1c6542adaa512b1a1b18bee606b91684551a05eaea3ed73fff1b48f1b9542"},
     // DeepSeek-V4.1-Flash-1017 GSQ-RCO Coder (ISTA-DASLab, MIT): the GGUF read in place (gguf_pack.h),
     // 192 of 384 experts, 72 GB of weights (96 GB Macs, fit.h) and the 111 GB Engram table read by row
     // from the SSD
@@ -198,7 +201,7 @@ Err download_pack_dir(Arena *a, const DownloadPack *p, char **out) {
 
 // (experimental entries, listed with SAETTA_EXPERIMENTAL=1, are not named here; there is none now)
 const char *download_usage(void) {
-    return "usage: saetta download [coder|full|all|27b-8bit|27b-4bit|27b-pi|27b-turbo|27b-turbo-8bit|27b-coder390|27b-coder390-8bit|27b-fable5|27b-fable5-8bit|27b-qwopus|27b-qwopus-8bit|bonsai-27b|inkling|inkling-dspark|inkling-pi|ornith-35b|ornith-122b|qwen4-35b|deepseek-v41-coder] [--jobs N]   (default: coder with 96 GB of memory or more, 27b-turbo with 36, 27b-4bit with 32; all = coder and "
+    return "usage: saetta download [coder|full|all|27b-8bit|27b-4bit|27b-pi|27b-turbo|27b-turbo-8bit|27b-coder390|27b-coder390-8bit|27b-fable5|27b-fable5-8bit|27b-qwopus|27b-qwopus-8bit|bonsai-27b|inkling|inkling-dspark|inkling-pi|ornith-35b|ornith-122b|qwen4-35b|deepseek-v41-coder] [--jobs N]   (default: qwen4-35b with 48 GB of memory or more, 27b-turbo with 36, 27b-4bit with 32; all = coder and "
            "full; into $SAETTA_MODELS, default ~/Models)\n";
 }
 
@@ -639,6 +642,214 @@ static Err fetch_repo(Arena *a, const DownloadPack *p, const char *root, const c
     return OK;
 }
 
+// ---- an MTP head from another repo (DownloadPack.mtp_repo) ----
+
+// SHA-256 of the file at path, as hex. Errors: errno names.
+static Err file_sha256_hex(const char *path, char hex[2 * SHA256_LEN + 1]) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return err_errno(errno);
+    Sha256 sh;
+    sha256_init(&sh);
+    uint8_t *buf = malloc(8u << 20);
+    if (!buf) {
+        close(fd);
+        return "AllocFailed";
+    }
+    ssize_t r;
+    while ((r = read(fd, buf, 8u << 20)) > 0) sha256_update(&sh, buf, (size_t)r);
+    Err e = r < 0 ? err_errno(errno) : OK;
+    free(buf);
+    close(fd);
+    uint8_t dig[SHA256_LEN];
+    sha256_final(&sh, dig);
+    for (size_t i = 0; i < SHA256_LEN; i++) snprintf(hex + 2 * i, 3, "%02x", dig[i]);
+    return e;
+}
+
+// GET url (bytes [from, to) when to > from) into body; a status other than 200/206 is an error.
+static Err http_get(Arena *a, const char *url, const char *token, uint64_t from, uint64_t to, Buf *body) {
+    sx_header h[4] = {{"accept-encoding", "identity"}, {"user-agent", "saetta"}, {0}, {0}};
+    size_t nh = 2;
+    if (to > from) h[nh++] = (sx_header){"range", arena_printf(a, "bytes=%llu-%llu", (unsigned long long)from, (unsigned long long)(to - 1))};
+    if (token) h[nh++] = (sx_header){"authorization", arena_printf(a, "Bearer %s", token)};
+    int status = 0;
+    char err[256] = "";
+    for (int attempt = 0;; attempt++) {
+        body->len = 0;
+        if (sx_http("GET", url, h, nh, NULL, 0, IDLE_TIMEOUT_S, sink_buf, body, &status, err, sizeof err) == 0) break;
+        if (attempt == 3) return http_error(err);
+        usleep(1000000u << attempt);
+    }
+    if (status != 200 && status != 206) {
+        dbg("saetta download: %s: HTTP %d\n", url, status);
+        return "HttpStatus";
+    }
+    if (to > from && body->len != to - from) return "ShortBody";
+    return OK;
+}
+
+typedef struct {
+    const char *name, *dtype;
+    const JValue *shape;
+    const char *file; // the shard
+    uint64_t at, len; // absolute offset in the shard, bytes
+} MtpTensor;
+
+static int mtp_cmp(const void *x, const void *y) { return strcmp(((const MtpTensor *)x)->name, ((const MtpTensor *)y)->name); }
+
+static Err json_of(Arena *a, const Buf *b, JValue **out) {
+    return json_parse(a, str_n(arena_dup(a, b->ptr ? b->ptr : "", b->len), b->len), true, out);
+}
+
+// Writes <root>/mtp.safetensors: p->mtp_repo's mtp.* tensors in name order, with the
+// quantization of their modules (its config.json's) as header metadata, then checks the file
+// against p->mtp_sha256. Kept when present.
+static Err fetch_mtp(Arena *a, const DownloadPack *p, const char *root, const char *token) {
+    const char *dest = path_join(a, root, "mtp.safetensors");
+    if (file_exists(dest)) {
+        // kept when it is the pinned file; replaced otherwise (an older pin, a damaged copy)
+        char have[2 * SHA256_LEN + 1];
+        if (!p->mtp_sha256 || (!file_sha256_hex(dest, have) && !strcmp(have, p->mtp_sha256))) {
+            dbg("  MTP head present: %s\n", dest);
+            return OK;
+        }
+        dbg("  MTP head at %s is not the pinned one: fetching it again\n", dest);
+    }
+    dbg("  MTP head: %s at %.7s (its mtp.* tensors only)\n", p->mtp_repo, p->mtp_rev);
+    const char *base = arena_printf(a, "https://huggingface.co/%s/resolve/%s/", p->mtp_repo, p->mtp_rev);
+    Buf b = {0};
+    JValue *idx, *cfg;
+    Err e = http_get(a, arena_printf(a, "%smodel.safetensors.index.json", base), token, 0, 0, &b);
+    if (!e) e = json_of(a, &b, &idx);
+    if (!e) e = http_get(a, arena_printf(a, "%sconfig.json", base), token, 0, 0, &b);
+    if (!e) e = json_of(a, &b, &cfg);
+    const JValue *wm = e ? NULL : json_get(idx, "weight_map");
+    if (!e && !json_is(wm, J_OBJECT)) e = "BadIndex";
+    VEC(MtpTensor) ts = {0};
+    // each shard holding mtp.* tensors: its header, once
+    for (size_t i = 0; !e && i < wm->obj.len; i++) {
+        const JMember *m = &wm->obj.items[i];
+        if (!str_starts(m->key, S("mtp.")) || !json_is(m->val, J_STRING)) continue;
+        bool seen = false;
+        for (size_t k = 0; k < ts.len && !seen; k++) seen = str_eqz(m->val->s, ts.ptr[k].file);
+        if (seen) continue;
+        const char *file = m->val->s.ptr, *url = arena_printf(a, "%s%s", base, file);
+        uint64_t hl;
+        JValue *h;
+        if ((e = http_get(a, url, token, 0, 8, &b))) break;
+        memcpy(&hl, b.ptr, 8);
+        if (hl == 0 || hl > (64u << 20)) e = "BadHeader";
+        if (!e) e = http_get(a, url, token, 8, 8 + hl, &b);
+        if (!e) e = json_of(a, &b, &h);
+        if (!e && !json_is(h, J_OBJECT)) e = "BadHeader";
+        for (size_t k = 0; !e && k < h->obj.len; k++) {
+            const JMember *t = &h->obj.items[k];
+            const JValue *f = json_get(wm, str_z(a, t->key));
+            if (!str_starts(t->key, S("mtp.")) || !json_is(f, J_STRING) || !str_eqz(f->s, file)) continue;
+            const JValue *dt = json_get(t->val, "dtype"), *sh = json_get(t->val, "shape"), *of = json_get(t->val, "data_offsets");
+            // written back into a JSON header unescaped: plain names and dtypes only; a tensor
+            // that is not empty and lies inside the shard
+            bool plain = true;
+            for (size_t c = 0; c < t->key.len; c++) plain = plain && t->key.ptr[c] > 0x20 && t->key.ptr[c] != '"' && t->key.ptr[c] != '\\';
+            if (!plain || !json_is(dt, J_STRING) || !json_is(sh, J_ARRAY) || !json_is(of, J_ARRAY) || of->arr.len != 2 ||
+                !json_is(of->arr.items[0], J_INTEGER) || !json_is(of->arr.items[1], J_INTEGER) || of->arr.items[0]->i < 0 ||
+                of->arr.items[1]->i <= of->arr.items[0]->i || strpbrk(dt->s.ptr, "\"\\") != NULL) {
+                e = "BadHeader";
+                break;
+            }
+            vec_push(&ts, ((MtpTensor){.name = str_z(a, t->key), .dtype = dt->s.ptr, .shape = sh, .file = file,
+                                       .at = 8 + hl + (uint64_t)of->arr.items[0]->i,
+                                       .len = (uint64_t)(of->arr.items[1]->i - of->arr.items[0]->i)}));
+        }
+    }
+    if (!e && ts.len == 0) e = "NoMtpHead";
+    if (e) {
+        buf_free(&b);
+        vec_free(&ts);
+        return e;
+    }
+    qsort(ts.ptr, ts.len, sizeof *ts.ptr, mtp_cmp);
+    // the quantization of its modules: config.json's default and each mtp module's own entry
+    const JValue *q = json_get(cfg, "quantization");
+    Buf qj = {0};
+    uint32_t db = 4, dg = 64;
+    if (json_is(q, J_OBJECT)) {
+        const JValue *x = json_get(q, "bits"), *y = json_get(q, "group_size");
+        if (json_is(x, J_INTEGER)) db = (uint32_t)x->i;
+        if (json_is(y, J_INTEGER)) dg = (uint32_t)y->i;
+    }
+    buf_printf(&qj, "{\\\"bits\\\":%u,\\\"group_size\\\":%u", db, dg);
+    for (size_t i = 0; i < ts.len; i++) {
+        Str n = str(ts.ptr[i].name);
+        if (!str_ends(n, S(".scales"))) continue;
+        const char *mod = arena_strndup(a, n.ptr, n.len - 7);
+        const JValue *en = json_is(q, J_OBJECT) ? json_get(q, mod) : NULL;
+        if (!en && json_is(q, J_OBJECT)) en = json_get(q, arena_printf(a, "language_model.%s", mod));
+        const JValue *x = json_get(en, "bits"), *y = json_get(en, "group_size");
+        if (json_is(x, J_INTEGER) && json_is(y, J_INTEGER))
+            buf_printf(&qj, ",\\\"%s\\\":{\\\"bits\\\":%lld,\\\"group_size\\\":%lld}", mod, (long long)x->i, (long long)y->i);
+    }
+    buf_adds(&qj, "}");
+    // the header: tensors in name order, back to back
+    Buf hd = {0};
+    buf_adds(&hd, "{");
+    uint64_t off = 0;
+    for (size_t i = 0; i < ts.len; i++) {
+        const MtpTensor *t = &ts.ptr[i];
+        buf_printf(&hd, "\"%s\":{\"dtype\":\"%s\",\"shape\":[", t->name, t->dtype);
+        for (size_t k = 0; k < t->shape->arr.len; k++)
+            buf_printf(&hd, "%s%lld", k ? "," : "", json_is(t->shape->arr.items[k], J_INTEGER) ? (long long)t->shape->arr.items[k]->i : 0ll);
+        buf_printf(&hd, "],\"data_offsets\":[%llu,%llu]},", (unsigned long long)off, (unsigned long long)(off + t->len));
+        off += t->len;
+    }
+    buf_printf(&hd, "\"__metadata__\":{\"format\":\"mlx\",\"source\":\"%s@%s\",\"quantization\":\"%.*s\"}}", p->mtp_repo, p->mtp_rev,
+               (int)qj.len, qj.ptr);
+    buf_free(&qj);
+    while (hd.len % 8) buf_addc(&hd, ' ');
+    const char *part = path_join(a, root, "mtp.safetensors.part");
+    int fd = open(part, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+    if (fd < 0) e = err_errno(errno);
+    Sha256 sh;
+    sha256_init(&sh);
+    uint64_t hl = hd.len, at = 0;
+    if (!e) e = pwrite_all(fd, &hl, 8, 0);
+    if (!e) e = pwrite_all(fd, hd.ptr, hd.len, 8);
+    sha256_update(&sh, &hl, 8);
+    sha256_update(&sh, hd.ptr, hd.len);
+    at = 8 + hd.len;
+    buf_free(&hd);
+    char x[64], y[64];
+    fixed(y, gb(off), 2);
+    for (size_t i = 0; !e && i < ts.len; i++) {
+        const MtpTensor *t = &ts.ptr[i];
+        e = http_get(a, arena_printf(a, "%s%s", base, t->file), token, t->at, t->at + t->len, &b);
+        if (!e) e = pwrite_all(fd, b.ptr, b.len, (off_t)at);
+        if (!e) sha256_update(&sh, b.ptr, b.len);
+        at += t->len;
+        fixed(x, gb(at), 2);
+        dbg("\r  %s / %s GB  %zu/%zu tensors", x, y, i + 1, ts.len);
+    }
+    dbg("\n");
+    if (fd >= 0 && close(fd) != 0 && !e) e = err_errno(errno);
+    buf_free(&b);
+    vec_free(&ts);
+    uint8_t dig[SHA256_LEN];
+    sha256_final(&sh, dig);
+    char hex[2 * SHA256_LEN + 1];
+    for (size_t i = 0; i < SHA256_LEN; i++) snprintf(hex + 2 * i, 3, "%02x", dig[i]);
+    if (!e && p->mtp_sha256 && strcmp(hex, p->mtp_sha256) != 0) {
+        dbg("saetta download: the MTP head's SHA-256 is %s, expected %s\n", hex, p->mtp_sha256);
+        e = "HashMismatch";
+    }
+    if (!e && rename(part, dest) != 0) e = err_errno(errno);
+    if (e) {
+        unlink(part);
+        return e;
+    }
+    dbg("  done: %s (sha256 %s)\n", dest, hex);
+    return OK;
+}
+
 static Err one(Arena *a, const DownloadPack *p, const char *token, size_t jobs) {
     char *root;
     TRY(download_pack_dir(a, p, &root));
@@ -651,6 +862,11 @@ static Err one(Arena *a, const DownloadPack *p, const char *token, size_t jobs) 
         return OK;
     }
     TRY(fetch_repo(a, p, root, token, jobs));
+    if (p->mtp_repo) {
+        // the pack runs without its head (prompt lookup only): a failure here is a warning
+        Err me = fetch_mtp(a, p, root, token);
+        if (me) dbg("saetta download: warning: the MTP head was not fetched (%s); the model runs without it. Run the same command again to retry.\n", me);
+    }
     if (!p->gguf_file) return OK;
     DownloadPack g = {.name = p->name, .repo = p->gguf_repo, .rev = p->gguf_rev, .subdir = p->gguf_subdir,
                       .only = (const char *const[]){p->gguf_file, NULL}};
@@ -869,6 +1085,29 @@ void download_model_of(Arena *a, const char *dir, const char **id, const char **
     const ModelInfo *mi = model_info_dir(a, dir);
     *id = mi ? mi->id : NULL;
     *name = mi ? mi->name : NULL;
+}
+
+const DownloadPack *download_preferred(Arena *a, bool *any_out) {
+    const uint64_t ram = fit_ram_bytes();
+    const DownloadPack *first = NULL, *q4 = NULL;
+    bool any = false;
+    for (size_t i = 0; i < download_npacks(); i++) {
+        const DownloadPack *p = &download_packs[i];
+        if (p->min_ram_gb == 0) continue; // adapters, Inkling's drafter
+        char *dir;
+        if (download_pack_dir(a, p, &dir) || !download_dir_has_pack(a, dir)) continue;
+        any = true;
+        if (ram && ((uint64_t)p->min_ram_gb << 30) > ram) continue;
+        if (!first) first = p;
+        if (!strcmp(p->name, "qwen4-35b")) q4 = p;
+    }
+    if (any_out) *any_out = any;
+    return q4 ? q4 : first;
+}
+
+uint32_t download_default_ctx(Arena *a, const char *dir) {
+    const ModelInfo *mi = dir ? model_info_dir(a, dir) : NULL;
+    return (uint32_t)(mi && mi->chat == CHAT_QWEN4 ? SESSION_CTX_QWEN4_MAX : SESSION_CTX_START);
 }
 
 const char *download_lora_error(Err e) {

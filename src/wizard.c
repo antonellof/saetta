@@ -246,8 +246,9 @@ typedef struct {
     const char *name, *what;
 } Choice;
 
-// Best first: Flash-Next where it fits, then the 27B packs.
+// Best first: Qwen4-35B-A3B where it fits, then Flash-Next, then the 27B packs.
 static const Choice models[] = {
+    {"qwen4-35b", "Qwen4-35B-A3B, 3B active, 1M context, MTP drafts"},
     {"coder", "Qwen3.8-Flash-Next Coder, fastest for coding agents"},
     {"full", "Qwen3.8-Flash-Next, all 512 experts"},
     {"27b-turbo", "Qwen3.8-27B TURBO fine-tune, shorter thinking, MTP drafts"},

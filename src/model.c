@@ -3182,7 +3182,8 @@ static Err vec(Arena *a, const Pack *pack, Params *P, const char *p, const char 
     // an exact f32 and the kernel's 1 + (v - 1) gives v back exactly: the stored value is used as is.
     static const char *const folded[] = {"q_layernorm.weight", "k_layernorm.weight", "q_norm.weight", "k_norm.weight",
                                          "hc_norm.weight",     "norm_key.weight",    "norm_query.weight", "norm_conv.weight"};
-    if (lay_mlxlm)
+    // (an MTP head in an mlx-lm pack comes from its sidecar, weights.c add_mtp_sidecar: HF form, w as is)
+    if (lay_mlxlm && strncmp(full, "mtp.", 4) != 0)
         for (size_t k = 0; k < COUNT(folded); k++)
             if (str_ends(str(full), str(folded[k]))) {
                 for (size_t i = 0; i < out->n; i++) out->s[i] -= 1.0f;
@@ -3317,8 +3318,9 @@ static Err load_residual(Arena *a, const Pack *pack, Params *P, const char *p, b
     TRY(vec(a, pack, P, p, ".hc_norm.weight", &out->norm));
     TRY(lin(a, pack, p, ".input_mix_weight_down", &out->down));
     TRY(lin(a, pack, p, ".input_mix_weight_up", &out->up));
-    if (inject && lay_mlxlm) {
-        // mlx-lm: the inject is the last hc_count rows of the down projection
+    if (inject && lay_mlxlm && pack_get(pack, str(cat(a, p, ".block_inject_weight.weight"))) == NULL) {
+        // mlx-lm: the inject is the last hc_count rows of the down projection (an MTP head from
+        // a sidecar keeps it apart, as the HF checkpoint)
         if (out->down.out_features != LOW + HC || out->down.bits == 16) return "BadQuantShape";
         Linear both = out->down;
         out->down = linear_rows(&both, 0, LOW);

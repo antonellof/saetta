@@ -215,8 +215,8 @@ static Err parse_args(Arena *a, const char *const *v, size_t n, Args *o) {
                    "  --approve, -a            trust this project for the session (--no-approve, -na: do not)\n"
                    "  --pack P                 run the model in this process (a download name such as coder, or a\n"
                    "                           folder): no server, no HTTP; the requests are the same\n"
-                   "  --ctx N                  with --pack: the context in tokens (default 204800, as saetta start;\n"
-                   "                           less when this Mac's memory holds less)\n"
+                   "  --ctx N                  with --pack: the context in tokens (default 204800, Qwen4 1048576, as\n"
+                   "                           saetta start; less when this Mac's memory holds less)\n"
                    "  --lora-modules name=path [name=path ...]   with --pack: LoRA adapters loaded with the model, as\n"
                    "                           saetta serve takes them (path: a folder, a download name such as 27b-pi,\n"
                    "                           or org/repo under ~/Models; also name=path,name=path; --lora name=path);\n"
@@ -2172,7 +2172,7 @@ static CodeUiModel *list_models(Arena *a, const Run *r, size_t *n, CodeUiModel *
         char *dir;
         bool have = !download_pack_dir(a, p, &dir) && download_dir_has_pack(a, dir);
         CodeUiModel m = {.provider = "saetta", .id = p->name, .name = p->title ? p->title : p->name, .reasoning = true,
-                         .context_window = 204800, .pack = true, .unavailable = !have,
+                         .context_window = have ? download_default_ctx(a, dir) : SESSION_CTX_START, .pack = true, .unavailable = !have,
                          .too_big = ram && ((uint64_t)p->min_ram_gb << 30) > ram, .disk_gb = p->disk_gb, .min_ram_gb = p->min_ram_gb};
         if (have) cfg_pack_label(a, m.name, p->gguf_file, dir, &m.label, &m.label_brief);
         // Inkling's DSpark drafter (src/inkling.c ds_load uses it when downloaded): a word on the
@@ -2822,10 +2822,10 @@ static Err open_engine(Arena *a, Run *r, const char *arg, const char *ctx, bool 
         if (!stub_err) stub_err = pick_adapter(r);
         return stub_err;
     }
-    // the context saetta start gives a server (204800 tokens), unless --ctx or SAETTA_CTX says
-    // otherwise; the engine lowers it to what this Mac's memory holds
+    // the context saetta start gives a server (204800 tokens, Qwen4-35B-A3B 1M: download_default_ctx),
+    // unless --ctx or SAETTA_CTX says otherwise; the engine lowers it to what this Mac's memory holds
     if (ctx) setenv("SAETTA_CTX", ctx, 1);
-    else if (!getenv("SAETTA_CTX")) setenv("SAETTA_CTX", "204800", 1);
+    else if (!getenv("SAETTA_CTX")) setenv("SAETTA_CTX", arena_printf(a, "%u", download_default_ctx(a, dir)), 1);
     uint64_t t0 = now_ns();
     // the loader while the engine loads (interactive runs only); the load itself runs here at full speed
     Splash *sp = splash ? splash_start(arena_printf(a, "Loading %s ...", pk && pk->title ? pk->title : (strrchr(arg, '/') && strrchr(arg, '/')[1] ? strrchr(arg, '/') + 1 : arg))) : NULL;
@@ -2916,21 +2916,8 @@ static bool ask_yes(const char *q, bool dflt) {
     return t.ptr[0] == 'y' || t.ptr[0] == 'Y';
 }
 
-static bool pack_here(Arena *a, const DownloadPack *p) {
-    char *dir;
-    return !download_pack_dir(a, p, &dir) && download_dir_has_pack(a, dir);
-}
-
-// The best downloaded pack that fits this Mac (saetta start's choice), or NULL.
-static const DownloadPack *downloaded_pack(Arena *a) {
-    uint64_t ram = fit_ram_bytes();
-    for (size_t i = 0; i < download_npacks(); i++) {
-        const DownloadPack *p = &download_packs[i];
-        if (!p->min_ram_gb || (ram && ((uint64_t)p->min_ram_gb << 30) > ram)) continue;
-        if (pack_here(a, p)) return p;
-    }
-    return NULL;
-}
+// The best downloaded pack that fits this Mac (saetta start's choice, download_preferred), or NULL.
+static const DownloadPack *downloaded_pack(Arena *a) { return download_preferred(a, NULL); }
 
 // Whether the server of base_url accepts a connection (1 s).
 static bool server_answers(const char *base_url) {

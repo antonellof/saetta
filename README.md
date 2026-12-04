@@ -3,7 +3,7 @@
 </p>
 
 <h3 align="center">Saetta: a local coding agent with built-in inference.</h3>
-<p align="center">A coding agent for Apple Silicon Macs with the model inside it: a C port of pi that runs Qwen3.8, Qwen4, Ternary Bonsai 2.5, Inkling 2 Mini, Ornith-1.5 and DeepSeek-V4.1-Flash in its own process, on its own Metal inference engine, without Python, Node or a server. <a href="https://saetta.dev">saetta.dev</a></p>
+<p align="center">A coding agent for Apple Silicon Macs with the model inside it: a C port of pi that runs Qwen4-35B-A3B (up to 1M tokens of context), Qwen3.8, Ternary Bonsai 2.5, Inkling 2 Mini, Ornith-1.5 and DeepSeek-V4.1-Flash in its own process, on its own Metal inference engine, without Python, Node or a server. <a href="https://saetta.dev">saetta.dev</a></p>
 
 <p align="center">
   <a href="#performance"><b>Performance</b></a> · <a href="#start"><b>Start</b></a> · <a href="#models"><b>Models</b></a> · <a href="#the-agent"><b>The agent</b></a> ·
@@ -29,10 +29,10 @@ Saetta Code is a C port of the [pi](https://pi.dev) coding agent with the model 
 ```sh
 curl -fsSL https://saetta.dev/install.sh | sh    # into ~/.local/bin; later: saetta update
 cd ~/src/my-project && saetta start code          # downloads the model that fits this Mac, then opens the agent
-saetta download inkling && saetta start code --pack inkling     # or name a pack
+saetta download coder && saetta start code --pack coder         # or name a pack
 ```
 
-By memory it picks `coder` (Qwen3.8-Flash-Next, 76 GB) from 96 GB, `27b-turbo` (20 GB) from 36 GB, `27b-4bit` (16 GB) from 32 GB. Inside the agent, `/model` downloads and switches packs. Needs macOS 26 or later. Docs: [saetta.dev/docs](https://saetta.dev/docs/).
+By memory it picks `qwen4-35b` (Qwen4-35B-A3B, 31 GB, context up to 1M tokens) from 48 GB, `27b-turbo` (20 GB) from 36 GB, `27b-4bit` (16 GB) from 32 GB. Inside the agent, `/model` downloads and switches packs. Needs macOS 26 or later. Docs: [saetta.dev/docs](https://saetta.dev/docs/).
 
 <p align="center">
   <img src="docs/assets/tour.gif" width="900" alt="A tour of Saetta: Saetta, the coding agent with the model inside; 1.6 times faster than pi on the same model, 1.8 times faster with the model inside the agent than over HTTP, 3.5 times less memory than mlx-lm; the same agent session against mlx-lm, llama.cpp and Strata, Saetta first in each; /monitor; install in one line">
@@ -64,18 +64,20 @@ Saetta reads Inkling prompts faster than Strata (2,707 against 2,602 tokens/s at
 
 | family | Mac memory | good for | packs | published scores |
 |---|---|---|---|---|
+| **Qwen4-35B-A3B** | 48 GB | Qwen's mixture of 256 experts, 8 active per token (about 3B), the architecture of Flash-Next at a smaller size; the default from 48 GB: context up to 1M tokens where memory allows, a draft head (MTP): 174 tokens/s after a 4K prompt on an M5 Max, 133 without | `qwen4-35b` | DeepSWE v1.1 61.8 |
 | **Qwen3.8-Flash-Next** | 96 GB (`coder`), 128 GB (`full`) | the fastest here and the highest published scores; `coder` keeps the 256 of 512 experts that matter for code | `coder`, `full` | SWE-bench Verified 82.8 (full), 79.2 (Coder) |
 | **Qwen3.8-27B** | 32 GB (4-bit), 48 GB (8-bit) | dense, fits a 32 GB Mac; LoRA adapters on the 8-bit pack; coding fine-tunes with a draft head that answers faster | `27b-4bit`, `27b-8bit`, fine-tunes | SWE-bench Pro 61.7, Terminal-Bench 2.1 73.0 |
 | **Ternary Bonsai 2.5** | 32 GB | prism-ml's Qwen3.8-27B trained to ternary weights: 8.6 GB, the smallest pack here | `bonsai-27b` | SWE-bench Verified 75.6, Terminal-Bench 2.1 60.1 |
 | **Inkling 2 Mini** | 32 GB | Thinking Machines' 26B mixture of experts, 3.4B active per token; context up to 1M tokens where memory allows; a pi LoRA adapter | `inkling` | SWE-bench Verified 79.2, Terminal-Bench 2.1 71.6 |
 | **Ornith-1.5** | 32 GB (35B), 96 GB (122B) | ornith-ai's coding models on Qwen3.5: mixtures of 256 experts, 8 active per token (about 3B for the 35B); first version | `ornith-35b`, `ornith-122b` | SWE-bench Verified 79.0 (35B), 84.5 (122B) |
-| **Qwen4-35B-A3B** | 48 GB | Qwen's mixture of 256 experts, 8 active per token (about 3B), the architecture of Flash-Next at a smaller size; context up to 1M tokens where memory allows; first version, no draft head | `qwen4-35b` | DeepSWE v1.1 61.8 |
 | **DeepSeek-V4.1-Flash** | 96 GB | DeepSeek's mixture of experts as ISTA-DASLab's Coder pack: 192 of 384 experts kept for code at about 2 bits, an Engram table of 111 GB read from the SSD by row; context up to 1M tokens where memory allows | `deepseek-v41-coder` | SWE-bench Verified 77.0 (Coder) |
 
 | name | weights | on disk | Mac memory | options | SWE-bench | Terminal-Bench 2.1 |
 |---|---|---|---|---|---|---|
+| **Qwen4** | | | | | | |
+| **`qwen4-35b`** | [Qwen4-35B-A3B](https://huggingface.co/mlx-community/Qwen4-35B-A3B-4bit-text), 256 experts, 8 active, 4-bit, text only, with the [MTP head](https://huggingface.co/mlx-community/Qwen4-35B-A3B-oQ4e-mtp) | 32 GB | 48 GB | draft head (MTP); 1M context | n/p (DeepSWE v1.1 61.8 ¹⁰) | n/p (4.1: 21.2 ¹⁰) |
 | **Qwen3.8-Flash-Next** | | | | | | |
-| **`coder`** | [Flash-Next Coder](https://huggingface.co/mbrown-uno/Qwen3.8-Flash-Next-GSQ-RCO-Coder-MLX), 256 experts, mixed 4/5/6/8-bit | 76 GB | 96 GB | draft head (MTP) | Verified 79.2 ¹ | n/p |
+| `coder` | [Flash-Next Coder](https://huggingface.co/mbrown-uno/Qwen3.8-Flash-Next-GSQ-RCO-Coder-MLX), 256 experts, mixed 4/5/6/8-bit | 76 GB | 96 GB | draft head (MTP) | Verified 79.2 ¹ | n/p |
 | `full` | [Flash-Next](https://huggingface.co/mlx-community/Qwen3.8-Flash-Next-4bit-mtp), 512 experts, 4-bit | 105 GB | 128 GB | draft head (MTP) | Pro 62.5 ², Verified 82.8 ¹ | n/p |
 | **Qwen3.8-27B** | | | | | | |
 | **`27b-4bit`** | [Qwen3.8-27B](https://huggingface.co/mlx-community/Qwen3.8-27B-4bit), 4-bit | 16 GB | 32 GB | | Pro 61.7 ² | 73.0 ² |
@@ -98,14 +100,15 @@ Saetta reads Inkling prompts faster than Strata (2,707 against 2,602 tokens/s at
 | **Ornith-1.5** | | | | | | |
 | `ornith-35b` | [Ornith-1.5-35B-A3B](https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B-MLX-4bit), 256 experts, 8 active, 4-bit | 20 GB | 32 GB | prompt lookup | Verified 79.0 ⁶, Pro 59.6 ⁶ | 67.8 ⁶ |
 | `ornith-122b` | [Ornith-1.5-122B](https://huggingface.co/ornith-ai/Ornith-1.5-122B-MLX-4bit), 256 experts, 8 active, 4-bit | 70 GB | 96 GB | prompt lookup | Verified 84.5 ⁶, Pro 76.9 ⁶ | 81.2 ⁶ |
-| **Qwen4** | | | | | | |
-| `qwen4-35b` | [Qwen4-35B-A3B](https://huggingface.co/mlx-community/Qwen4-35B-A3B-4bit-text), 256 experts, 8 active, 4-bit, text only | 31 GB | 48 GB | 1M context | n/p (DeepSWE v1.1 61.8 ¹⁰) | n/p (4.1: 21.2 ¹⁰) |
 | **DeepSeek-V4.1-Flash** | | | | | | |
 | `deepseek-v41-coder` | [DeepSeek-V4.1-Flash Coder](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF), 192 of 384 experts, GGUF (IQ1_M / IQ2 experts) read in place | 183 GB (72 GB of weights, 111 GB Engram table) | 96 GB | 1M context | Verified 77.0 ⁸ | n/p |
 
 How to run each one:
 
 ```sh
+# Qwen4-35B-A3B (48 GB+, the default there): context up to 1M tokens
+saetta download qwen4-35b && saetta start code --pack qwen4-35b
+
 # Qwen3.8-Flash-Next (96 GB+) and Qwen3.8-27B (32 GB+)
 saetta download coder && saetta start code --pack coder
 saetta download 27b-4bit && saetta start code --pack 27b-4bit
@@ -129,9 +132,6 @@ saetta download inkling-pi && saetta start code --pack inkling --lora-modules in
 # Ornith-1.5: the 35B-A3B (32 GB+) or the 122B (96 GB+); no draft head in these packs
 saetta download ornith-35b && saetta start code --pack ornith-35b
 saetta download ornith-122b && saetta start code --pack ornith-122b
-
-# Qwen4-35B-A3B (48 GB+); no draft head in this pack
-saetta download qwen4-35b && saetta start code --pack qwen4-35b
 
 # DeepSeek-V4.1-Flash Coder (96 GB+, 190 GB of free disk for the download); its Engram table stays on the SSD
 saetta download deepseek-v41-coder && saetta start code --pack deepseek-v41-coder

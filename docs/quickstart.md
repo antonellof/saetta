@@ -17,9 +17,11 @@ If a Saetta server is already running on this Mac, `saetta start code` joins it 
 
 ## Pick a model
 
-By default `saetta start code` picks by memory: `coder` (Qwen3.8-Flash-Next) with 96 GB or more, `27b-turbo` with 36 GB, `27b-4bit` with 32 GB. To use another model, download its pack and name it:
+By default `saetta start code` picks by memory: `qwen4-35b` (Qwen4-35B-A3B, context up to 1M tokens) with 48 GB or more, `27b-turbo` with 36 GB, `27b-4bit` with 32 GB. To use another model, download its pack and name it:
 
 ```sh
+saetta download coder                   # Qwen3.8-Flash-Next Coder, 76 GB, from 96 GB of memory
+saetta start code --pack coder
 saetta download inkling                 # Inkling 2 Mini, 17 GB, from 32 GB of memory
 saetta start code --pack inkling
 saetta download 27b-qwopus              # Qwopus, a Qwen3.8-27B coding fine-tune, 16 GB
@@ -33,6 +35,9 @@ Inside the agent, `/model` lists the packs on this Mac and the ones you can down
 ## Every model in one place
 
 ```sh
+# Qwen4-35B-A3B (48 GB+, the default there): draft head (MTP), context up to 1M tokens
+saetta download qwen4-35b && saetta start code --pack qwen4-35b
+
 # Qwen3.8-Flash-Next (96 GB+) and Qwen3.8-27B (32 GB+)
 saetta download coder && saetta start code --pack coder
 saetta download 27b-4bit && saetta start code --pack 27b-4bit
@@ -56,9 +61,6 @@ saetta download inkling-pi && saetta start code --pack inkling --lora-modules in
 # Ornith-1.5: the 35B-A3B (32 GB+) or the 122B (96 GB+)
 saetta download ornith-35b && saetta start code --pack ornith-35b
 saetta download ornith-122b && saetta start code --pack ornith-122b
-
-# Qwen4-35B-A3B (48 GB+); no draft head in this pack
-saetta download qwen4-35b && saetta start code --pack qwen4-35b
 
 # DeepSeek-V4.1-Flash Coder (96 GB+, 190 GB of free disk for the download); its Engram table stays on the SSD
 saetta download deepseek-v41-coder && saetta start code --pack deepseek-v41-coder

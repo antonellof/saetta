@@ -32,6 +32,10 @@ typedef struct {
     // a LoRA adapter (min_ram_gb 0): the name it is served under, and the base model it was
     // trained on (as its adapter_config.json base_model_name_or_path names it)
     const char *lora_name, *lora_base;
+    // An MTP head taken from another conversion of the same model (its mtp.* tensors only, read
+    // by HTTP range) into mtp.safetensors in the pack folder, which the engine adds to the pack
+    // (weights.c); mtp_sha256: the file's SHA-256 as written (hex), checked
+    const char *mtp_repo, *mtp_rev, *mtp_sha256;
     // listed and found only with SAETTA_EXPERIMENTAL=1 (a port in progress); these come last
     bool experimental;
 } DownloadPack;
@@ -96,6 +100,14 @@ bool download_lora_base_fits(const char *base, const char *model_id);
 const char *download_lora_check(Arena *a, const char *dir, const char *model_id);
 // The model of the pack in dir (model.h ModelInfo id and name), NULLs for an unknown one.
 void download_model_of(Arena *a, const char *dir, const char **id, const char **name);
+// The context saetta start and Saetta Code ask for with the pack in dir when none is given:
+// SESSION_CTX_QWEN4_MAX for Qwen4-35B-A3B, else SESSION_CTX_START (src/ctxlimits.h).
+uint32_t download_default_ctx(Arena *a, const char *dir);
+// The downloaded pack used when none is named (saetta start, Saetta Code's first run): qwen4-35b
+// when it is downloaded and fits this Mac's memory, else the first downloaded pack that fits, in
+// table order (coder, full, then the 27B packs); NULL when none. *any_out (may be NULL): whether
+// any pack is downloaded at all, fitting or not.
+const DownloadPack *download_preferred(Arena *a, bool *any_out);
 // What a failed model_lora_load means, a sentence (NULL for an error that is not the adapter's).
 const char *download_lora_error(Err e);
 

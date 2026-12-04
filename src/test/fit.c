@@ -12,7 +12,7 @@ static void fit_rules(int *failed_) {
     unsetenv("SAETTA_IGNORE_MEMORY");
     static const struct {
         const char *gb, *pick;
-    } cases[] = {{"16", NULL}, {"24", NULL}, {"32", "27b-4bit"}, {"36", "27b-turbo"}, {"64", "27b-turbo"}, {"96", "coder"}, {"128", "coder"}};
+    } cases[] = {{"16", NULL}, {"24", NULL}, {"32", "27b-4bit"}, {"36", "27b-turbo"}, {"47", "27b-turbo"}, {"48", "qwen4-35b"}, {"64", "qwen4-35b"}, {"96", "qwen4-35b"}, {"128", "qwen4-35b"}};
     for (size_t i = 0; i < COUNT(cases); i++) {
         setenv("SAETTA_RAM_GB", cases[i].gb, 1);
         const char *p = fit_default_pack();

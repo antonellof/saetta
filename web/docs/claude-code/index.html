@@ -103,7 +103,7 @@ saetta start claude --keep                                                 <span
 <div class="doc-table"><table><thead><tr><th>variable</th><th>value</th><th>why</th></tr></thead><tbody><tr><td><code>ANTHROPIC_BASE_URL</code></td><td><code>http://127.0.0.1:&lt;port&gt;</code></td><td>requests go to Saetta</td></tr>
 <tr><td><code>ANTHROPIC_AUTH_TOKEN</code></td><td><code>saetta</code></td><td>any token works; this one needs no login or approval</td></tr>
 <tr><td><code>ANTHROPIC_MODEL</code>, <code>ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU,FABLE}_MODEL</code>, <code>CLAUDE_CODE_SUBAGENT_MODEL</code></td><td>the model id (<code>qwen3.8-flash-next</code> or <code>qwen3.8-27b</code>)</td><td>every model tier and every subagent uses Saetta</td></tr>
-<tr><td><code>CLAUDE_CODE_MAX_CONTEXT_TOKENS</code></td><td>the server&#39;s context (204800 by default)</td><td>Claude Code would otherwise assume a larger window and compact too late</td></tr>
+<tr><td><code>CLAUDE_CODE_MAX_CONTEXT_TOKENS</code></td><td>the server&#39;s context (204800 by default, 1048576 with Qwen4-35B-A3B, less when this Mac&#39;s memory holds less)</td><td>Claude Code would otherwise assume a larger window and compact too late</td></tr>
 <tr><td><code>CLAUDE_CODE_MAX_OUTPUT_TOKENS</code></td><td>32000</td><td></td></tr>
 <tr><td><code>CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC</code>, <code>DISABLE_TELEMETRY</code>, <code>DISABLE_AUTOUPDATER</code></td><td>1</td><td>no telemetry, update checks or feature-flag fetches</td></tr>
 <tr><td><code>CLAUDE_CODE_DISABLE_TERMINAL_TITLE</code></td><td>1</td><td>no extra model request to title the session</td></tr>

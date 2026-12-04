@@ -5,6 +5,15 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+### Added
+
+- Qwen4-35B-A3B answers with a draft head. `saetta download qwen4-35b` now also fetches its MTP head (0.5 GB: only the `mtp.*` tensors of mlx-community's Qwen4-35B-A3B-oQ4e-mtp conversion, read by HTTP range and checked by SHA-256) into `mtp.safetensors` in the pack folder, and the engine drafts with it. Run `saetta download qwen4-35b` again to add it to a pack downloaded with 0.38.0. Greedy output is unchanged; `SAETTA_MTP=0` turns the head off.
+
+### Changed
+
+- Qwen4-35B-A3B is the default model from 48 GB of memory: `saetta download` with no name, the first-run choice and `saetta start` without `--pack` pick it (the last when it is downloaded). Qwen3.8-Flash-Next Coder was the default from 96 GB.
+- With Qwen4-35B-A3B, `saetta start` and Saetta Code ask for a 1M-token context (1,048,576) unless `--ctx` or `SAETTA_CTX` sets one; the server lowers it to what this Mac's memory holds, and Claude Code, pi and opencode are told the context served. Other packs keep 204,800.
+
 ## [0.38.0] - 2026-12-04
 
 ### Added

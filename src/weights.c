@@ -63,6 +63,93 @@ static Err load_quant(Pack *p, Arena *a) {
 
 static Err pack_open_shards(Arena *a, const char *dir, VecStr *shards, Pack *out);
 
+// A pack without an MTP head and a file mtp.safetensors beside its shards, written by saetta
+// download (download.c fetch_mtp: the mtp.* tensors of another conversion of the same model, such
+// as Qwen4-35B-A3B's from its -oQ4e-mtp pack, with "format": "mlx" and the quantization of its
+// modules, a JSON object as config.json's, in the header metadata): the file joins the pack as one
+// more shard, each module quantized as its own entry says, else as the object's bits and
+// group_size. Any other file of that name (Inkling 2 Mini's DSpark drafter, which inkling.c reads
+// itself) is left alone, and a sidecar that does not parse, or holds a tensor not under mtp., is
+// skipped with a warning: the model loads without it. Never fails.
+static void sidecar_skip(const char *path, const uint8_t *bytes, size_t len, const char *why) {
+    dbg("pack: %s ignored (%s); run saetta download again to replace it\n", path, why);
+    sx_unmap_file(bytes, len);
+}
+
+static Err add_mtp_sidecar(Arena *a, Pack *p) {
+    if (pack_get(p, S("mtp.fc_embedding.weight")) != NULL || p->nfiles >= UINT16_MAX) return OK;
+    const char *path = path_join(a, p->dir, "mtp.safetensors");
+    if (!file_exists(path)) return OK;
+    const uint8_t *bytes;
+    size_t len;
+    if (map_whole(path, &bytes, &len)) return OK;
+    uint64_t hlen = 0;
+    if (len >= 8) memcpy(&hlen, bytes, 8);
+    JValue *root = NULL, *q = NULL;
+    if (len < 8 || hlen > len - 8 || json_parse(a, str_n((const char *)bytes + 8, hlen), true, &root) || !json_is(root, J_OBJECT)) {
+        sidecar_skip(path, bytes, len, "not a safetensors file");
+        return OK;
+    }
+    const JValue *meta = json_get(root, "__metadata__");
+    const char *fmt = json_is(meta, J_OBJECT) ? json_str(json_get(meta, "format")) : NULL;
+    const char *qs = json_is(meta, J_OBJECT) ? json_str(json_get(meta, "quantization")) : NULL;
+    if (!fmt || strcmp(fmt, "mlx") != 0 || !qs) {
+        sx_unmap_file(bytes, len); // not a sidecar (no quantization metadata): someone else's file
+        return OK;
+    }
+    if (json_parse(a, str(qs), true, &q) || !json_is(q, J_OBJECT)) {
+        sidecar_skip(path, bytes, len, "bad quantization metadata");
+        return OK;
+    }
+    StrMap ts = {0};
+    if (safetensors_parse(a, bytes, len, (uint16_t)p->nfiles, &ts)) {
+        strmap_free(&ts);
+        sidecar_skip(path, bytes, len, "bad header");
+        return OK;
+    }
+    Str k;
+    void *v;
+    for (size_t it = 0; strmap_next(&ts, &it, &k, &v);)
+        if (!str_starts(k, S("mtp."))) {
+            strmap_free(&ts);
+            sidecar_skip(path, bytes, len, "a tensor outside mtp.");
+            return OK;
+        }
+    uint32_t db = 0, dg = 0;
+    const bool hasd = num_get(q, "bits", &db) && num_get(q, "group_size", &dg);
+    StrMap qm = {0};
+    for (size_t it = 0; strmap_next(&ts, &it, &k, &v);) {
+        if (!str_ends(k, S(".scales"))) continue;
+        const Str mod = str_n(k.ptr, k.len - 7);
+        const char *mz = arena_strndup(a, mod.ptr, mod.len);
+        const JValue *ent = json_get(q, mz);
+        uint32_t b = db, g = dg;
+        bool ok = hasd;
+        if (json_is(ent, J_OBJECT)) ok = num_get(ent, "bits", &b) && num_get(ent, "group_size", &g);
+        if (!ok) {
+            strmap_free(&ts);
+            strmap_free(&qm);
+            sidecar_skip(path, bytes, len, "a module without quantization");
+            return OK;
+        }
+        Quant *qq = ARENA_NEW(a, Quant);
+        *qq = (Quant){b, g};
+        strmap_put(&qm, str_n(mz, mod.len), qq);
+    }
+    MappedFile *f = ARENA_ARRAY(a, MappedFile, p->nfiles + 1);
+    if (p->nfiles) memcpy(f, p->files, p->nfiles * sizeof *f);
+    f[p->nfiles] = (MappedFile){.name = "mtp.safetensors", .bytes = bytes, .len = len};
+    p->files = f;
+    p->nfiles++;
+    for (size_t it = 0; strmap_next(&ts, &it, &k, &v);) strmap_put(&p->tensors, k, v);
+    for (size_t it = 0; strmap_next(&qm, &it, &k, &v);) strmap_put(&p->quant, k, v);
+    strmap_free(&ts);
+    strmap_free(&qm);
+    const char *src = json_str(json_get(meta, "source"));
+    dbg("pack: MTP head from %s (%s)\n", path, src ? src : "source not named");
+    return OK;
+}
+
 Err pack_open(Arena *a, const char *dir, Pack *out) {
     const char *index_path = path_join(a, dir, "model.safetensors.index.json");
     if (!file_exists(index_path)) {
@@ -129,6 +216,7 @@ static Err pack_open_shards(Arena *a, const char *dir, VecStr *shards, Pack *out
     }
     vec_free(&names);
     TRY(load_quant(&pack, a));
+    TRY(add_mtp_sidecar(a, &pack));
     *out = pack;
     return OK;
 }

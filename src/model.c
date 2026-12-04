@@ -1,7 +1,16 @@
 // Qwen3.8-Flash-Next forward pass (see model.h; internals model_flash.h, constants
-// config_flash.h). Exports flash_arch (model_arch.h).
-#include "model_flash.h"
+// config_flash.h). Exports flash_arch (model_arch.h). The same architecture at other sizes
+// (Qwen4-35B-A3B, model_type qwen4_moe: src/qwen4_35b.c) includes this file after defining
+// FLASH_CONFIG, ARCH_PFX, FLASH_ARCH, FLASH_ID, FLASH_NAME and FLASH_CHAT.
+#ifndef ARCH_PFX
 #define ARCH_PFX flash_
+#define FLASH_ARCH flash_arch
+#define FLASH_ID "qwen3.8-flash-next"
+#define FLASH_NAME "Qwen3.8-Flash-Next"
+#define FLASH_CHAT CHAT_QWEN
+#define FLASH_CTX_MAX SESSION_CTX_QWEN_MAX
+#endif
+#include "model_flash.h"
 #include "model_rename.h"
 
 #include <math.h>
@@ -14,6 +23,21 @@
 #include "qgen.h"
 // The streamed-expert cache of the loaded model, for model_prof_report (one model per process).
 static XCache *xc_report;
+
+// Pack layout, set by model_load and model_check_pack from the pack's tensor names:
+// - mlx-vlm (the Flash-Next packs): `language_model.` prefix, a separate 4-row block inject per
+//   residual, the n-gram table as equal row shards with its hash constants stored, and the
+//   (1 + w) norms stored as w;
+// - mlx-lm (mlx_lm/models/qwen4_exp checkpoint.py sanitize, the Qwen4 packs): no prefix, the
+//   inject merged as the last hc_count rows of input_mix_weight_down, one n-gram table per head
+//   (exactly its vocabulary rows) and no hash constants, and the (1 + w) norms stored as 1 + w.
+static bool lay_mlxlm;
+static const char *lay_model = WEIGHTS_PREFIX, *lay_head = "language_model.lm_head";
+static void layout_of(const Pack *pack) {
+    lay_mlxlm = pack_get(pack, S("model.embed_tokens.weight")) != NULL;
+    lay_model = lay_mlxlm ? "model." : WEIGHTS_PREFIX;
+    lay_head = lay_mlxlm ? "lm_head" : "language_model.lm_head";
+}
 
 #define H CONFIG_HIDDEN_SIZE // 2560
 #define HC CONFIG_HC_COUNT   // 4
@@ -228,7 +252,7 @@ static Err vec(Arena *a, const Pack *pack, Params *P, const char *p, const char 
 static Err rq_lin(Arena *arena, const Pack *pack, Gpu *g, const char *name, uint32_t bits, Linear *out);
 static Err load_mtp(Arena *arena, const Pack *pack, Gpu *g, Params *P, Mtp *mt);
 static Err qn_load(Model *m);
-static Err load_ple(Arena *a, const Pack *pack, Params *P, const char *p, Ple *L);
+static Err load_ple(Arena *a, const Pack *pack, Params *P, const char *p, size_t ple_index, Ple *L);
 static char *cat(Arena *a, const char *x, const char *y) { return arena_printf(a, "%s%s", x, y); }
 static void dequant_row(const Pack *pack, const Linear *l, size_t r, float *out);
 
@@ -256,7 +280,7 @@ Err model_load(Arena *arena, const Pack *pack, Gpu *g, Model **out) {
         sx_pipeline *dn;
         if (!gpu_pipeline(g, mpp_src, "qmmh_4_32", &dn)) {
             sx_pipeline *qsa;
-            Err e = gpu_pipeline(g, mpp_src, "qsa_flash_tr", &qsa);
+            Err e = gpu_pipeline(g, mpp_src, QSA_FLASH_TR_NAME, &qsa);
             if (e) {
                 dbg("model: accelerator attention unavailable (%s)\n", e);
                 qsa = NULL;
@@ -302,7 +326,7 @@ Err model_load(Arena *arena, const Pack *pack, Gpu *g, Model **out) {
     }
     Model *m = ARENA_NEW(arena, Model);
     *m = (Model){0};
-    m->arch = &flash_arch;
+    m->arch = &FLASH_ARCH;
     *out = m;
     memcpy(m->rows_p, rows_p, sizeof rows_p);
     memcpy(m->rows1_p, rows1_p, sizeof rows1_p);
@@ -326,7 +350,10 @@ Err model_load(Arena *arena, const Pack *pack, Gpu *g, Model **out) {
                                 pipes.hc_add_norm};
     for (size_t i = 0; i < COUNT(big); i++) TRY(gpu_require_threads(big[i], 1024));
     TRY(gpu_require_threads(pipes.moe_topk, CONFIG_NUM_EXPERTS)); // one thread per expert (trunk and MTP head)
-    if (getenv("SAETTA_ATTN_SG_OLD") == NULL && attn_sg_load_fn(g, &m->attn_sg)) {
+    // attn_sg_fn serves Flash-Next's shape only (24 query heads); other sizes use attn_split_g*
+    if (NQ != ATTN_SG_NQ || getenv("SAETTA_ATTN_SG_OLD") != NULL) {
+        m->attn_sg = NULL;
+    } else if (attn_sg_load_fn(g, &m->attn_sg)) {
         dbg("model: simdgroup prompt attention unavailable, attn_split_gh serves every chunk\n");
         m->attn_sg = NULL;
     }
@@ -341,13 +368,14 @@ Err model_load(Arena *arena, const Pack *pack, Gpu *g, Model **out) {
     TRY(gpu_new_buffer(g, VOCAB * 4, &m->mtp_logits));
     TRY(gpu_new_buffer(g, CH * (H + CONFIG_PLE_EMBED_DIM) * 4, &m->stage[0]));
     TRY(gpu_new_buffer(g, CH * (H + CONFIG_PLE_EMBED_DIM) * 4, &m->stage[1]));
-    TRY(pack_linear(pack, S(WEIGHTS_PREFIX "embed_tokens"), &m->embed));
-    TRY(pack_linear(pack, S("language_model.lm_head"), &m->lm_head));
-    TRY(load_residual(arena, pack, &m->params, WEIGHTS_PREFIX "hyper_connection_mixer", false, &m->mixer));
+    layout_of(pack);
+    TRY(pack_linear(pack, str(cat(arena, lay_model, "embed_tokens")), &m->embed));
+    TRY(pack_linear(pack, str(lay_head), &m->lm_head));
+    TRY(load_residual(arena, pack, &m->params, cat(arena, lay_model, "hyper_connection_mixer"), false, &m->mixer));
     size_t gi = 0, ai = 0;
     for (size_t i = 0; i < NLAYERS; i++) {
         Layer *L = &m->layers[i];
-        const char *p = arena_printf(arena, "%slayers.%zu.", WEIGHTS_PREFIX, i);
+        const char *p = arena_printf(arena, "%slayers.%zu.", lay_model, i);
         Params *P = &m->params;
         TRY(load_residual(arena, pack, P, cat(arena, p, "attn_hyper_connection"), true, &L->attn_hc));
         TRY(load_residual(arena, pack, P, cat(arena, p, "mlp_hyper_connection"), true, &L->mlp_hc));
@@ -403,7 +431,7 @@ Err model_load(Arena *arena, const Pack *pack, Gpu *g, Model **out) {
         for (size_t k = 0; k < CONFIG_N_PLE_LAYERS; k++)
             if (config_ple_layers[k] == i) {
                 Ple *pl = ARENA_NEW(arena, Ple);
-                TRY(load_ple(arena, pack, P, p, pl));
+                TRY(load_ple(arena, pack, P, p, k, pl));
                 L->ple = pl;
             }
     }
@@ -1225,7 +1253,7 @@ static void enc_attn_batch(Enc *e, Session *s, sx_arg q, sx_arg kc, sx_arg vc, s
                 (uint32_t)(NQ / NKV), (uint32_t)(2 * HD), (uint32_t)NQ, (uint32_t)NSPLIT, (uint32_t)(MAXSEL + 13),
                 1.0f / sqrtf((float)HD)};
     sx_arg part = barg(m->bscratch, B_part);
-    static_assert(NQ / NKV == 12 && HD == 256); // attn_split_g shape
+    static_assert((NQ / NKV == 12 || NQ / NKV == 8) && HD == 256); // attn_split_g* shapes
     for (size_t q0 = 0; q0 < T; q0 += AB) {
         size_t tb = MIN((size_t)AB, T - q0);
         AttnSP pq = p;
@@ -1735,7 +1763,7 @@ static void enc_attn_t_at(Enc *e, const Attn *A, Session *s, size_t T, size_t po
     } else if (m->attn_sg != NULL && s->kv_half && T > SMALL) {
         // prompt chunks without tensor ops (attn_sg.metal attn_sg_fn): one token's 12 heads of a
         // kv head share each gathered K / V tile in simdgroup matrix products, gate fused
-        static_assert(NQ == ATTN_SG_NQ && NKV == 2 && HD == ATTN_SG_HD); // attn_sg_fn shape
+        static_assert(NQ != ATTN_SG_NQ || (NKV == 2 && HD == ATTN_SG_HD)); // attn_sg_fn shape (loaded only for it)
         AttnSgP p = {(uint32_t)pos0, (uint32_t)T, 1, (uint32_t)TOPB, (uint32_t)BLOCK, (uint32_t)(MAXSEL + 13)};
         sx_arg c[] = {barg(b, B_qn), kv_arg(s, kbase), kv_arg(s, vbase), barg(b, B_qg + HD), barg(b, B_att), BYTES(p),
                       barg(b, B_sel), barg(b, B_cnt)};
@@ -2202,6 +2230,16 @@ typedef struct {
 } PleRow;
 
 static PleRow ple_row_linear(const Ple *P, uint64_t row) {
+    if (P->per_head) {
+        // one table per head (mlx-lm packs): the head whose rows hold row
+        size_t h = NG_HEADS - 1;
+        while (h > 0 && (int64_t)row < P->offsets[h]) h--;
+        uint32_t bits = (uint32_t)(P->shard_w[h].shape[1] * 32 / NG_DIM);
+        uint32_t group = (uint32_t)(NG_DIM / P->shard_s[h].shape[1]);
+        return (PleRow){.lin = {.weight = P->shard_w[h], .scales = P->shard_s[h], .biases = P->shard_b[h], .bits = bits,
+                                .group_size = group, .out_features = P->shard_w[h].shape[0], .in_features = NG_DIM},
+                        .local = (size_t)(row - (uint64_t)P->offsets[h])};
+    }
     uint64_t rows_per_shard = P->shard_w[0].shape[0];
     size_t shard = (size_t)(row / rows_per_shard);
     // bits and group from the shard shapes (u32 words per row, groups per row): 4/32 in the
@@ -2731,7 +2769,7 @@ size_t session_kv_elem(const Session *s) { return s->kv_half ? 2 : 4; }
 
 Err session_create(Gpu *g, Session **out) { return session_create_kv(g, getenv("SAETTA_KV_F32") == NULL, out); }
 
-static_assert(CONFIG_MAX_POSITION_EMBEDDINGS == SESSION_CTX_QWEN_MAX, "saetta start --ctx limit (src/ctxlimits.h)");
+static_assert(CONFIG_MAX_POSITION_EMBEDDINGS == FLASH_CTX_MAX, "saetta start --ctx limit (src/ctxlimits.h, launch.c)");
 
 Err session_create_kv(Gpu *g, bool kv_half, Session **out) {
     size_t cap;
@@ -2760,7 +2798,7 @@ static Err new_state(Gpu *g, sx_buffer **gdn, sx_buffer **conv, sx_buffer **ple)
 
 Err session_create_cap(Gpu *g, bool kv_half, size_t cap, size_t max_cap, Session **out) {
     Session *s = xcalloc(1, sizeof *s);
-    s->arch = &flash_arch;
+    s->arch = &FLASH_ARCH;
     s->cap = cap;
     s->max_cap = max_cap;
     s->prev[0] = s->prev[1] = EOS_PLE;
@@ -3139,6 +3177,17 @@ static Err vec(Arena *a, const Pack *pack, Params *P, const char *p, const char 
     const uint8_t *raw = pack_data(pack, t);
     TRY(params_take(P, (size_t)tensor_numel(t), out));
     for (size_t i = 0; i < out->n; i++) out->s[i] = ops_bf16_to_f32((uint16_t)(raw[i * 2] | (raw[i * 2 + 1] << 8)));
+    // an mlx-lm pack stores the (1 + w) norms as 1 + w (rounded to bf16 there): back to w, which
+    // the kernels take with plus1. For |v| >= 2^-16 the bits of v - 1 span at most 24, so it is
+    // an exact f32 and the kernel's 1 + (v - 1) gives v back exactly: the stored value is used as is.
+    static const char *const folded[] = {"q_layernorm.weight", "k_layernorm.weight", "q_norm.weight", "k_norm.weight",
+                                         "hc_norm.weight",     "norm_key.weight",    "norm_query.weight", "norm_conv.weight"};
+    if (lay_mlxlm)
+        for (size_t k = 0; k < COUNT(folded); k++)
+            if (str_ends(str(full), str(folded[k]))) {
+                for (size_t i = 0; i < out->n; i++) out->s[i] -= 1.0f;
+                break;
+            }
     return OK;
 }
 
@@ -3249,15 +3298,37 @@ static Err load_mtp(Arena *arena, const Pack *pack, Gpu *g, Params *P, Mtp *mt) 
     return OK;
 }
 
+// Rows r0 .. r0 + n of l (weight, scales, biases sliced alike), a view into the same file.
+static Linear linear_rows(const Linear *l, uint64_t r0, uint64_t n) {
+    Linear o = *l;
+    TensorInfo *ts[3] = {&o.weight, &o.scales, &o.biases};
+    for (int k = 0; k < 3; k++) {
+        uint64_t rb = ts[k]->nbytes / ts[k]->shape[0];
+        ts[k]->offset += r0 * rb;
+        ts[k]->shape[0] = n;
+        ts[k]->nbytes = n * rb;
+    }
+    o.out_features = n;
+    return o;
+}
+
 static Err load_residual(Arena *a, const Pack *pack, Params *P, const char *p, bool inject, Residual *out) {
     *out = (Residual){0};
     TRY(vec(a, pack, P, p, ".hc_norm.weight", &out->norm));
     TRY(lin(a, pack, p, ".input_mix_weight_down", &out->down));
     TRY(lin(a, pack, p, ".input_mix_weight_up", &out->up));
-    if (inject) {
+    if (inject && lay_mlxlm) {
+        // mlx-lm: the inject is the last hc_count rows of the down projection
+        if (out->down.out_features != LOW + HC || out->down.bits == 16) return "BadQuantShape";
+        Linear both = out->down;
+        out->down = linear_rows(&both, 0, LOW);
+        out->inject = linear_rows(&both, LOW, HC);
+        out->has_inject = true;
+    } else if (inject) {
         TRY(lin(a, pack, p, ".block_inject_weight", &out->inject));
         out->has_inject = true;
     }
+    if (out->down.out_features != LOW) return "BadQuantShape";
     return OK;
 }
 
@@ -3270,14 +3341,55 @@ static Err read_i64(const Pack *pack, const char *name, int64_t *out, size_t n) 
     return OK;
 }
 
-static Err load_ple(Arena *a, const Pack *pack, Params *P, const char *p, Ple *L) {
+// splitmix64 (modeling_qwen4_exp.py, the n-gram hash constants).
+static uint64_t splitmix64(uint64_t v) {
+    v += 0x9E3779B97F4A7C15ull;
+    v = (v ^ (v >> 30)) * 0xBF58476D1CE4E5B9ull;
+    v = (v ^ (v >> 27)) * 0x94D049BB133111EBull;
+    return v ^ (v >> 31);
+}
+
+// layer_multipliers of the PLE with index ple_index (0 for the first PLE layer): 2 (splitmix64(seed
+// + 10007 ple_index + golden (i + 1)) mod half) + 1 with half = ((2^63 - 1) / vocab) / 2, seed 1234.
+static void ple_multipliers(int64_t mult[CONFIG_NGRAM_SIZE], size_t ple_index) {
+    const uint64_t half = ((((uint64_t)1 << 63) - 1) / CONFIG_VOCAB_SIZE) / 2;
+    const uint64_t bseed = 1234u + 10007u * (uint64_t)ple_index;
+    for (size_t i = 0; i < CONFIG_NGRAM_SIZE; i++)
+        mult[i] = (int64_t)(2 * (splitmix64(bseed + 0x9E3779B97F4A7C15ull * (i + 1)) % half) + 1);
+}
+
+static Err load_ple(Arena *a, const Pack *pack, Params *P, const char *p, size_t ple_index, Ple *L) {
     TRY(lin(a, pack, p, "ple.key_proj", &L->key));
     TRY(lin(a, pack, p, "ple.value_proj", &L->value));
     TRY(vec(a, pack, P, p, "ple.norm_key.weight", &L->norm_key));
     TRY(vec(a, pack, P, p, "ple.norm_query.weight", &L->norm_query));
     TRY(vec(a, pack, P, p, "ple.norm_conv.weight", &L->norm_conv));
     TRY(vec(a, pack, P, p, "ple.conv1d.weight", &L->conv));
-    TRY(read_i64(pack, cat(a, p, "ple.ple_embedding.layer_multipliers"), L->mult, COUNT(L->mult)));
+    // the hash multipliers from the HF formulas (modeling_qwen4_exp.py): they
+    // depend on the vocabulary, the n-gram size, this PLE's index and the seed only
+    ple_multipliers(L->mult, ple_index);
+    if (lay_mlxlm) {
+        // one table per head, exactly its vocabulary rows; offsets are their running sums
+        int64_t at = 0;
+        for (size_t h = 0; h < NG_HEADS; h++) {
+            const char *base = arena_printf(a, "%sple.ple_embedding.ngram_embedding.%zu", p, h);
+            const TensorInfo *t;
+            if (!(t = pack_get(pack, str(cat(a, base, ".weight"))))) return "MissingTensor";
+            L->shard_w[h] = *t;
+            if (!(t = pack_get(pack, str(cat(a, base, ".scales"))))) return "MissingTensor";
+            L->shard_s[h] = *t;
+            if (!(t = pack_get(pack, str(cat(a, base, ".biases"))))) return "MissingTensor";
+            L->shard_b[h] = *t;
+            L->vocab[h] = (int64_t)L->shard_w[h].shape[0];
+            L->offsets[h] = at;
+            at += L->vocab[h];
+        }
+        L->per_head = true;
+        return OK;
+    }
+    int64_t stored[CONFIG_NGRAM_SIZE];
+    TRY(read_i64(pack, cat(a, p, "ple.ple_embedding.layer_multipliers"), stored, COUNT(stored)));
+    if (memcmp(stored, L->mult, sizeof stored) != 0) return "NgramConstants";
     TRY(read_i64(pack, cat(a, p, "ple.ple_embedding.ngram_heads_offsets"), L->offsets, COUNT(L->offsets)));
     TRY(read_i64(pack, cat(a, p, "ple.ple_embedding.ngram_heads_vocab_sizes"), L->vocab, COUNT(L->vocab)));
     for (size_t i = 0; i < 128; i++) {
@@ -3360,7 +3472,7 @@ typedef struct {
 typedef VEC(Expect) VecExpect;
 
 static void add_lin(VecExpect *b, Arena *a, size_t l, const char *name, uint64_t o, uint64_t i) {
-    vec_push(b, ((Expect){arena_printf(a, "%slayers.%zu.%s", WEIGHTS_PREFIX, l, name), o, i}));
+    vec_push(b, ((Expect){arena_printf(a, "%slayers.%zu.%s", lay_model, l, name), o, i}));
 }
 
 static void expected_linears(VecExpect *buf, Arena *a, size_t layer) {
@@ -3368,9 +3480,11 @@ static void expected_linears(VecExpect *buf, Arena *a, size_t layer) {
     const uint64_t hcw = CONFIG_HC_COUNT * h;
     const char *hcs[2] = {"attn_hyper_connection", "mlp_hyper_connection"};
     for (int k = 0; k < 2; k++) {
-        add_lin(buf, a, layer, arena_printf(a, "%s.input_mix_weight_down", hcs[k]), CONFIG_HC_LOWRANK, hcw);
+        // mlx-lm packs: the inject merged into the down projection (layout_of)
+        add_lin(buf, a, layer, arena_printf(a, "%s.input_mix_weight_down", hcs[k]),
+                CONFIG_HC_LOWRANK + (lay_mlxlm ? CONFIG_HC_COUNT : 0), hcw);
         add_lin(buf, a, layer, arena_printf(a, "%s.input_mix_weight_up", hcs[k]), hcw, CONFIG_HC_LOWRANK);
-        add_lin(buf, a, layer, arena_printf(a, "%s.block_inject_weight", hcs[k]), CONFIG_HC_COUNT, hcw);
+        if (!lay_mlxlm) add_lin(buf, a, layer, arena_printf(a, "%s.block_inject_weight", hcs[k]), CONFIG_HC_COUNT, hcw);
     }
     if (config_layer_kinds[layer] == LAYER_KIND_GDN) {
         const uint64_t kd = CONFIG_LINEAR_NUM_KEY_HEADS * CONFIG_LINEAR_KEY_HEAD_DIM;
@@ -3406,12 +3520,13 @@ static void expected_linears(VecExpect *buf, Arena *a, size_t layer) {
 }
 
 size_t model_check_pack(Arena *a, const Pack *pack, FILE *out) {
-    fprintf(out, "model: Qwen3.8-Flash-Next (%s), %zu layers, hidden %zu, %zu experts top-%zu\n", CONFIG_MODEL_TYPE,
+    layout_of(pack);
+    fprintf(out, "model: %s (%s), %zu layers, hidden %zu, %zu experts top-%zu\n", FLASH_NAME, CONFIG_MODEL_TYPE,
             CONFIG_NUM_HIDDEN_LAYERS, CONFIG_HIDDEN_SIZE, CONFIG_NUM_EXPERTS, CONFIG_NUM_EXPERTS_PER_TOK);
     VecExpect exp = {0};
     for (size_t l = 0; l < CONFIG_NUM_HIDDEN_LAYERS; l++) expected_linears(&exp, a, l);
-    vec_push(&exp, ((Expect){"language_model.lm_head", CONFIG_VOCAB_SIZE, CONFIG_HIDDEN_SIZE}));
-    vec_push(&exp, ((Expect){WEIGHTS_PREFIX "embed_tokens", CONFIG_VOCAB_SIZE, CONFIG_HIDDEN_SIZE}));
+    vec_push(&exp, ((Expect){lay_head, CONFIG_VOCAB_SIZE, CONFIG_HIDDEN_SIZE}));
+    vec_push(&exp, ((Expect){arena_printf(a, "%sembed_tokens", lay_model), CONFIG_VOCAB_SIZE, CONFIG_HIDDEN_SIZE}));
     size_t bad = 0;
     for (size_t i = 0; i < exp.len; i++) {
         Expect e = exp.ptr[i];
@@ -3436,10 +3551,11 @@ size_t model_check_pack(Arena *a, const Pack *pack, FILE *out) {
     return bad;
 }
 
-const ModelArch flash_arch = MODEL_ARCH_TABLE({
+const ModelArch FLASH_ARCH = MODEL_ARCH_TABLE({
     .model_type = CONFIG_MODEL_TYPE,
-    .id = "qwen3.8-flash-next",
-    .name = "Qwen3.8-Flash-Next",
+    .id = FLASH_ID,
+    .name = FLASH_NAME,
+    .chat = FLASH_CHAT,
     .layers = CONFIG_NUM_HIDDEN_LAYERS,
     .width = HCW,
     .vocab = CONFIG_VOCAB_SIZE,

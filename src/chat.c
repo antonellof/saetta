@@ -351,6 +351,314 @@ static Err render_q(Arena *a, const JValue *req, Buf *o, bool q35, bool pystr) {
 
 static Err render(Arena *a, const JValue *req, Buf *o) { return render_q(a, req, o, false, false); }
 
+// ---- Qwen4 (HF Qwen/Qwen4-35B-A3B 849378c tokenizer-compat/chat_template.jinja, identical to
+// mlx-community/Qwen4-35B-A3B-4bit-text a273992 chat_template.jinja) ----------------------------
+
+// render_content: a string, a list of strings and text parts, none (empty) or any other value as
+// tojson. Image, video and audio parts are out of scope (text-only pack).
+
+// item.get('text', '') | default('', true): nothing for a falsy value (none, false, 0, '', an empty
+// list or mapping), else Jinja's str(): a string as is, True, a number as Python writes it; a
+// non-empty list or mapping as JSON (Python's repr differs; no client sends one)
+static void q4_text_value(const JValue *v, Buf *o) {
+    if (!v || v->kind == J_NULL) return;
+    switch (v->kind) {
+    case J_STRING: buf_addstr(o, v->s); return;
+    case J_BOOL: if (v->b) buf_adds(o, "True"); return;
+    case J_ARRAY: if (v->arr.len) chat_to_json(o, v); return;
+    case J_OBJECT: if (v->obj.len) chat_to_json(o, v); return;
+    case J_INTEGER: if (v->i != 0) py_str(o, v); return;
+    case J_FLOAT: if (v->f != 0.0) py_str(o, v); return;
+    case J_NUMBER_STRING: {
+        char nb[400];
+        const size_t nl = MIN(v->s.len, sizeof nb - 1);
+        memcpy(nb, v->s.ptr, nl);
+        nb[nl] = 0;
+        if (strtod(nb, NULL) != 0.0) py_str(o, v);
+        return;
+    }
+    default: chat_to_json(o, v); return;
+    }
+}
+static Err q4_content(const JValue *c, Buf *o) {
+    if (!c || c->kind == J_NULL) return OK;
+    if (c->kind == J_STRING) {
+        buf_addstr(o, c->s);
+        return OK;
+    }
+    if (c->kind != J_ARRAY) {
+        chat_to_json(o, c);
+        return OK;
+    }
+    for (size_t i = 0; i < c->arr.len; i++) {
+        const JValue *it = c->arr.items[i];
+        if (it->kind == J_STRING) {
+            buf_addstr(o, it->s);
+            continue;
+        }
+        if (it->kind != J_OBJECT) return "BadContent";
+        const JValue *t = get(it, "type");
+        Str ty = t && t->kind == J_STRING ? t->s : S("");
+        if (str_eqz(ty, "text")) {
+            q4_text_value(get(it, "text"), o);
+        } else if (str_eqz(ty, "image") || str_eqz(ty, "image_url") || str_eqz(ty, "video") || str_eqz(ty, "video_url") ||
+                   str_eqz(ty, "audio") || str_eqz(ty, "audio_url")) {
+            return "VisionUnsupported";
+        } else {
+            return "BadContent";
+        }
+    }
+    return OK;
+}
+
+// render_reasoning: a string, a list (strings, text parts; other items as tojson), none, else tojson.
+static void q4_reasoning(const JValue *r, Buf *o) {
+    if (!r || r->kind == J_NULL) return;
+    if (r->kind == J_STRING) {
+        buf_addstr(o, r->s);
+        return;
+    }
+    if (r->kind != J_ARRAY) {
+        chat_to_json(o, r);
+        return;
+    }
+    for (size_t i = 0; i < r->arr.len; i++) {
+        const JValue *it = r->arr.items[i];
+        if (it->kind == J_STRING) {
+            buf_addstr(o, it->s);
+            continue;
+        }
+        const JValue *t = it->kind == J_OBJECT ? json_get(it, "type") : NULL;
+        if (it->kind == J_OBJECT && (!t || t->kind == J_NULL || (t->kind == J_STRING && str_eqz(t->s, "text")))) {
+            q4_text_value(get(it, "text"), o);
+        } else {
+            chat_to_json(o, it);
+        }
+    }
+}
+
+// A text-only tool result (for the reordering): string or none content, or a list of text parts.
+static bool q4_text_only(const JValue *c) {
+    if (!c || c->kind == J_NULL || c->kind == J_STRING) return true;
+    if (c->kind != J_ARRAY) return false;
+    for (size_t i = 0; i < c->arr.len; i++) {
+        const JValue *it = c->arr.items[i];
+        if (it->kind == J_STRING) continue; // `part is not string and ...` is false for a string: text
+        const JValue *t = it->kind == J_OBJECT ? get(it, "type") : NULL;
+        if (!t || t->kind != J_STRING || !str_eqz(t->s, "text")) return false;
+    }
+    return true;
+}
+
+// Jinja's `x | string` of a JSON scalar id, for comparing tool_call_id with a call's id.
+static void q4_idstr(const JValue *v, Buf *o) {
+    if (v->kind == J_STRING) buf_addstr(o, v->s);
+    else if (v->kind == J_ARRAY || v->kind == J_OBJECT) chat_to_json(o, v); // Python str() differs; ids are scalars
+    else py_str(o, v);
+}
+
+static Err q4_tool_calls(Arena *a, const JValue *tcs, Buf *o) {
+    for (size_t j = 0; j < tcs->arr.len; j++) {
+        const JValue *tc0 = tcs->arr.items[j];
+        const JValue *fn = get(tc0, "function");
+        const JValue *tc = fn && fn->kind == J_OBJECT ? fn : tc0;
+        const JValue *n = get(tc, "name");
+        Str name = n && n->kind == J_STRING ? n->s : S("");
+        buf_adds(o, "<tool_call>\n<function=");
+        buf_addstr(o, name);
+        buf_adds(o, ">\n");
+        const JValue *av = get(tc, "arguments");
+        // OpenAI sends arguments as a JSON string; the template reads a mapping (an empty or blank
+        // string is no arguments)
+        if (av && av->kind == J_STRING) {
+            if (trim(av->s).len == 0) {
+                av = NULL;
+            } else {
+                JValue *p;
+                if (json_parse(a, av->s, false, &p)) return "BadToolCall";
+                av = p;
+            }
+        }
+        if (av && av->kind == J_OBJECT) {
+            for (size_t k = 0; k < av->obj.len; k++) {
+                const JMember *e = &av->obj.items[k];
+                buf_adds(o, "<parameter=");
+                buf_addstr(o, e->key);
+                buf_adds(o, ">\n");
+                if (e->val->kind == J_STRING) buf_addstr(o, e->val->s);
+                else chat_to_json(o, e->val);
+                buf_adds(o, "\n</parameter>\n");
+            }
+        } else if (av) {
+            return "BadToolCall";
+        }
+        buf_adds(o, "</function>\n</tool_call>");
+    }
+    return OK;
+}
+
+static Err render_qwen4(Arena *a, const JValue *req, Buf *o) {
+    const JValue *msgs = get(req, "messages");
+    if (!msgs || msgs->kind != J_ARRAY || msgs->arr.len == 0) return "NoMessages";
+    JValue *const *M0 = msgs->arr.items;
+    size_t nm = msgs->arr.len;
+
+    // effort from enable_thinking (none, true, false) and reasoning_effort (xhigh, high, low, off)
+    const JValue *th = kwarg(req, "enable_thinking");
+    if (th && th->kind != J_BOOL) return "BadReasoningEffort";
+    const JValue *re = kwarg(req, "reasoning_effort");
+    Str eff = S("high");
+    if (re) {
+        if (re->kind != J_STRING || !(str_eqz(re->s, "xhigh") || str_eqz(re->s, "high") || str_eqz(re->s, "low") ||
+                                      str_eqz(re->s, "off")))
+            return "BadReasoningEffort";
+        eff = re->s;
+    }
+    if (th && th->b && str_eqz(eff, "off")) return "BadReasoningEffort";
+    if (th && !th->b) {
+        if (re && !str_eqz(eff, "off")) return "BadReasoningEffort";
+        eff = S("off");
+    }
+    const bool off = str_eqz(eff, "off");
+    const JValue *pt = kwarg(req, "preserve_thinking");
+    if (pt && pt->kind != J_BOOL) return "BadReasoningEffort";
+    const bool preserve = !pt || pt->b;
+
+    buf_adds(o, "<|im_start|>system\nReasoning effort is set to ");
+    buf_addstr(o, eff);
+    buf_addc(o, '.');
+    const JValue *tools = get(req, "tools");
+    if (tools && tools->kind == J_ARRAY && tools->arr.len > 0) {
+        buf_adds(o, "\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided "
+                    "with function signatures within <tools></tools> XML tags:\n<tools>\n");
+        for (size_t i = 0; i < tools->arr.len; i++) {
+            const JValue *t = tools->arr.items[i];
+            if (t->kind != J_OBJECT) return "BadTool";
+            const JValue *ty = get(t, "type");
+            const JValue *fn = json_get(t, "function");
+            if (ty && ty->kind == J_STRING && str_eqz(ty->s, "function") && fn) {
+                chat_to_json(o, t);
+            } else {
+                buf_adds(o, "{\"type\": \"function\", \"function\": ");
+                chat_to_json(o, fn ? fn : t);
+                buf_addc(o, '}');
+            }
+            buf_addc(o, '\n');
+        }
+        buf_adds(o, "</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-"
+                    "name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call>");
+    }
+    buf_adds(o, "<|im_end|>\n");
+
+    // tool-result runs in the order of the preceding assistant's calls, when every result names one
+    // of its call ids and is text only (a stable sort by that position)
+    const JValue **M = ARENA_ARRAY(a, const JValue *, nm);
+    size_t *pos = ARENA_ARRAY(a, size_t, nm);
+    if (!M || !pos) return "OutOfMemory";
+    const JValue *calls = NULL; // the last assistant's tool_calls
+    for (size_t i = 0; i < nm;) {
+        const JValue *m = M0[i];
+        if (!str_eqz(role(m), "tool")) {
+            if (str_eqz(role(m), "assistant")) calls = get(m, "tool_calls");
+            M[i] = m;
+            i++;
+            continue;
+        }
+        size_t j = i;
+        bool unresolved = false;
+        for (; j < nm && str_eqz(role(M0[j]), "tool"); j++) {
+            const JValue *t = M0[j];
+            M[j] = t;
+            if (!q4_text_only(json_get(t, "content"))) unresolved = true;
+            const JValue *cid = get(t, "tool_call_id");
+            bool hit = false;
+            if (cid && calls && calls->kind == J_ARRAY) {
+                Buf cb = {0};
+                q4_idstr(cid, &cb);
+                size_t k = 0;
+                for (size_t c = 0; c < calls->arr.len && !hit; c++) {
+                    const JValue *call = calls->arr.items[c];
+                    const JValue *id = call->kind == J_OBJECT ? get(call, "id") : NULL;
+                    if (!id) continue; // only calls with an id are listed
+                    Buf ib = {0};
+                    q4_idstr(id, &ib);
+                    if (str_eq(buf_str(&ib), buf_str(&cb))) {
+                        hit = true;
+                        pos[j] = k;
+                    }
+                    buf_free(&ib);
+                    k++;
+                }
+                buf_free(&cb);
+            }
+            if (!hit) unresolved = true;
+        }
+        if (!unresolved) // insertion sort: stable
+            for (size_t x = i + 1; x < j; x++)
+                for (size_t y = x; y > i && pos[y - 1] > pos[y]; y--) {
+                    const JValue *tm = M[y];
+                    M[y] = M[y - 1];
+                    M[y - 1] = tm;
+                    size_t tp = pos[y];
+                    pos[y] = pos[y - 1];
+                    pos[y - 1] = tp;
+                }
+        i = j;
+    }
+
+    // with preserve_thinking false, reasoning only on and after the last user turn
+    size_t last_user = 0;
+    bool any_user = false;
+    if (!preserve)
+        for (size_t i = 0; i < nm; i++)
+            if (str_eqz(role(M[i]), "user")) last_user = i, any_user = true;
+
+    for (size_t i = 0; i < nm; i++) {
+        const JValue *m = M[i];
+        Str r = role(m);
+        if (str_eqz(r, "developer")) r = S("system");
+        if (str_eqz(r, "system") || str_eqz(r, "user")) {
+            buf_adds(o, "<|im_start|>");
+            buf_addstr(o, r);
+            buf_addc(o, '\n');
+            TRY(q4_content(get(m, "content"), o));
+            buf_adds(o, "<|im_end|>\n");
+        } else if (str_eqz(r, "assistant")) {
+            Buf rb = {0}, cb = {0};
+            if (!(!preserve && any_user && i < last_user)) {
+                if (json_get(m, "reasoning_content")) q4_reasoning(json_get(m, "reasoning_content"), &rb);
+                else if (json_get(m, "reasoning")) q4_reasoning(json_get(m, "reasoning"), &rb);
+            }
+            Err err = q4_content(get(m, "content"), &cb);
+            if (err) {
+                buf_free(&rb);
+                buf_free(&cb);
+                return err;
+            }
+            Str rs = trim(buf_str(&rb)), cs = trim(buf_str(&cb));
+            // '<think>' then '</think>' (effort off, no reasoning) or reasoning + '</think>': the same text
+            buf_adds(o, "<|im_start|>assistant\n<think>");
+            buf_addstr(o, rs);
+            buf_adds(o, "</think>");
+            buf_addstr(o, cs);
+            buf_free(&rb);
+            buf_free(&cb);
+            const JValue *tcs = get(m, "tool_calls");
+            if (tcs && tcs->kind == J_ARRAY) TRY(q4_tool_calls(a, tcs, o));
+            buf_adds(o, "<|im_end|>\n");
+        } else if (str_eqz(r, "tool")) {
+            buf_adds(o, "<|im_start|>tool\n");
+            TRY(q4_content(get(m, "content"), o));
+            buf_adds(o, "\n<|im_end|>\n");
+        } else {
+            return "BadRole";
+        }
+    }
+    buf_adds(o, "<|im_start|>assistant\n<think>");
+    if (off) buf_adds(o, "</think>");
+    return OK;
+}
+
 // ---- Inkling 2 -------------------------------------------------------------------------
 // The template (HF thinkingmachines/Inkling-2-Mini b85c3cf chat_template.jinja) as jinja2
 // renders it the way transformers does. Its values follow Python: truthiness, str.strip(),
@@ -1295,6 +1603,7 @@ Err chat_render_as(Arena *a, ChatFormat f, const JValue *req, Str *out) {
     Buf o = {0};
     Err err = f == CHAT_INKLING ? render_inkling(a, req, &o)
               : f == CHAT_DSV41 ? render_dsv41(a, req, &o)
+              : f == CHAT_QWEN4 ? render_qwen4(a, req, &o)
                                 : render_q(a, req, &o, f == CHAT_QWEN35 || f == CHAT_QWEN35_PY, f == CHAT_QWEN35_PY);
     if (!err) *out = str_n(arena_dup(a, o.ptr ? o.ptr : "", o.len + 1), o.len);
     buf_free(&o);

@@ -28,7 +28,7 @@ saetta download ornith-35b              # Ornith-1.5-35B-A3B, 20 GB, from 32 GB 
 saetta start code --pack ornith-35b
 ```
 
-Inside the agent, `/model` lists the packs on this Mac and the ones you can download (with their size and the free disk), downloads the one you pick and switches to it in the running session. Inkling 2 Mini is Thinking Machines' 26B mixture of experts with 3.4B active per token; it is not picked automatically. Ornith-1.5 (`ornith-35b`, and `ornith-122b` at 70 GB from 96 GB) is ornith-ai's pair of coding models on Qwen3.5, mixtures of 256 experts with 8 active per token; not picked automatically either. See [Choosing a model](choosing-a-model.md).
+Inside the agent, `/model` lists the packs on this Mac and the ones you can download (with their size and the free disk), downloads the one you pick and switches to it in the running session. Inkling 2 Mini is Thinking Machines' 26B mixture of experts with 3.4B active per token; it is not picked automatically. Ornith-1.5 (`ornith-35b`, and `ornith-122b` at 70 GB from 96 GB) is ornith-ai's pair of coding models on Qwen3.5, mixtures of 256 experts with 8 active per token; not picked automatically either. Qwen4-35B-A3B (`qwen4-35b`, 31 GB from 48 GB) is Qwen's mixture of 256 experts with the architecture of Flash-Next at a smaller size; not picked automatically either. See [Choosing a model](choosing-a-model.md).
 
 ## Every model in one place
 
@@ -56,6 +56,9 @@ saetta download inkling-pi && saetta start code --pack inkling --lora-modules in
 # Ornith-1.5: the 35B-A3B (32 GB+) or the 122B (96 GB+)
 saetta download ornith-35b && saetta start code --pack ornith-35b
 saetta download ornith-122b && saetta start code --pack ornith-122b
+
+# Qwen4-35B-A3B (48 GB+); no draft head in this pack
+saetta download qwen4-35b && saetta start code --pack qwen4-35b
 
 # DeepSeek-V4.1-Flash Coder (96 GB+, 190 GB of free disk for the download); its Engram table stays on the SSD
 saetta download deepseek-v41-coder && saetta start code --pack deepseek-v41-coder

@@ -196,7 +196,7 @@ kernel void to_half(device const float *src [[buffer(0)]], device half *dst [[bu
 
 // ---- QSA attention for prompt chunks on the accelerators ---------------------------------
 // Adapted from qwental kernels/qsa_pf.metal qsa_flash_tr (MIT, Copyright (c) 2026 Ong Hoe Yuan; b1be701):
-// one threadgroup per (kv head, query token), 8 simdgroups; the 12 query heads
+// one threadgroup per (kv head, query token), 8 simdgroups; the TR_GQA (12 or 8) query heads
 // of a kv head as 16 rows; TR_QCH = 128 visible tokens per step, simdgroup s computes the full
 // S [16 x 16] over 256 dims for its 16 tokens (kept in registers), row max and row sum exchanged
 // once each, P written as half, then each simdgroup does tot = tot * f + P . V for its 32 dims.
@@ -206,15 +206,19 @@ kernel void to_half(device const float *src [[buffer(0)]], device half *dst [[bu
 // beforehand (qh), the dense / sparse rule and lists of saetta's indexer (all positions while
 // n / 4 <= 512, else cnt[t] entries of sel), float output and gate, f16 KV cache layout.
 // Not exact: half q, half P (prefill quality gate in `saetta verify`).
-constant constexpr int TR_QCH = 128, TR_NSG = 8, TR_GQA = 12, TR_HD = 256, TR_NKV = 2, TR_NQ = 24;
+// TR_GQA query heads per kv head and TR_NQ query heads are template parameters: 12 / 24
+// (Qwen3.8-Flash-Next, qsa_flash_tr) and 8 / 16 (Qwen4-35B-A3B, qsa_flash_tr8); at most 16.
+constant constexpr int TR_QCH = 128, TR_NSG = 8, TR_HD = 256, TR_NKV = 2;
 
 struct QsaTrP { uint pos0, budget_blocks, ratio, maxsel; };
 
-kernel void qsa_flash_tr(device const half *q [[buffer(0)]], device const half *K [[buffer(1)]], device const half *V [[buffer(2)]],
-                         device const uint *sel_all [[buffer(3)]], device const uint *cnt [[buffer(4)]],
-                         device float *out [[buffer(5)]], constant QsaTrP &a [[buffer(6)]], device const float *qg [[buffer(7)]],
-                         uint2 tg [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
-                         ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+template <int TR_GQA, int TR_NQ>
+kernel void qsa_flash_tr_t(device const half *q [[buffer(0)]], device const half *K [[buffer(1)]], device const half *V [[buffer(2)]],
+                           device const uint *sel_all [[buffer(3)]], device const uint *cnt [[buffer(4)]],
+                           device float *out [[buffer(5)]], constant QsaTrP &a [[buffer(6)]], device const float *qg [[buffer(7)]],
+                           uint2 tg [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
+                           ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    static_assert(TR_GQA <= 16, "the query heads of a kv head fill at most the 16 rows");
     constexpr int NTH = TR_NSG * 32, NS = TR_QCH / TR_NSG, DS = TR_HD / TR_NSG;
     threadgroup half p[16 * TR_QCH];
     threadgroup int cid[2][TR_QCH];
@@ -331,6 +335,15 @@ kernel void qsa_flash_tr(device const half *q [[buffer(0)]], device const half *
             out[((ulong)t * TR_NQ + hh) * TR_HD + d] = o / (1.0f + exp(-gate));
         }
 }
+#define QSA_FLASH_TR(NAME, GQA, NQ) \
+template [[host_name(NAME)]] kernel void qsa_flash_tr_t<GQA, NQ>( \
+    device const half *q [[buffer(0)]], device const half *K [[buffer(1)]], device const half *V [[buffer(2)]], \
+    device const uint *sel_all [[buffer(3)]], device const uint *cnt [[buffer(4)]], \
+    device float *out [[buffer(5)]], constant QsaTrP &a [[buffer(6)]], device const float *qg [[buffer(7)]], \
+    uint2 tg [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]], \
+    ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]);
+QSA_FLASH_TR("qsa_flash_tr", 12, 24)
+QSA_FLASH_TR("qsa_flash_tr8", 8, 16)
 
 // ---- QSA indexer scores of a prompt chunk on the accelerators ------------------------------
 // scores[t][b] = sum_h relu(<q[t][h], bk[b]>) / sqrt(128), as ix_score_t (decode.metal) computes

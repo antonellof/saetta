@@ -759,8 +759,8 @@ static Err run_in(Arena *a, const char *const *args, size_t n, int *code) {
         }
     }
     // the model the agent asks for: the adapter's name with --lora, else the pack's base id
-    bool is27 = false, inkling = false, dsv41 = false;
-    const char *moe35_id = NULL, *moe35_name = NULL; // Ornith-1.5, DeepSeek-V4.1, Ternary Bonsai: their own id and name
+    bool is27 = false, inkling = false, dsv41 = false, qwen4 = false;
+    const char *moe35_id = NULL, *moe35_name = NULL; // Ornith-1.5, DeepSeek-V4.1, Ternary Bonsai, Qwen4: their own id and name
     if (pack_arg) {
         const char *dir;
         TRY(pack_for(a, pack_arg, &dir));
@@ -773,6 +773,8 @@ static Err run_in(Arena *a, const char *const *args, size_t n, int *code) {
                 if (bonsai) model_ids_dir(a, dir, &moe35_id, &moe35_name);
                 is27 = !bonsai && strstr(cfg, "\"qwen3_5_text\"") != NULL;
                 inkling = strstr(cfg, "\"inkling2_loop_text\"") != NULL;
+                qwen4 = strstr(cfg, "\"qwen4_moe_text\"") != NULL;
+                if (qwen4) model_ids_dir(a, dir, &moe35_id, &moe35_name);
                 if (strstr(cfg, "\"qwen3_5_moe_text\"") != NULL) model_ids_dir(a, dir, &moe35_id, &moe35_name);
                 free(cfg);
             } else if (model_ids_dir(a, dir, &moe35_id, &moe35_name)) {
@@ -782,8 +784,11 @@ static Err run_in(Arena *a, const char *const *args, size_t n, int *code) {
         }
     }
     // the server's rule (session_ctx_parse in src/model.h, limits in src/ctxlimits.h): the pack's
-    // largest context (Inkling 2 Mini and DeepSeek-V4.1 1M tokens, the Qwen models 256K)
-    const size_t ctx_max = inkling ? SESSION_CTX_INKLING_MAX : dsv41 ? SESSION_CTX_DSV41_MAX : SESSION_CTX_QWEN_MAX;
+    // largest context (Inkling 2 Mini, DeepSeek-V4.1 and Qwen4-35B-A3B 1M tokens, the Qwen3.8 models 256K)
+    const size_t ctx_max = inkling ? SESSION_CTX_INKLING_MAX
+                           : dsv41 ? SESSION_CTX_DSV41_MAX
+                           : qwen4 ? SESSION_CTX_QWEN4_MAX
+                                   : SESSION_CTX_QWEN_MAX;
     ctx -= ctx % SESSION_CTX_ALIGN;
     if (ctx < SESSION_CTX_MIN || ctx > ctx_max) {
         dbg("saetta: --ctx / SAETTA_CTX wants %d to %zu tokens\n", SESSION_CTX_MIN, ctx_max);

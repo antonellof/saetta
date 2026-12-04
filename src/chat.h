@@ -16,11 +16,20 @@
 // (HF thinkingmachines/Inkling-2-Mini b85c3cf; role and content special tokens, no
 // generation prompt: the model writes its own <|message_model|>) and DeepSeek-V4.1's (the
 // chat_template.jinja of ISTA-DASLab's GGUF pack: <｜User｜> / <｜Assistant｜> turns, <think> blocks,
-// tool calls in DSML, render_dsv41 in src/chat.c).
-typedef enum { CHAT_QWEN, CHAT_INKLING, CHAT_QWEN35, CHAT_QWEN35_PY, CHAT_DSV41 } ChatFormat;
-// The Qwen family (Qwen3.8 and Ornith-1.5's Qwen3.5 templates): ChatML turns, <think> blocks and
-// XML tool calls.
-static inline bool chat_is_qwen(ChatFormat f) { return f == CHAT_QWEN || f == CHAT_QWEN35 || f == CHAT_QWEN35_PY; }
+// tool calls in DSML, render_dsv41 in src/chat.c) and Qwen4's (HF Qwen/Qwen4-35B-A3B
+// tokenizer-compat/chat_template.jinja, the mlx-community pack's: "Reasoning effort is set to X."
+// in a system turn of its own, tool results in tool turns, <think>...</think> without newlines,
+// render_qwen4 in src/chat.c).
+typedef enum { CHAT_QWEN, CHAT_INKLING, CHAT_QWEN35, CHAT_QWEN35_PY, CHAT_DSV41, CHAT_QWEN4 } ChatFormat;
+// The Qwen family (Qwen3.8, Ornith-1.5's Qwen3.5 and Qwen4 templates): ChatML turns, <think> blocks
+// and XML tool calls.
+static inline bool chat_is_qwen(ChatFormat f) {
+    return f == CHAT_QWEN || f == CHAT_QWEN35 || f == CHAT_QWEN35_PY || f == CHAT_QWEN4;
+}
+// How the generation prompt ends when the reply starts in its reasoning, and the text between a
+// reply's reasoning and its answer, in the Qwen family's templates.
+static inline const char *chat_qwen_think_open(ChatFormat f) { return f == CHAT_QWEN4 ? "<think>" : "<think>\n"; }
+static inline const char *chat_qwen_think_close(ChatFormat f) { return f == CHAT_QWEN4 ? "</think>" : "\n</think>\n\n"; }
 
 // Renders the prompt for req (an OpenAI chat completion request, parsed with
 // parse_numbers false so numbers keep their spelling) with the generation prompt.

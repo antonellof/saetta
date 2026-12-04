@@ -19,7 +19,7 @@
 #include "ornith.h"
 #include "xcache.h"
 
-static const ModelArch *const archs[] = {&flash_arch, &dense_arch, &dsv4_arch, &dsv41_arch, &inkling_arch, &ornith35b_arch,
+static const ModelArch *const archs[] = {&flash_arch, &qwen4_35b_arch, &dense_arch, &dsv4_arch, &dsv41_arch, &inkling_arch, &ornith35b_arch,
                                          &ornith122b_arch, &bonsai27b_arch};
 
 // Model starts with its ModelArch pointer in both implementations.

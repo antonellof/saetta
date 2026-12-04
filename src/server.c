@@ -891,7 +891,7 @@ static void budget_feed(Budget *b, uint32_t t) {
 // What the engine writes to close the reasoning at the budget: the text the chat template puts
 // between a reply's reasoning and its answer; empty for a template the budget does not cover.
 static Str think_close_text(ChatFormat f) {
-    if (chat_is_qwen(f)) return S("\n</think>\n\n");
+    if (chat_is_qwen(f)) return str(chat_qwen_think_close(f));
     if (f == CHAT_DSV41) return S("</think>");
     return S("");
 }
@@ -1258,11 +1258,11 @@ typedef struct {
     size_t ncuts, ci;
 } Hook;
 
-// Models whose prompts get checkpoints at message boundaries: Qwen3.8 (Flash-Next, 27B; every
-// PT_EVERY tokens too), Inkling 2 and DeepSeek-V4.1 with their role tokens found (msg_start).
+// Models whose prompts get checkpoints at message boundaries: Qwen3.8 (Flash-Next, 27B) and
+// Qwen4 (every PT_EVERY tokens too), Inkling 2 and DeepSeek-V4.1 with their role tokens found (msg_start).
 static bool points_model(const Engine *e) {
     const ChatFormat f = model_info(e->m)->chat;
-    return f == CHAT_QWEN || ((f == CHAT_INKLING || f == CHAT_DSV41) && e->n_msg_start > 0);
+    return f == CHAT_QWEN || f == CHAT_QWEN4 || ((f == CHAT_INKLING || f == CHAT_DSV41) && e->n_msg_start > 0);
 }
 static bool msg_start_id(const Engine *e, uint32_t id) {
     for (size_t i = 0; i < e->n_msg_start; i++)
@@ -2315,6 +2315,10 @@ static Err request_object(Engine *e, Arena *a, Str body, Fmt fmt, JValue **out, 
     Str named = {0};
     ToolChoiceKind choice = field(r, "tools") != NULL ? tool_choice(r, &named) : TC_AUTO;
     if (choice == TC_NONE) json_remove(r, "tools");
+    // the Anthropic adapter's medium effort (Qwen3.8's template) is Qwen4's default, high
+    JValue *akw = fmt == FMT_ANTHROPIC && model_info(e->m)->chat == CHAT_QWEN4 ? field(r, "chat_template_kwargs") : NULL;
+    JValue *aeff = akw && akw->kind == J_OBJECT ? json_get(akw, "reasoning_effort") : NULL;
+    if (aeff && aeff->kind == J_STRING && str_eqz(aeff->s, "medium")) aeff->s = S("high");
     if (e->kwargs_default) {
         // a key the request sets in chat_template_kwargs or at the top level wins
         JValue *kw = field(r, "chat_template_kwargs");
@@ -2345,7 +2349,9 @@ static Err handle(Engine *e, Arena *a, Conn *c, Req *h, Str body, Fmt fmt, Work 
     Str forced = S("");
     // a required tool call is forced in Qwen's XML only (Inkling's calls are left to the model)
     if ((choice == TC_REQUIRED || choice == TC_NAMED) && chat_is_qwen(model_info(e->m)->chat)) {
-        if (str_ends(prompt, S("<think>\n"))) prompt = str(arena_printf(a, "%.*s\n</think>\n\n", (int)prompt.len, prompt.ptr));
+        const ChatFormat cf = model_info(e->m)->chat;
+        if (str_ends(prompt, str(chat_qwen_think_open(cf))))
+            prompt = str(arena_printf(a, "%.*s%s", (int)prompt.len, prompt.ptr, chat_qwen_think_close(cf)));
         // with one declared tool, "required" means that tool
         JValue *tl = field(r, "tools");
         Str only = {0};
@@ -2368,9 +2374,10 @@ static Err handle(Engine *e, Arena *a, Conn *c, Req *h, Str body, Fmt fmt, Work 
     TRY(server_request_numbers(r, &rn));
     // thinking_token_budget 0 (Saetta Code's SAETTA_EFFORT=auto after a tool result): the reasoning
     // is closed in the prompt, as the template renders a reply that has none (Qwen chat format)
-    if (rn.has_budget && rn.think_budget == 0 && forced.len == 0 && chat_is_qwen(model_info(e->m)->chat) &&
-        str_ends(prompt, S("<think>\n")))
-        prompt = str(arena_printf(a, "%.*s\n</think>\n\n", (int)prompt.len, prompt.ptr));
+    const ChatFormat cf = model_info(e->m)->chat;
+    if (rn.has_budget && rn.think_budget == 0 && forced.len == 0 && chat_is_qwen(cf) &&
+        str_ends(prompt, str(chat_qwen_think_open(cf))))
+        prompt = str(arena_printf(a, "%.*s%s", (int)prompt.len, prompt.ptr, chat_qwen_think_close(cf)));
     // DeepSeek-V4.1: the assistant header of chat mode ("</think>" in place of "<think>")
     const bool dsv41 = model_info(e->m)->chat == CHAT_DSV41;
     if (rn.has_budget && rn.think_budget == 0 && dsv41 && str_ends(prompt, S("<think>")))
@@ -2381,7 +2388,7 @@ static Err handle(Engine *e, Arena *a, Conn *c, Req *h, Str body, Fmt fmt, Work 
     TRY(tokenizer_encode(e->tok, prompt, &w->ids));
     w->status = 400;
     bool thinking = forced.len == 0 && (dsv41 ? str_ends(prompt, S("<think>")) && !str_ends(prompt, S("</think>"))
-                                              : str_ends(prompt, S("<think>\n")) && !str_ends(prompt, S("</think>\n\n")));
+                                              : str_ends(prompt, str(chat_qwen_think_open(cf))));
     size_t asked = rn.max_tokens;
     Sampling sp = rn.sp;
     // SAETTA_BENCH_GREEDY=1, for benchmarks only (tools/code/session_bench.py): greedy decoding
@@ -2778,7 +2785,7 @@ static Err engine_open(Arena *arena, const char *dir, const char *const *loras, 
             // context is fitted without them and checkpoints are made while live memory allows
             // (point_room)
             const ChatFormat cf = model_info(m)->chat;
-            uint64_t pts = cf == CHAT_QWEN || cf == CHAT_INKLING || cf == CHAT_DSV41 ? session_points_reserve(e->s, e->max_conv) : 0;
+            uint64_t pts = cf == CHAT_QWEN || cf == CHAT_QWEN4 || cf == CHAT_INKLING || cf == CHAT_DSV41 ? session_points_reserve(e->s, e->max_conv) : 0;
             if (pts && 2 * session_conv_bytes(e->s, c0) - have + pts > budget) pts = 0;
             size_t fit = max_cap;
             while (fit > c0 && 2 * session_conv_bytes(e->s, fit) - have + pts > budget) fit -= SESSION_CTX_ALIGN;
@@ -2812,7 +2819,7 @@ static Err engine_open(Arena *arena, const char *dir, const char *const *loras, 
     e->im_start = UINT32_MAX;
     if (chat_is_qwen(model_info(m)->chat) && !tokenizer_token_id(tok, S("<|im_start|>"), &e->im_start)) e->im_start = UINT32_MAX;
     e->n_msg_start = 0;
-    if (model_info(m)->chat == CHAT_QWEN && e->im_start != UINT32_MAX) e->msg_start[e->n_msg_start++] = e->im_start;
+    if ((model_info(m)->chat == CHAT_QWEN || model_info(m)->chat == CHAT_QWEN4) && e->im_start != UINT32_MAX) e->msg_start[e->n_msg_start++] = e->im_start;
     e->sys_role = UINT32_MAX;
     if (e->n_msg_start && e->msg_start[0] == e->im_start && !tokenizer_token_id(tok, S("system"), &e->sys_role)) e->sys_role = UINT32_MAX;
     if (model_info(m)->chat == CHAT_INKLING) {

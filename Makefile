@@ -1,6 +1,6 @@
 # saetta: C engine with Metal kernels. `make` builds $(BUILD)/bin/saetta, which runs
-# Qwen3.8-Flash-Next and Qwen3.8-27B (each model's code compiled against its own constants,
-# src/config_flash.h and src/config_27b.h; src/model_api.c picks one by the pack).
+# Qwen3.8-Flash-Next, Qwen3.8-27B and the other models (each model's code compiled against its own
+# constants, src/config_*.h; src/model_api.c picks one by the pack).
 CC      := clang
 BUILD   ?= build
 GOLDEN  ?= tests/golden
@@ -17,6 +17,9 @@ INKLING_PACK ?= $(MODELS)/mlx-community/Inkling-2-Mini-4bit
 # Ornith-1.5's goldens beside GOLDEN (each names its pack in manifest.json); absent ones are skipped.
 # The -long ones (5214 tokens, two prefill chunks) run on the oracle's expert choices.
 GOLDENS_ORNITH := golden-ornith-35b golden-ornith-122b golden-ornith-35b-long golden-ornith-122b-long
+# Qwen4-35B-A3B's golden beside GOLDEN (src/qwen4_35b.c: src/model.c compiled again); its manifest
+# names the pack, skipped when absent
+GOLDENS_QWEN4 := golden-qwen4-35b
 
 # MCPU: the oldest CPU the binary runs on (every Apple Silicon Mac); -mcpu=native would let
 # the compiler use the build machine's newer instructions
@@ -101,15 +104,15 @@ verify: $(BIN)
 	  if [ ! -d "$(INKLING_PACK)" ]; then echo "verify: no Inkling pack at $(INKLING_PACK), $$g skipped"; continue; fi; \
 	  if ! miss=$$(gp "$$d"); then echo "verify: no pack or adapter at $$miss, $$g skipped"; continue; fi; \
 	  echo "verify: $$d"; SAETTA_PACK="$(INKLING_PACK)" $(BIN) verify "$$d" || exit 1; done
-	@$(GOLDEN_PACK); for g in $(GOLDENS_ORNITH); do d="$(dir $(abspath $(GOLDEN)))$$g"; [ -d "$$d" ] || continue; \
+	@$(GOLDEN_PACK); for g in $(GOLDENS_ORNITH) $(GOLDENS_QWEN4); do d="$(dir $(abspath $(GOLDEN)))$$g"; [ -d "$$d" ] || continue; \
 	  if ! miss=$$(gp "$$d"); then echo "verify: no pack at $$miss, $$g skipped"; continue; fi; \
 	  echo "verify: $$d"; env -u SAETTA_PACK $(BIN) verify "$$d" || exit 1; done
 
 # The commit hook's check: one golden per model family in QUICK (flash, 27b, inkling, ornith,
-# bonsai; default all five), the fastest of each: the Coder (or GOLDEN, the full Flash-Next, without
-# the Coder pack), golden-27b-4bit, golden-inkling, golden-ornith-35b, golden-bonsai-27b. `make
-# verify` (every golden) runs before each release.
-QUICK ?= flash 27b inkling ornith bonsai
+# bonsai, qwen4; default all six), the fastest of each: the Coder (or GOLDEN, the full Flash-Next,
+# without the Coder pack), golden-27b-4bit, golden-inkling, golden-ornith-35b, golden-bonsai-27b,
+# golden-qwen4-35b. `make verify` (every golden) runs before each release.
+QUICK ?= flash 27b inkling ornith bonsai qwen4
 verify-quick: $(BIN)
 	@$(GOLDEN_PACK); b="$(dir $(abspath $(GOLDEN)))"; for f in $(QUICK); do \
 	  case $$f in \
@@ -118,6 +121,7 @@ verify-quick: $(BIN)
 	    inkling) d="$${b}golden-inkling"; p="$(INKLING_PACK)";; \
 	    ornith) d="$${b}golden-ornith-35b"; p=;; \
 	    bonsai) d="$${b}golden-bonsai-27b"; p=;; \
+	    qwen4) d="$${b}golden-qwen4-35b"; p=;; \
 	    *) echo "verify-quick: unknown family $$f"; exit 1;; \
 	  esac; \
 	  if [ ! -d "$$d" ] || { [ -n "$$p" ] && [ ! -d "$$p" ]; }; then echo "verify-quick: $$f skipped (no golden or pack)"; continue; fi; \

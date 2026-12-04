@@ -698,16 +698,15 @@ kernel void attn_merge(device const float *part [[buffer(0)]], device const floa
     }
 }
 
-// GQA-grouped form of attn_split: threadgroup (kv head, split, t) serves the q_per_kv (12)
-// query heads that share kv head g.x, so each selected key and value row is read once,
-// not once per query head. Same partial layout as attn_split (merged by attn_merge).
-// KV is the cache element type: float, or half (the default;).
-template <typename KV>
+// GQA-grouped form of attn_split: threadgroup (kv head, split, t) serves the QH query heads
+// that share kv head g.x (12 in Qwen3.8-Flash-Next, 24 / 2; 8 in Qwen4-35B-A3B, 16 / 2), so each
+// selected key and value row is read once, not once per query head. Same partial layout as
+// attn_split (merged by attn_merge). KV is the cache element type: float, or half (the default).
+template <typename KV, uint QH>
 inline void attn_split_gq(device const float *q, device const KV *kc, device const KV *vc,
                           device const uint *sel, device const uint *cnt, device float *part,
                           constant AttnSP &p, uint3 g, uint tid,
                           threadgroup float (*qs)[256], threadgroup float (*pr)[SPL], threadgroup float (*stat)[2]) {
-    constexpr uint QH = 12;  // query heads per kv head (24 / 2)
     const uint kvh = g.x, sp = g.y, t = g.z, nt = 256;
     const uint n = p.pos0 + t + 1;
     const bool dense = n / p.ratio <= p.budget_blocks;
@@ -725,7 +724,7 @@ inline void attn_split_gq(device const float *q, device const KV *kc, device con
     }
     for (uint h = 0; h < QH; h++) qs[h][tid] = q[(t * p.nq + h0 + h) * p.head_dim + tid];
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    // scores: one simdgroup per token, 8 dims per lane, all 12 heads from one key read
+    // scores: one simdgroup per token, 8 dims per lane, all QH heads from one key read
     const uint lane = tid % 32, sg = tid / 32;
     for (uint i = sg; i < cnt_i; i += 8) {
         const uint tok = dense ? i0 + i : st[i0 + i];
@@ -749,7 +748,7 @@ inline void attn_split_gq(device const float *q, device const KV *kc, device con
         if (lane == 0) { stat[h][0] = mx; stat[h][1] = sum; }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    // values: thread = dimension, 12 accumulators, each value row read once
+    // values: thread = dimension, QH accumulators, each value row read once
     float acc[QH];
     for (uint h = 0; h < QH; h++) acc[h] = 0.0f;
     for (uint i = 0; i < cnt_i; i++) {
@@ -764,25 +763,20 @@ inline void attn_split_gq(device const float *q, device const KV *kc, device con
     }
 }
 
-kernel void attn_split_g(device const float *q [[buffer(0)]], device const float *kc [[buffer(1)]], device const float *vc [[buffer(2)]],
-                         device const uint *sel [[buffer(3)]], device const uint *cnt [[buffer(4)]], device float *part [[buffer(5)]],
-                         constant AttnSP &p [[buffer(6)]],
-                         uint3 g [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {
-    threadgroup float qs[12][256];
-    threadgroup float pr[12][SPL];
-    threadgroup float stat[12][2];
-    attn_split_gq<float>(q, kc, vc, sel, cnt, part, p, g, tid, qs, pr, stat);
+#define ATTN_SPLIT_G(NAME, KV, QH) \
+kernel void NAME(device const float *q [[buffer(0)]], device const KV *kc [[buffer(1)]], device const KV *vc [[buffer(2)]], \
+                 device const uint *sel [[buffer(3)]], device const uint *cnt [[buffer(4)]], device float *part [[buffer(5)]], \
+                 constant AttnSP &p [[buffer(6)]], \
+                 uint3 g [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) { \
+    threadgroup float qs[QH][256]; \
+    threadgroup float pr[QH][SPL]; \
+    threadgroup float stat[QH][2]; \
+    attn_split_gq<KV, QH>(q, kc, vc, sel, cnt, part, p, g, tid, qs, pr, stat); \
 }
-
-kernel void attn_split_gh(device const float *q [[buffer(0)]], device const half *kc [[buffer(1)]], device const half *vc [[buffer(2)]],
-                          device const uint *sel [[buffer(3)]], device const uint *cnt [[buffer(4)]], device float *part [[buffer(5)]],
-                          constant AttnSP &p [[buffer(6)]],
-                          uint3 g [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {
-    threadgroup float qs[12][256];
-    threadgroup float pr[12][SPL];
-    threadgroup float stat[12][2];
-    attn_split_gq<half>(q, kc, vc, sel, cnt, part, p, g, tid, qs, pr, stat);
-}
+ATTN_SPLIT_G(attn_split_g, float, 12)
+ATTN_SPLIT_G(attn_split_gh, half, 12)
+ATTN_SPLIT_G(attn_split_g8, float, 8)
+ATTN_SPLIT_G(attn_split_gh8, half, 8)
 
 // dst[r * ds + i] = half(src[r * ss + i]) for i < n (KV cache writes)
 kernel void copy_rows_h(device const float *src [[buffer(0)]], device half *dst [[buffer(1)]], constant uint4 &p [[buffer(2)]] /* n, rows, ss, ds */,

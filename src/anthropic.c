@@ -276,10 +276,12 @@ Err anthropic_to_openai(Arena *a, const JValue *r, JValue **out_) {
 
     JValue *kw = json_new(a, J_OBJECT);
     const JValue *th = get(r, "thinking");
-    if (th && str_eqz(str_or(get(th, "type"), S("")), "disabled")) put(a, kw, "enable_thinking", json_bool(a, false));
+    const bool th_off = th && str_eqz(str_or(get(th, "type"), S("")), "disabled");
+    if (th_off) put(a, kw, "enable_thinking", json_bool(a, false));
     const JValue *oc = get(r, "output_config");
     Str eff;
-    if (oc && str_of(get(oc, "effort"), &eff)) {
+    // an effort only with thinking on: Qwen3.8's template ignores it then, Qwen4's rejects it
+    if (!th_off && oc && str_of(get(oc, "effort"), &eff)) {
         // the template knows low, medium and xhigh (its default)
         const char *e = str_eqz(eff, "low") ? "low" : str_eqz(eff, "medium") ? "medium" : "xhigh";
         put(a, kw, "reasoning_effort", sz(a, e));

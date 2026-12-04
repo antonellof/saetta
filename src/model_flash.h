@@ -3,11 +3,22 @@
 #ifndef SAETTA_MODEL_FLASH_H
 #define SAETTA_MODEL_FLASH_H
 
-#include "config_flash.h"
+#ifndef FLASH_CONFIG
+#define FLASH_CONFIG "config_flash.h"
+#endif
+#include FLASH_CONFIG
 #include "model.h"
 #include "model_arch.h"
 #include "xcache.h"
 #include "xstream.h"
+
+// The GQA-grouped attention kernels of this size: query heads per kv head 12 (Flash-Next) or 8
+// (Qwen4-35B-A3B), decode.metal attn_split_g*, qmm_mpp.metal qsa_flash_tr*.
+#define GQA_GROUP (CONFIG_NUM_ATTENTION_HEADS / CONFIG_NUM_KEY_VALUE_HEADS)
+static_assert(GQA_GROUP == 12 || GQA_GROUP == 8, "no grouped attention kernel for this query heads per kv head");
+#define ATTN_SPLIT_G_NAME (GQA_GROUP == 12 ? "attn_split_g" : "attn_split_g8")
+#define ATTN_SPLIT_GH_NAME (GQA_GROUP == 12 ? "attn_split_gh" : "attn_split_gh8")
+#define QSA_FLASH_TR_NAME (GQA_GROUP == 12 ? "qsa_flash_tr" : "qsa_flash_tr8")
 
 // Width of the hyper-connection streams: hc_count x hidden_size (10240).
 #define HCW (CONFIG_HC_COUNT * CONFIG_HIDDEN_SIZE)
@@ -65,7 +76,10 @@ typedef struct {
     int64_t mult[CONFIG_NGRAM_SIZE];
     int64_t offsets[MODEL_NG_HEADS];
     int64_t vocab[MODEL_NG_HEADS];
+    // the table: 128 equal row shards (mlx-vlm packs), or one table per head in its first
+    // MODEL_NG_HEADS entries (per_head: mlx-lm packs)
     TensorInfo shard_w[128], shard_s[128], shard_b[128];
+    bool per_head;
 } Ple;
 
 typedef struct {
@@ -110,7 +124,7 @@ typedef struct {
     X(moe_group, "moe_group") X(gather_rows, "gather_rows") X(gather_rows_h, "gather_rows_h")      \
     X(swiglu_h, "swiglu_h") X(moe_combine_g, "moe_combine_g") X(mmg4, "qmm_grouped_4_32")         \
     X(moe_combine_gh, "moe_combine_gh") X(gdn_step_t, "gdn_step_t")                                \
-    X(attn_split, "attn_split") X(attn_split_g, "attn_split_g") X(attn_split_gh, "attn_split_gh")  \
+    X(attn_split, "attn_split") X(attn_split_g, ATTN_SPLIT_G_NAME) X(attn_split_gh, ATTN_SPLIT_GH_NAME)  \
     X(copy_rows_h, "copy_rows_h") X(attn_merge, "attn_merge") X(mm4, "qmm_4_32") X(mm8, "qmm_8_64")
 
 typedef struct {

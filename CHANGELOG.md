@@ -5,6 +5,8 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-04
+
 ### Added
 
 - Qwen4-35B-A3B answers with a draft head. `saetta download qwen4-35b` now also fetches its MTP head (0.5 GB: only the `mtp.*` tensors of mlx-community's Qwen4-35B-A3B-oQ4e-mtp conversion, read by HTTP range and checked by SHA-256) into `mtp.safetensors` in the pack folder, and the engine drafts with it. Run `saetta download qwen4-35b` again to add it to a pack downloaded with 0.38.0. Greedy output is unchanged; `SAETTA_MTP=0` turns the head off.

@@ -64,7 +64,7 @@ Saetta reads Inkling prompts faster than Strata (2,707 against 2,602 tokens/s at
 
 | family | Mac memory | good for | packs | published scores |
 |---|---|---|---|---|
-| **Qwen4-35B-A3B** | 48 GB | Qwen's mixture of 256 experts, 8 active per token (about 3B), the architecture of Flash-Next at a smaller size; the default from 48 GB: context up to 1M tokens where memory allows, a draft head (MTP): 174 tokens/s after a 4K prompt on an M5 Max, 133 without | `qwen4-35b` | DeepSWE v1.1 61.8 |
+| **Qwen4-35B-A3B** | 48 GB | Qwen's mixture of 256 experts, 8 active per token (about 3B), the architecture of Flash-Next at a smaller size; the default from 48 GB: context up to 1M tokens where memory allows, a draft head (MTP): 175 tokens/s after a 4K prompt on an M5 Max, 136 without | `qwen4-35b` | DeepSWE v1.1 61.8 |
 | **Qwen3.8-Flash-Next** | 96 GB (`coder`), 128 GB (`full`) | the fastest here and the highest published scores; `coder` keeps the 256 of 512 experts that matter for code | `coder`, `full` | SWE-bench Verified 82.8 (full), 79.2 (Coder) |
 | **Qwen3.8-27B** | 32 GB (4-bit), 48 GB (8-bit) | dense, fits a 32 GB Mac; LoRA adapters on the 8-bit pack; coding fine-tunes with a draft head that answers faster | `27b-4bit`, `27b-8bit`, fine-tunes | SWE-bench Pro 61.7, Terminal-Bench 2.1 73.0 |
 | **Ternary Bonsai 2.5** | 32 GB | prism-ml's Qwen3.8-27B trained to ternary weights: 8.6 GB, the smallest pack here | `bonsai-27b` | SWE-bench Verified 75.6, Terminal-Bench 2.1 60.1 |

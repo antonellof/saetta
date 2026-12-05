@@ -93,8 +93,9 @@ typedef struct {
     FeedIx *ix; // NULL: nothing fed
 } Feed;
 
-// A member of the decode group: its lane (kept for the next member once allocated), the logits row
-// its last step gave (vocab floats, copied by the step's leader), the token it submitted.
+// A member of the decode group: its lane (kept for the next member once allocated), the logits rows
+// its last step gave ([1 + MODEL_LANE_DRAFTS][vocab], copied by the step's leader), the token it
+// submitted.
 typedef struct {
     Session *lane;
     float *row;
@@ -102,7 +103,10 @@ typedef struct {
     bool held;      // the lane holds a conversation (from the join until the leave is done)
     bool submitted; // tok waits for a step
     bool done;      // the step of tok ran (err its result)
+    bool want;      // the member drafts (MTP, model_spec_batch) when it can
     uint32_t tok;
+    size_t nd;      // drafts the step verified after tok (0 or 1), the draft in draft
+    uint32_t draft;
     Err err;
 } Member;
 
@@ -654,12 +658,15 @@ static bool point_room(Engine *e) {
 // A request decodes alone holding the engine's turn, as without batching. At a plain step boundary
 // (no accepted drafts queued) it joins the group when another request waits for the turn
 // (group_join: its conversation moves into a lane, the turn is given up); from then on each of its
-// steps is a row of a batched pass (group_step), sampled by its own thread with its own sampler,
-// grammar, budget and stop strings. A pass runs once every member submitted its token (or no pass
-// came for GROUP_WAIT_MS: a slow member does not hold the others up), led by one member in a turn of
-// its own, so passes never overlap a prompt read or any other engine work. A member leaves
-// (group_leave) when its reply ends, or when it is alone and nobody wants the turn (solo decode
-// again, with prompt lookup; the MTP head drafts again only after the next prompt chunk).
+// steps is a pass with the other members' (group_step): with speculation on and an MTP head, the
+// head drafts one token for each member and every member's token and draft are verified in one pass
+// (model_spec_batch; no depth or gate controller there), else one plain row each. A member accepts its
+// draft by the solo round's rules on its own thread, with its own sampler, grammar, budget and stop
+// strings, and the accepted tokens queue as in the solo loop. A pass runs once every member submitted
+// its token (or no pass came for GROUP_WAIT_MS: a slow member does not hold the others up), led by one
+// member in a turn of its own, so passes never overlap a prompt read or any other engine work. A
+// member leaves (group_leave, at a plain step boundary) when its reply ends, or when it is alone and
+// nobody wants the turn (solo decode again; its MTP rows come back with it, so the head drafts on).
 
 #define GROUP_WAIT_MS 20
 
@@ -709,13 +716,18 @@ static bool group_join(Engine *e, size_t ci, size_t *slot, QgenPrng *rng) {
 }
 
 // Member k's next token: one pass with the other members' (one of them leads it in the engine's
-// turn). *row: k's logits ([vocab], the member's own copy, valid until its next step).
-static Err group_step(Engine *e, size_t k, uint32_t tok, const float **row) {
+// turn). want: k drafts with the MTP head when it can: when any member wants, the leader runs
+// model_spec_batch (each member's MTP draft, then its token and draft verified in one pass), else
+// model_step_batch. *row: k's logits rows ([1 + *nd][vocab], the member's own copy, valid until its
+// next step), *nd the drafts verified after tok (0 or 1, the draft in *draft); with a draft the
+// member accepts with model_spec_batch_pick before its next step.
+static Err group_step(Engine *e, size_t k, uint32_t tok, bool want, const float **row, size_t *nd, uint32_t *draft) {
     Group *g = &e->grp;
     Member *me = &g->mem[k];
     const size_t vocab = model_info(e->m)->vocab;
     pthread_mutex_lock(&g->mu);
     me->tok = tok;
+    me->want = want;
     me->submitted = true;
     me->done = false;
     pthread_cond_broadcast(&g->cv);
@@ -736,16 +748,25 @@ static Err group_step(Engine *e, size_t k, uint32_t tok, const float **row) {
                 if (g->mem[i].used && g->mem[i].submitted && !g->mem[i].done) idx[B++] = i;
             pthread_mutex_unlock(&g->mu);
             Session *lanes[MODEL_BATCH_MAX];
-            uint32_t toks[MODEL_BATCH_MAX];
+            uint32_t toks[MODEL_BATCH_MAX], drafts[MODEL_BATCH_MAX];
+            size_t nds[MODEL_BATCH_MAX] = {0};
+            bool wants[MODEL_BATCH_MAX], any = false;
             float *lg[MODEL_BATCH_MAX];
             for (size_t b = 0; b < B; b++) {
                 lanes[b] = g->mem[idx[b]].lane;
                 toks[b] = g->mem[idx[b]].tok;
+                wants[b] = g->mem[idx[b]].want;
+                any |= wants[b];
             }
-            Err err = model_step_batch(e->m, lanes, B, toks, lg);
+            Err err = any ? model_spec_batch(e->m, lanes, B, toks, wants, drafts, nds, lg) : model_step_batch(e->m, lanes, B, toks, lg);
             // the rows live in a buffer the next pass of any kind overwrites
             if (!err)
-                for (size_t b = 0; b < B; b++) memcpy(g->mem[idx[b]].row, lg[b], vocab * sizeof(float));
+                for (size_t b = 0; b < B; b++) {
+                    Member *mb = &g->mem[idx[b]];
+                    mb->nd = nds[b];
+                    mb->draft = nds[b] ? drafts[b] : 0;
+                    memcpy(mb->row, lg[b], (1 + nds[b]) * vocab * sizeof(float));
+                }
             turn_done(e);
             pthread_mutex_lock(&g->mu);
             for (size_t b = 0; b < B; b++) {
@@ -772,6 +793,8 @@ static Err group_step(Engine *e, size_t k, uint32_t tok, const float **row) {
         if (was_leading && !g->leading) dl = now_ns() + GROUP_WAIT_MS * 1000000ull;
     }
     Err err = me->err;
+    *nd = err ? 0 : me->nd;
+    *draft = me->draft;
     pthread_mutex_unlock(&g->mu);
     *row = me->row;
     return err;
@@ -1124,6 +1147,12 @@ static Str think_close_text(ChatFormat f) {
     if (chat_is_qwen(f)) return str(chat_qwen_think_close(f));
     if (f == CHAT_DSV41) return S("</think>");
     return S("");
+}
+
+// Greedy acceptance (a SpecPick; ctx the vocabulary size).
+static uint32_t argmax_pick(void *ctx, const float *row, bool has_draft, uint32_t d) {
+    (void)has_draft, (void)d;
+    return model_argmax(row, *(const size_t *)ctx);
 }
 
 // The token rule of a speculation round with a budget and no grammar: the budget's token when it
@@ -1713,7 +1742,7 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
     // its group slot, and the generator it samples with (the engine's in the turn, its own in the group)
     const size_t ci = e->active;
     bool grp = false;
-    size_t slot = 0, g_steps = 0, g_joins = 0;
+    size_t slot = 0, g_steps = 0, g_joins = 0, g_mtp_p = 0, g_mtp_d = 0, g_mtp_a = 0;
     QgenPrng grng;
     QgenPrng *rng = &e->rng;
     Err derr = OK;
@@ -1787,11 +1816,42 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
             passes += 1;
             atomic_store_explicit(&e->st->passes, (uint32_t)passes, memory_order_release);
             const float *row;
-            DTRY(group_step(e, slot, t, &row));
+            size_t gnd;
+            uint32_t gdraft;
+            DTRY(group_step(e, slot, t, spec_on && model_has_mtp(e->m), &row, &gnd, &gdraft));
             g_steps++;
-            pl_none++;
-            if (budget_forcing(&bud)) next = bud.close[bud.fi];
-            else next = gr ? gram_sample(rng, gr, &gs, row, vocab, sp, cand, &g_masked, &glog) : sample(rng, row, vocab, sp, cand);
+            if (gnd == 0) {
+                pl_none++;
+                if (budget_forcing(&bud)) next = bud.close[bud.fi];
+                else next = gr ? gram_sample(rng, gr, &gs, row, vocab, sp, cand, &g_masked, &glog) : sample(rng, row, vocab, sp, cand);
+                continue;
+            }
+            // the MTP draft verified in the pass: accepted by the solo round's rules (its own sampler,
+            // grammar and budget), the lane rolled back past a rejected draft
+            Session *ln = e->grp.mem[slot].lane;
+            SpecResult sr;
+            Budget bc = bud; // the round's copy
+            bool bud_open = bud.on && !bud.done;
+            if (gr) {
+                GramPick gp = {gr, gs, rng, sp, cand, vocab, 0, &glog, 0, bud_open ? &bc : NULL};
+                DTRY(model_spec_batch_pick(e->m, ln, row, gram_pick, &gp, &sr));
+                g_masked += gp.masked;
+            } else if (bud_open) {
+                BudPick bp = {bc, {rng, sp, cand, vocab}, greedy};
+                DTRY(model_spec_batch_pick(e->m, ln, row, bud_pick, &bp, &sr));
+            } else if (greedy) {
+                size_t v = vocab;
+                DTRY(model_spec_batch_pick(e->m, ln, row, argmax_pick, &v, &sr));
+            } else {
+                SampleChooser ch = {rng, sp, cand, vocab};
+                DTRY(model_spec_batch_pick(e->m, ln, row, server_sample_pick, &ch, &sr));
+            }
+            g_mtp_p++, g_mtp_d += gnd, g_mtp_a += sr.accepted;
+            queue[0] = gdraft;
+            queue[sr.accepted] = sr.next;
+            qn = sr.accepted + 1;
+            next = queue[0];
+            qi = 1;
             continue;
         }
         passes += 1;
@@ -1923,7 +1983,9 @@ dec_end:
         "depth0 %zu, nomtp %zu, none %zu)\n",
         lk_p, lk_d, lk_a, mtp_p, mtp_d, mtp_a, fed_p, pl_pause + pl_depth0 + pl_nomtp + pl_none, pl_pause, pl_depth0, pl_nomtp,
         pl_none);
-    if (g_joins) dbg("batch: %zu steps in the decode group (joined %zu times)\n", g_steps, g_joins);
+    if (g_joins)
+        dbg("batch: %zu steps in the decode group (joined %zu times), mtp %zu passes %zu drafted %zu accepted there\n", g_steps, g_joins,
+            g_mtp_p, g_mtp_d, g_mtp_a);
     if (rn->has_budget)
         dbg("thinking budget: %zu tokens, %s\n", rn->think_budget,
             !thinking ? "no reasoning" : bud.forced ? "closed by the engine" : bud.done ? "closed by the model" : "not closed");
@@ -3271,7 +3333,7 @@ static Err engine_open(Arena *arena, const char *dir, const char *const *loras, 
             break;
         }
         e->grp.mem[k].lane = lane;
-        e->grp.mem[k].row = xmalloc(model_info(m)->vocab * sizeof(float));
+        e->grp.mem[k].row = xmalloc((1 + MODEL_LANE_DRAFTS) * model_info(m)->vocab * sizeof(float));
     }
     if (e->batch_cap) dbg("saetta: batched decode of up to %zu requests at once\n", e->batch_cap);
     st->ctx = e->s->max_cap;

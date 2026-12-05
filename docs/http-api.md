@@ -88,5 +88,8 @@ Image input (on `/v1/messages`, an image or PDF becomes a short note saying it w
 | `--default-chat-template-kwargs JSON` | template defaults for every request |
 | `SAETTA_CTX` | context in tokens (32768), 1024 to 262144 |
 | `SAETTA_CONVERSATIONS` | conversations kept between turns (4) |
+| `SAETTA_BATCH` | `0` answers concurrent requests one after another (default with Qwen4-35B-A3B: batched, below) |
+
+Concurrent requests: the server reads each prompt in turn, then, with Qwen4-35B-A3B, decodes up to four requests together in one pass on the GPU, each with its own sampling, stop strings and stream; a fifth waits for a place. A request decoding alone keeps the full speculative decoding; in a batch each request drafts one token with the MTP head. Greedy output is the same as answered alone, except where two tokens are nearly tied (the batch's arithmetic rounds slightly differently, as speculation's does). Other models answer one request at a time (`SAETTA_BATCH=1` batches Qwen3.8-Flash-Next too, untested there).
 
 All variables are on [Environment variables](environment.md). `saetta render request.json` prints the prompt a chat request renders to, to check a client's requests.

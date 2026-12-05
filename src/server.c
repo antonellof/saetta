@@ -670,9 +670,14 @@ static bool point_room(Engine *e) {
 
 #define GROUP_WAIT_MS 20
 
-static bool batching_switch(void) {
+// SAETTA_BATCH: 0 off, 1 on for every model with batched decode; unset: on where it was checked
+// against decoding alone (Qwen4-35B-A3B; Qwen3.8-Flash-Next shares the code but its packs were not
+// checked yet).
+static bool batching_switch(const Model *m) {
     const char *v = getenv("SAETTA_BATCH");
-    return !(v && !strcmp(v, "0"));
+    if (v && v[0]) return strcmp(v, "0") != 0;
+    const char *mt = model_info(m)->model_type;
+    return mt && !strcmp(mt, "qwen4_moe_text");
 }
 
 // In the engine's turn, with conversation ci active at a plain step boundary: joins the group (a
@@ -3318,7 +3323,7 @@ static Err engine_open(Arena *arena, const char *dir, const char *const *loras, 
     pthread_cond_init(&e->adm_cv, NULL);
     // batched decode: up to the model's lanes, and no more requests than conversations (each one
     // decoding in the group keeps its own)
-    e->batch_cap = model_batch_max(m) > 0 && batching_switch() && e->max_conv >= 2 ? MIN(model_batch_max(m), e->max_conv) : 0;
+    e->batch_cap = model_batch_max(m) > 0 && batching_switch(m) && e->max_conv >= 2 ? MIN(model_batch_max(m), e->max_conv) : 0;
     // the lanes and logits rows now, not in a decode loop (Qwen4-35B-A3B: about 66 MB of recurrent state
     // per lane); as many as could be allocated
     for (size_t k = 0; k < e->batch_cap; k++) {

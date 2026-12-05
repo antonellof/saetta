@@ -52,6 +52,13 @@
 // 1.7x the verification chunks' largest; argmax equality is the sharp check (a lane reading another
 // lane's rows changes the text at once).
 #define TOL_BATCH_LOGITS_REL 0.25 // f64
+// A batch row may pick another greedy token than model_step only at a near-tie: model_step's logit of
+// its own pick less its logit of the batch's pick at most TOL_BATCH_ARGMAX_MARGIN (logits). Measured
+// 2026-12-05 (Qwen4-35B-A3B, the same 4 conversations): one row of 512 changes pick, conversation 1 step
+// 127, with model_step's top two 17.970 / 17.895 (margin 0.076); the verification chunks the speculative
+// path accepts change pick on the same row (511 of 512 equal, the same 0.173 largest error). The bound
+// is about 2.6x that margin; a lane reading another lane's rows moves logits by whole units.
+#define TOL_BATCH_ARGMAX_MARGIN 0.2 // f32 logits
 
 // Run-time LoRA (src/kernels/lora.metal: down t = A x, up y += scale * B t, f16 weights, f32
 // accumulation), GPU against the scalar f64 reference, max error relative to the largest output.

@@ -3,7 +3,8 @@
 // Coder; skipped for the others): four prompts of different lengths (source files of this repo,
 // one past the indexer's budget and one crossing it while it decodes) are read into four
 // conversations; each one's greedy tokens from model_step are the reference. The lanes are then fed
-// those tokens and every row is checked: the same argmax as model_step on every step, logits within
+// those tokens and every row is checked: the same argmax as model_step (another only at a near-tie,
+// TOL_BATCH_ARGMAX_MARGIN), logits within
 // TOL_BATCH_LOGITS_REL of model_step's. Runs B = 4 together, B = 1 and B = 2, lanes joining while
 // others decode (B = 2, 3, 4, one of them the session itself), a lane leaving back into its session
 // (model_step continues from it), and prints what verification chunks (the kernels the batch rows
@@ -87,10 +88,14 @@ static void check_row(Ctx *c, int i, size_t k, const float *lg, int *failed_) {
     uint32_t am = model_argmax(lg, c->vocab);
     if (am == c->ref_tok[i][k + 1]) c->argmax_ok++;
     else
-        dbg("batch: conversation %d step %zu argmax %u, model_step %u\n", i, k, am, c->ref_tok[i][k + 1]);
+        dbg("batch: conversation %d step %zu argmax %u, model_step %u (model_step logits %.4f / %.4f, batch %.4f / %.4f)\n", i, k, am,
+            c->ref_tok[i][k + 1], c->ref_lg[i][k * c->vocab + c->ref_tok[i][k + 1]], c->ref_lg[i][k * c->vocab + am],
+            lg[c->ref_tok[i][k + 1]], lg[am]);
     if (e > TOL_BATCH_LOGITS_REL) dbg("batch: conversation %d step %zu logits rel err %.3g\n", i, k, e);
     EXPECT(e <= TOL_BATCH_LOGITS_REL);
-    EXPECT_EQ(am, c->ref_tok[i][k + 1]);
+    // another pick only at a near-tie of model_step's logits (TOL_BATCH_ARGMAX_MARGIN)
+    const float *ref = c->ref_lg[i] + k * c->vocab;
+    EXPECT(am == c->ref_tok[i][k + 1] || ref[c->ref_tok[i][k + 1]] - ref[am] <= TOL_BATCH_ARGMAX_MARGIN);
 }
 
 static void reset_stats(Ctx *c) {

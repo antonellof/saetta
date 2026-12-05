@@ -647,8 +647,8 @@ saetta code --mode json -p "list the TODOs"</pre>
         </div>
         <a class="more" href="https://github.com/antonellof/saetta#performance">All results and method <span aria-hidden="true">&rarr;</span></a>
         <h3 class="subhead">Qwen4-35B-A3B, and 4 requests at once</h3>
-        <p class="sub">Saetta 0.41 on an M5 Max, against a published run of the same model on one NVIDIA GB10 (its numbers, not measured here). Requests that arrive together decode in one batch on the GPU.</p>
-        <p style="margin: 0 0 28px"><img src="/assets/perf/gb10.svg" alt="Saetta on an M5 Max against a published run of Qwen4-35B-A3B on an NVIDIA GB10: a 78K-token prompt read at 4,371 against 4,191 tokens/s; one request answered at 167 tokens/s after a 4K prompt and 145 after 78K, against 136 to 139; 4 requests at once at 213 tokens/s together, against 196, and 152 for Saetta 0.40" style="width: 100%; height: auto; border-radius: 12px" loading="lazy"></p>
+        <p class="sub">Saetta 0.41 on an M5 Max. Requests that arrive together decode in one batch on the GPU.</p>
+        <p style="margin: 0 0 28px"><img src="/assets/perf/qwen4.svg" alt="Qwen4-35B-A3B on an M5 Max: prompt reading 4,287, 4,470 and 4,371 tokens/s at 4K, 32K and 78K; answering at 167, 162 and 145 tokens/s after them; 4 requests at once at 213 tokens/s together in 0.41, 152 in 0.40" style="width: 100%; height: auto; border-radius: 12px" loading="lazy"></p>
         <h3 class="subhead">DeepSeek-V4.1-Flash and Ternary Bonsai 2.5</h3>
         <p class="sub">Saetta 0.33 on an M5 Max (greedy, 3 runs each). The agent session is the 15-turn session over HTTP to <code>saetta serve</code>; each model writes its own answers, so the sessions are not the same work.</p>
         <div class="cells">

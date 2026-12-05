@@ -52,8 +52,6 @@ Saetta Code 0.31 finishes 30 small coding tasks in 450.9 s where pi 1.5.2 on the
 
 <p align="center"><img src="web/assets/perf/qwen4.svg" width="900" alt="Qwen4-35B-A3B on an M5 Max: prompt reading 4,287, 4,470 and 4,371 tokens/s at 4K, 32K and 78K; answering at 167, 162 and 145 tokens/s after them; 4 requests at once at 213 tokens/s together in 0.41, 152 in 0.40"></p>
 
-<p align="center"><img src="web/assets/perf/gb10.svg" width="900" alt="Saetta on an M5 Max against a published run of Qwen4-35B-A3B on an NVIDIA GB10: a 78K-token prompt read at 4,371 against 4,191 tokens/s; one request answered at 167 tokens/s after a 4K prompt and 145 after 78K, against 136 to 139; 4 requests at once at 213 tokens/s together, against 196, and 152 for Saetta 0.40"></p>
-
 Qwen4-35B-A3B reads long prompts at full speed (4,371 tokens/s at 78K), and since 0.41 requests that arrive together decode in one batch on the GPU: 4 at once answer at 213 tokens/s together, where 0.40 answered them one after another at 152.
 
 <p align="center"><img src="web/assets/perf/resume.svg" width="900" alt="Time to the first token with the Coder pack: 29.91 s on a cold 64K prompt, 6.60 s on a cold 16K prompt, 0.15 s on a follow-up turn"></p>

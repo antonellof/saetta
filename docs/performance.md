@@ -12,10 +12,6 @@ Saetta is tuned and measured on an M5 Max with 128 GB. M1 to M4 have half-precis
 
 Prompt reading holds its speed from 4K to 78K tokens (4,287 to 4,470 tokens/s); answering with the MTP head goes from 167 tokens/s after a 4K prompt to 145 after 78K. Four requests sent together over HTTP (256-token answers) decode at 213 tokens/s together in 0.41, which decodes them in one batch, against 152 in 0.40, which answered them one after another; the fourth request's first token comes at 1.3 s instead of 5.6 s. One request alone answers at 194 tokens/s over HTTP.
 
-![Saetta on an M5 Max against a published run on an NVIDIA GB10](../web/assets/perf/gb10.svg)
-
-Against a published run of the same model on one NVIDIA GB10 (NVFP4 weights, a DFlash2 draft; its numbers, not measured here): 4,371 against 4,191 tokens/s reading a 78K prompt, 167 against 136 to 139 tokens/s answering one request, and 213 against 196 tokens/s for 4 requests at once. The workloads differ: theirs is real coding, ours fixed greedy answers.
-
 ## Saetta Code as an agent
 
 Measured as seconds for whole tasks on the Coder pack, M5 Max 128 GB, single greedy runs on the same engine (2026-11-29):

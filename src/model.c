@@ -2694,6 +2694,17 @@ static void batch_check(Session *const *lanes, size_t B, const char *who) {
     }
 }
 
+// After a failed batched pass that started at position from: a lane's points are dropped when it
+// leaves (session_lane_leave); a plain session's at once.
+static void lane_mark_bad(Session *s, size_t from) {
+    if (!s->lane) {
+        session_invalidate_from(s, from);
+        return;
+    }
+    s->lane_bad_from = s->lane_bad ? MIN(s->lane_bad_from, from) : from;
+    s->lane_bad = true;
+}
+
 Err model_step_batch(Model *m, Session *const *lanes, size_t B, const uint32_t *toks, float **logits) {
     skip_init();
     batch_check(lanes, B, "model_step_batch");
@@ -2718,11 +2729,11 @@ Err model_step_batch(Model *m, Session *const *lanes, size_t B, const uint32_t *
     }
     timing.encoded = now_mono_ns();
     Err err = enc_finish(&e);
-    if (!err) {
-        for (size_t r = 0; r < B; r++) {
+    for (size_t r = 0; r < B; r++) {
+        if (!err) {
             lanes[r]->pos += 1;
             logits[r] = gpu_floats(m->vlogits) + r * VOCAB;
-        }
+        } else lane_mark_bad(lanes[r], lanes[r]->pos);
     }
     step_timing(t_host0);
     return err;
@@ -2848,11 +2859,12 @@ Err model_spec_batch(Model *m, Session *const *lanes, size_t B, const uint32_t *
     }
     timing.encoded = now_mono_ns();
     Err err = enc_finish(&ve);
-    if (!err)
-        for (size_t b = 0; b < B; b++) {
+    for (size_t b = 0; b < B; b++) {
+        if (!err) {
             lanes[b]->pos += sg[b].T;
             logits[b] = gpu_floats(m->vlogits) + sg[b].r0 * VOCAB;
-        }
+        } else lane_mark_bad(lanes[b], lanes[b]->chunk_pos0);
+    }
     step_timing(t_host0);
     return err;
 }
@@ -3766,6 +3778,12 @@ void session_lane_leave(Session *lane, Session *dst) {
         memcpy(dst->mtp_tok, lane->mtp_tok, (lane->mtp_n - 1) * sizeof(uint32_t));
         dst->mtp_n = lane->mtp_n;
         dst->mtp_ok = true;
+    }
+    if (lane->lane_bad) {
+        session_invalidate_from(dst, lane->lane_bad_from);
+        dst->mtp_ok = false;
+        dst->mtp_n = 0;
+        lane->lane_bad = false;
     }
     lane_drop_conv(lane);
 }

@@ -199,6 +199,11 @@ struct Session {
     // it entered from (session_lane_enter), held until it leaves. Steps only in model_step_batch
     // and model_spec_batch.
     bool lane;
+    // A batched pass of this lane failed (GpuFailed, a streaming fault): its recurrent state and host
+    // inputs no longer match its position; session_lane_leave drops the session's points from
+    // lane_bad_from on, so the next prompt restarts from an earlier checkpoint.
+    bool lane_bad;
+    size_t lane_bad_from;
     // A lane's MTP rows: the trunk streams of its last pass's rows ([1 + MODEL_LANE_DRAFTS][HCW];
     // a session's are in the model's buffer); NULL without an MTP head.
     sx_buffer *hid;

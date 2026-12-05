@@ -42,11 +42,36 @@ The footer shows the folder as `~/...`, the git branch and status, the time of t
 | `/reload` | reload keybindings, skills, themes and context files |
 | `/mcp` | manage MCP servers: sign in, reconnect, enable or disable, change exposure |
 | `/monitor` | show the engine's live statistics |
+| `/goal` | keep the agent working toward a condition until it is met; see [Goals](#goals) |
+| `/plan` | plan mode: read-only tools, and the agent ends with a plan for you to approve; see [Plan mode](#plan-mode) |
 | `/changelog` | show the release notes |
 | `/hotkeys` | show all keyboard shortcuts |
 | `/quit` | quit Saetta Code |
 
 Skills add one command each, `/skill:name`; see [Context and skills](context-and-skills.md).
+
+## Goals
+
+`/goal <condition>` sets a goal and starts working on it at once, with the condition as the instruction (up to 4,000 characters). After each run the same model reads the conversation, in a request that continues the session's own (so the engine reads only the question) and that is not kept in the session, and answers whether the goal is met, not met yet, or impossible, with a reason. Not met yet: the reason goes back to the agent and another run starts. Met or impossible: the goal is cleared, with a line saying so. Since the check reads only the conversation, name something it can see, such as `make test passes` rather than `the code is correct`; a limit can be part of the condition (`or stop after 10 runs`).
+
+While a goal is set the footer shows `goal`, and the agent may hand independent parts of the work to subagents (the `subagent` tool is offered for the goal's runs even without `--subagents`, unless `--no-tools`; the agent decides whether to use it). Plan mode and a goal do not mix: clear one before starting the other.
+
+The loop stops, with the goal kept, when you press Esc, when the check fails three times in a row, and after three runs in a row without a tool call; your next prompt resumes it. A run that ends in an error clears it.
+
+| command | what it does |
+|---|---|
+| `/goal <condition>` | set the goal (replacing any other) and start |
+| `/goal` | show the goal, how long it has run, the runs checked and the last reason |
+| `/goal clear` | clear it (also `stop`, `off`, `reset`, `none`, `cancel`); `/new` clears it too |
+
+## Plan mode
+
+`/plan` turns plan mode on or off; `/plan <prompt>` turns it on and sends the prompt. In plan mode a run offers only the read-only tools (read, grep, find, ls, and subagent when it is on, whose children get the same set) and `submit_plan`; bash, edit, write and MCP tools are left out, so nothing can change. The footer shows `plan`. The agent studies the code and calls `submit_plan` with its plan, which is shown and saved in `~/.saetta/plans/`. You then choose:
+
+- **Yes, implement it**: plan mode ends and the agent implements the plan with every tool.
+- **No, keep planning**: plan mode stays on; type what to change.
+
+Turning plan mode on or off while the agent is busy applies from your next prompt. A prompt template of your own named `plan` or `goal` keeps its command.
 
 ## Keys
 

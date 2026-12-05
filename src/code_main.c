@@ -13,6 +13,8 @@
 #include "code_autocompact.h"
 #include "code_cfg.h"
 #include "code_durable.h"
+#include "code_goal.h"
+#include "code_plan.h"
 #include "code_mcp.h"
 #include "code_oai.h"
 #include "code_pkg.h"
@@ -94,6 +96,17 @@ typedef struct {
     char *restart_provider, *restart_id; // set by the interactive mode: start again on this model
     CodeAutoCompact ac;   // automatic compaction (code_autocompact.c)
     bool deliver_queued;  // the run continues to deliver queued messages (agent.continue())
+    // /goal (code_goal.c): the user message of the next run toward the goal, NULL for none;
+    // subagents as the start configured them (a goal's runs offer the tool anyway)
+    const char *goal_next;
+    bool subagents_cfg;
+    // the modes as the prompt started (a /plan or /goal typed during the run applies from the next
+    // prompt), and that goal's generation (code_goal.h)
+    bool plan_mode, goal_mode;
+    uint64_t goal_gen;
+    // plan mode (code_plan.c): submit_plan ran this turn, and the plan's file
+    bool plan_done;
+    const char *plan_path;
     // the rpc mode (code_rpc.c): the model's answers and the tools run without its lock, in an
     // arena of their own (the rpc thread uses a only under the lock)
     bool rpc;
@@ -1125,8 +1138,8 @@ static SubagentBatch *subagent_begin(Run *r) {
         if (!str_eqz(json_strs(json_get(all->arr.items[i], "role")), "system")) json_push(a, prefix, all->arr.items[i]);
     const char **names = arena_alloc(a, (r->ntools + 1) * sizeof *names);
     size_t nn = 0;
-    for (size_t i = 0; i < r->ntools; i++)
-        if (strcmp(r->tools[i], SUBAGENT_TOOL)) names[nn++] = r->tools[i];
+    for (size_t i = 0; i < r->ntools; i++) // submit_plan is the parent's (plan mode)
+        if (strcmp(r->tools[i], SUBAGENT_TOOL) && strcmp(r->tools[i], PLAN_TOOL)) names[nn++] = r->tools[i];
     SubagentParent p = {.model = &r->model, .env = &r->env, .system = system, .tools = current_tools(a, system), .prefix = prefix,
                         .names = names, .nnames = nn, .emit = subagent_emit, .emit_ctx = r};
     return code_subagent_begin(&p);
@@ -1163,6 +1176,33 @@ static bool settle_recovered(Run *r, const JValue *call, JValue **msg, JValue **
     return true;
 }
 
+// submit_plan (plan mode, code_plan.c): the plan saved, the run ends after this turn and the
+// user decides (the plan_ready event).
+static void plan_call(Run *r, const JValue *call, JValue **msg, JValue **raw) {
+    Arena *a = r->a;
+    const char *verr;
+    JValue *valid = code_tool_validate(a, call, json_get(json_get(code_plan_schema(a), "function"), "parameters"), &verr);
+    if (!valid) {
+        error_result(a, call, verr, msg, raw);
+        return;
+    }
+    Str plan = json_strs(json_get(valid, "plan"));
+    const char *err = NULL, *path = code_plan_save(a, r->env.home, plan, &err);
+    if (!path) {
+        error_result(a, call, arena_printf(a, "The plan was not saved: %s", err), msg, raw);
+        return;
+    }
+    path = code_plan_tilde(a, r->env.home, path); // pi's tools expand ~
+    error_result(a, call, arena_printf(a, "Plan saved to %s. The user will review it: stop here and wait for their answer.", path), msg, raw);
+    json_put(a, *msg, S("isError"), json_bool(a, false));
+    r->plan_done = true;
+    r->plan_path = path;
+    JValue *ev = ev_new(a, "plan_ready");
+    json_put(a, ev, S("path"), json_string(a, str(path)));
+    json_put(a, ev, S("plan"), json_string(a, plan));
+    emit(r, ev);
+}
+
 static Err run_tools(Run *r, const JValue *assistant, JValue *results) {
     Arena *a = r->a;
     const JValue *content = json_get(assistant, "content");
@@ -1191,6 +1231,11 @@ static Err run_tools(Run *r, const JValue *assistant, JValue *results) {
         }
         if (!declared(r, name)) {
             error_result(a, calls.ptr[i], arena_printf(a, "Tool %.*s not found", (int)name.len, name.ptr), &msgs[i], &raws[i]);
+            emit_tool_end(r, calls.ptr[i], msgs[i], raws[i]);
+            continue;
+        }
+        if (str_eqz(name, PLAN_TOOL)) {
+            plan_call(r, calls.ptr[i], &msgs[i], &raws[i]);
             emit_tool_end(r, calls.ptr[i], msgs[i], raws[i]);
             continue;
         }
@@ -1424,6 +1469,23 @@ static void mcp_tools(Run *r) {
     for (size_t i = 0; i < nm; i++) all[r->nbase_tools + i] = m[i];
     r->tools = all;
     r->ntools = r->nbase_tools + nm;
+    // the modes as the prompt started (--no-tools: none changes the set)
+    r->env.mode_prompt = NULL;
+    bool goal = r->goal_mode && !r->plan_mode;
+    code_subagent_enable(r->subagents_cfg || (goal && r->nbase_tools));
+    if (!r->nbase_tools) return;
+    if (r->plan_mode) {
+        // plan mode: read-only tools and submit_plan, and its instructions
+        r->ntools = code_plan_tools(r->a, r->tools, r->ntools, &r->tools);
+        r->env.mode_prompt = code_plan_prompt();
+    } else if (goal && !declared(r, str(SUBAGENT_TOOL))) {
+        // a goal's runs may hand work to subagents: the model decides (code_goal_directive)
+        const char **t = arena_alloc(r->a, (r->ntools + 1) * sizeof *t);
+        memcpy(t, r->tools, r->ntools * sizeof *t);
+        t[r->ntools++] = SUBAGENT_TOOL;
+        r->tools = t;
+    }
+    if (goal) r->env.mode_prompt = code_goal_prompt(); // whether to hand parts to subagents
 }
 
 // declareToolChanges before a later turn's request: the MCP tools registered or dropped since the
@@ -1475,12 +1537,22 @@ static void ac_bind(Run *r) {
     r->ac.ctx = r;
 }
 
+static void goal_event(Run *r, const char *state, const char *reason);
+
 // One prompt: agent_start, the turns, agent_end (agentLoop + AgentSession.prompt).
 static Err prompt(Run *r, const char *text) {
     Arena *a = r->a;
     ac_bind(r);
     // _prepareRun: compact first when needed (catches aborted responses)
     code_autocompact_before_prompt(&r->ac);
+    r->plan_done = false;
+    r->goal_next = NULL;
+    r->plan_mode = code_plan_on();
+    GoalInfo gi;
+    code_goal_info(&gi);
+    r->goal_mode = gi.active;
+    r->goal_gen = gi.gen;
+    if (gi.active) code_goal_note_tools(true); // a prompt of the user's resumes a stopped goal
     mcp_tools(r);
     if (r->rpc) code_rpc_prompt_started(); // the rpc mode's response to the prompt (preflightResult)
     r->new_messages = json_new(a, J_ARRAY);
@@ -1494,7 +1566,10 @@ static Err prompt(Run *r, const char *text) {
     tools_changed(r); // the prompt's system message declared this set
     r->tools_declared = true;
     TRY(add_message(r, user_message(a, code_skill_expand(a, &r->env, text, NULL)))); // /skill:name
-    TRY(run_agent(r, true));
+    Err re = run_agent(r, true);
+    if (re && r->goal_mode && code_goal_clear_gen(r->goal_gen)) // a run that fails ends its goal
+        goal_event(r, "impossible", arena_printf(a, "the run failed: %s", re));
+    TRY(re);
     code_durable_end(); // the run settled: answered, aborted or failed as pi records it
     return OK;
 }
@@ -1502,6 +1577,83 @@ static Err prompt(Run *r, const char *text) {
 // The agent loop until it ends, then the retry policy: a retryable error is kept in the file,
 // omitted from the model's context with a context_edit entry, and the turn runs again after
 // the backoff (agent_start .. agent_end each time, as pi's continue does).
+// /goal (code_goal.c): after a run, the evaluator's verdict; true when another run starts
+// (r->goal_next set). The events tell the screen (type "goal", state checking, not_met, met,
+// impossible, stopped).
+static void goal_event(Run *r, const char *state, const char *reason) {
+    Arena *a = r->a;
+    GoalInfo g;
+    code_goal_info(&g);
+    JValue *ev = ev_new(a, "goal");
+    json_put(a, ev, S("state"), json_string(a, str(state)));
+    if (reason) json_put(a, ev, S("reason"), json_string(a, str(reason)));
+    json_put(a, ev, S("runs"), json_int(a, g.runs));
+    json_put(a, ev, S("seconds"), json_int(a, g.started_ns ? (int64_t)((now_ns() - g.started_ns) / 1000000000ull) : 0));
+    emit(r, ev);
+}
+
+static bool goal_after_run(Run *r, const JValue *last) {
+    if (!r->goal_mode || r->plan_mode || r->plan_done) return false;
+    GoalInfo g;
+    code_goal_info(&g);
+    if (!g.active || g.gen != r->goal_gen) return false; // cleared or replaced during the run
+    Arena *a = r->a;
+    if (g_abort) {
+        goal_event(r, "stopped", "interrupted; the goal stays set and resumes with your next prompt");
+        return false;
+    }
+    if (last && str_eqz(json_strs(json_get(last, "stopReason")), "error")) {
+        const char *em = json_str(json_get(last, "errorMessage"));
+        if (code_goal_clear_gen(g.gen)) goal_event(r, "impossible", arena_printf(a, "the run failed: %s", em ? em : "error"));
+        return false;
+    }
+    bool used = false;
+    for (size_t i = 0; r->new_messages && i < r->new_messages->arr.len; i++)
+        used |= str_eqz(json_strs(json_get(r->new_messages->arr.items[i], "role")), "toolResult");
+    uint32_t idle = code_goal_note_tools(used);
+    char *reason = NULL;
+    GoalVerdict v = GOAL_UNKNOWN;
+    for (int k = 0; k < GOAL_EVAL_FAILS && v == GOAL_UNKNOWN && !g_abort; k++) {
+        goal_event(r, "checking", NULL);
+        r->env.now_ms = wall_ms();
+        // the agent's next request plus the question (stream_assistant's system, messages and tools)
+        const JValue *all = code_session_messages(r->session);
+        JValue *system = current_system(a, all), *conv = json_new(a, J_ARRAY);
+        for (size_t i = 0; i < all->arr.len; i++)
+            if (!str_eqz(json_strs(json_get(all->arr.items[i], "role")), "system")) json_push(a, conv, all->arr.items[i]);
+        v = code_goal_evaluate(a, &r->model, &r->env, g.condition, system, conv, current_tools(a, system), &reason);
+        if (v == GOAL_UNKNOWN) code_goal_note_eval_fail();
+    }
+    if (g_abort) {
+        goal_event(r, "stopped", "interrupted; the goal stays set and resumes with your next prompt");
+        return false;
+    }
+    if (v == GOAL_UNKNOWN) {
+        goal_event(r, "stopped", arena_printf(a, "%s; the goal stays set and resumes with your next prompt", reason ? reason : "the check failed"));
+        return false;
+    }
+    if (!code_goal_record(g.gen, v, reason)) {
+        goal_event(r, "changed", NULL); // cleared or replaced during the check: its verdict is dropped
+        return false;
+    }
+    if (v == GOAL_MET) {
+        goal_event(r, "met", reason);
+        return false;
+    }
+    if (v == GOAL_IMPOSSIBLE) {
+        goal_event(r, "impossible", reason);
+        return false;
+    }
+    if (idle >= GOAL_IDLE_RUNS) {
+        goal_event(r, "stopped",
+                   arena_printf(a, "%s (no tool used in %u runs in a row; the goal stays set and resumes with your next prompt)", reason ? reason : "not met", idle));
+        return false;
+    }
+    goal_event(r, "not_met", reason);
+    r->goal_next = code_goal_continue(a, g.condition, reason);
+    return true;
+}
+
 static Err run_agent(Run *r, bool started) {
     Arena *a = r->a;
     r->retry_attempt = 0;
@@ -1512,6 +1664,8 @@ static Err run_agent(Run *r, bool started) {
             emit(r, ev_new(a, "turn_start"));
             // agent.continue() after an auto-compaction with messages queued: they start the run
             char *queued = r->deliver_queued ? take_queued(r, true, false) : NULL;
+            if (!queued && r->goal_next) queued = strdup(r->goal_next); // the next run toward the goal
+            r->goal_next = NULL;
             if (r->deliver_queued && !queued) queued = take_queued(r, false, false);
             r->deliver_queued = false;
             // the retry's or continue's first request declares tool changes too, before its messages
@@ -1574,6 +1728,7 @@ static Err run_agent(Run *r, bool started) {
         }
         if (finish_agent(r, false, last, last_id)) continue; // the overflow retry, or queued messages
         (void)again;
+        if (goal_after_run(r, last)) continue; // /goal: not met yet, another run
         return OK;
     }
 }
@@ -1782,6 +1937,7 @@ static Err run_turns(Run *r, JValue **last_out, const char **last_id) {
         json_put(a, te, S("toolResults"), results);
         emit(r, te);
         if (g_abort || str_eqz(stop, "error") || str_eqz(stop, "aborted")) break;
+        if (r->plan_done) break; // submit_plan: the user decides next
         // the interactive mode's queues (runLoop's getSteeringMessages, then getFollowUpMessages
         // when the run would end): the message joins the run before its next turn
         bool steering = true;
@@ -3070,6 +3226,7 @@ Err code_run(const char *const *args, size_t n, int *code) {
     JValue *settings = read_json(a, path_join(a, r.env.agent_dir, "settings.json"));
     // subagents (code_subagent.c): off unless asked for; the tool joins the built-in ones
     code_subagent_enable(o.subagents || jbool(json_get(settings, "subagents"), false));
+    r.subagents_cfg = code_subagent_enabled();
     if (!code_subagent_enabled()) {
         // off: not a tool at all, even when --tools names it (pi's prompt and tools)
         size_t k = 0;

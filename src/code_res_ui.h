@@ -38,6 +38,9 @@ void code_res_render(int width, bool expanded, Lines *out);
 Comp *code_skill_block_comp(Str text, Str *user_message);
 // The "/" list: the built-in commands, then skill:<name> for each skill (enableSkillCommands).
 const SlashCmd *code_skill_commands(const SlashCmd *builtin, size_t n, size_t *out_n);
+// Whether a prompt template of this name is loaded (a user's /plan or /goal template keeps its
+// command: code_ui.c).
+bool code_prompt_template_exists(const char *name);
 void code_reload_command(void);    // /reload
 void code_trust_command(void);     // /trust
 void code_changelog_command(void); // /changelog

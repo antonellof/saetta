@@ -160,6 +160,8 @@ pi 1.5.2's tools, system prompt, `AGENTS.md`/`CLAUDE.md`, skills, prompt files, 
 saetta code -c                          # continue this folder's last session
 saetta code -p "fix the failing test"   # print mode (--mode json, --mode rpc as pi)
 saetta code --subagents                 # up to 3 child agents at once
+# in the session: /goal make test passes   (works until the condition is met)
+#                 /plan add a --json flag  (read-only, then a plan to approve)
 saetta code install git:github.com/u/r  # a pi package: skills, prompt templates, themes
 ```
 
@@ -167,6 +169,7 @@ saetta code install git:github.com/u/r  # a pi package: skills, prompt templates
 - **Tool output is read while the tool runs**: a command's output goes into the conversation as it streams, so the answer starts sooner when the command ends ([Sessions](docs/sessions.md)).
 - **Edits draft from the files**: the files the agent read or changed feed the engine's speculation, so an edit that copies a block of a file is written several tokens per step ([Sessions](docs/sessions.md)).
 - **Interrupted runs come back**: after a crash, a kill or a closed terminal, the next start offers to resume; commands and edits that were running are never re-run without asking.
+- **Goals and plan mode**: `/goal <condition>` keeps the agent working, run after run, until a check of the conversation finds the condition met, using subagents when the work splits; `/plan` explores read-only and ends with a plan you approve before anything changes ([Interactive mode](docs/interactive-mode.md#goals)).
 - **Parallel agents** share one loaded model ([Parallel agents](docs/parallel-agents.md)); **MCP** servers over stdio or HTTP with OAuth ([MCP](docs/mcp.md)).
 - **The terminal UI** is pi's, in C, with a footer showing the branch, the last turn's time and tok/s, and the model; `/monitor` shows the engine live. All commands: [Commands](docs/commands.md).
 

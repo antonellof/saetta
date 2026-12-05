@@ -927,6 +927,8 @@ static const ToolPrompt TOOL_PROMPTS[] = {
     {"subagent", "Hand a self-contained task to a subagent; several calls in one message run in parallel",
      {"Use subagent for independent tasks that can run in parallel (searching, reading, checking); give each one a "
       "complete prompt."}},
+    // plan mode's tool (code_plan.c; offered only while plan mode is on)
+    {"submit_plan", "Present the finished plan to the user for approval", {"Call submit_plan once the plan is complete, then stop."}},
     {"powershell", "Execute PowerShell commands",
      {"You can inspect PI_* environment variables for current model and session details."}},
 };
@@ -1059,6 +1061,7 @@ Err code_system_message(Arena *a, const CodeEnv *env, const char *const *tools, 
         // no <docs> section: pi's points at pi's own install (Saetta Code is its own product)
     }
     if (append.len) put_section(a, sections, "addendum", buf_str(&append));
+    if (env->mode_prompt) put_section(a, sections, "mode", str(env->mode_prompt)); // plan mode (code_plan.c)
     if (ctx.len) {
         buf_adds(&b, "Project-specific instructions and guidelines:");
         for (size_t i = 0; i < ctx.len; i++) {

@@ -16,6 +16,8 @@
 #include "code_monitor.h"
 #include "code_res_ui.h"
 #include "code_cmds.h"
+#include "code_goal.h"
+#include "code_plan.h"
 #include "code_update.h"
 #include "code_ui_ext.h"
 #include "code_subagent.h"
@@ -347,6 +349,9 @@ static Comp *themed(ThemeColor c, const char *text, int px, int py) {
     buf_free(&b);
     return t;
 }
+
+static char *g_plan_path; // a plan submitted (submit_plan), to approve when the run ends
+static void plan_ask(void);
 
 static void show_status(const char *msg) {
     CompVec *kids = comp_children(U->chat);
@@ -1905,6 +1910,9 @@ static void footer_render(void *ctx, int width, Lines *out) {
         const char *model = names[c];
         if (!model) continue;
         right.len = 0;
+        // a mode's badge (Saetta Code's own: /plan, /goal)
+        if (code_plan_on()) buf_adds(&right, "plan \xe2\x80\xa2 ");
+        else if (code_goal_active()) buf_adds(&right, "goal \xe2\x80\xa2 ");
         if (U->model.reasoning) {
             const char *lv = U->thinking ? U->thinking : "off";
             if (!strcmp(lv, "off")) buf_printf(&right, "%s \xe2\x80\xa2 thinking off", model);
@@ -4765,6 +4773,14 @@ static void handle_event(const JValue *ev) {
             free(rt);
         }
         if (sess_ui_idle()) return;
+        if (g_plan_path) { // a plan to approve (submit_plan); a message typed meanwhile is feedback instead
+            if (!code_ui_has_queued()) {
+                plan_ask();
+                return;
+            }
+            free(g_plan_path);
+            g_plan_path = NULL;
+        }
         if (U->re_id) {
             U->quit = true;
             return;
@@ -4779,6 +4795,49 @@ static void handle_event(const JValue *ev) {
             start_prompt(next);
             free(next);
         }
+        return;
+    }
+    if (str_eqz(type, "goal")) { // /goal's verdicts (code_main.c goal_after_run)
+        Str st = json_strs(json_get(ev, "state"));
+        const char *why = json_str(json_get(ev, "reason"));
+        Buf m = {0};
+        if (str_eqz(st, "checking")) {
+            if (!U->working) g_last_spin = now_ns();
+            U->working = true;
+            editor_set_working(U->ed, "Checking the goal");
+        } else if (str_eqz(st, "not_met")) {
+            buf_printf(&m, "Goal not met yet: %s", why ? why : "");
+            show_status(m.ptr);
+            editor_set_working(U->ed, "Working"); // the next run
+        } else if (str_eqz(st, "changed")) {
+            show_status("The goal changed during the check: its verdict was dropped.");
+            set_working(false);
+        } else if (str_eqz(st, "met")) {
+            int64_t sec = (int64_t)jnum(json_get(ev, "seconds"));
+            buf_printf(&m, "Goal achieved in %g runs, %lldm %02llds: %s", jnum(json_get(ev, "runs")), (long long)(sec / 60), (long long)(sec % 60),
+                       why ? why : "");
+            show_status(m.ptr);
+            set_working(false);
+        } else if (str_eqz(st, "impossible")) {
+            buf_printf(&m, "Goal failed: %s", why ? why : "");
+            show_warning(m.ptr);
+            set_working(false);
+        } else {
+            buf_printf(&m, "Goal paused: %s", why ? why : "");
+            show_warning(m.ptr);
+            set_working(false);
+        }
+        buf_free(&m);
+        request_render();
+        return;
+    }
+    if (str_eqz(type, "plan_ready")) { // submit_plan (code_main.c plan_call): the choice comes when the run ends
+        free(g_plan_path);
+        g_plan_path = strdup(json_str(json_get(ev, "path")) ? json_str(json_get(ev, "path")) : "");
+        Str plan = json_strs(json_get(ev, "plan"));
+        chat_add(comp_spacer(1));
+        chat_add(comp_markdown(plan, 1, 1, &md_plain));
+        request_render();
         return;
     }
     if (str_eqz(type, "ui_warning")) { // a notice of the agent's side (code_share.c's, for one)
@@ -4941,6 +5000,8 @@ static const SlashCmd builtin_cmds[] = {
     {"mcp", "Manage MCP servers: sign in, reconnect, enable or disable, and change exposure", NULL},
     {"theme", "Select color theme", NULL},
     {"monitor", "Show the model's live statistics (saetta monitor)", NULL},
+    {"goal", "Keep working toward a goal until it is met (clear: stop)", "<condition>"},
+    {"plan", "Plan mode: read-only tools, ends with a plan to approve", "<prompt>"},
 };
 
 static bool arg_items(void *ctx, const char *cmd, SelectList *all, Lines *search) {
@@ -4979,6 +5040,9 @@ void code_ui_rebuild_chat(void) { render_history(); }
 
 static void new_session(void) {
     if (U->busy) return;
+    code_goal_clear(NULL); // /new ends the goal (Claude Code's /clear)
+    free(g_plan_path);     // and forgets a plan not yet approved
+    g_plan_path = NULL;
     if (U->ops->new_session) U->ops->new_session(U->host);
     sess_ui_reset();
     comp_clear(U->chat);
@@ -5054,6 +5118,100 @@ static size_t restore_queued(void) {
     return n;
 }
 
+// /goal [condition | clear]: the condition set (its directive returned, malloc'd, to send as a
+// prompt), or the goal's state shown or cleared (NULL).
+static char *goal_command(const char *arg) {
+    while (*arg == ' ') arg++;
+    static const char *const clear[] = {"clear", "stop", "off", "reset", "none", "cancel"};
+    for (size_t i = 0; i < COUNT(clear); i++)
+        if (!strcmp(arg, clear[i])) {
+            char *was = NULL;
+            if (code_goal_clear(&was)) {
+                Buf m = {0};
+                buf_printf(&m, "Goal cleared: %s", was);
+                show_status(m.ptr);
+                buf_free(&m);
+            } else show_status("No goal set");
+            free(was);
+            request_render();
+            return NULL;
+        }
+    if (!*arg) {
+        GoalInfo g;
+        code_goal_info(&g);
+        Buf m = {0};
+        if (!g.active) buf_adds(&m, "No goal set. /goal <condition> sets one; the agent keeps working until it is met.");
+        else {
+            uint64_t sec = (now_ns() - g.started_ns) / 1000000000ull;
+            buf_printf(&m, "Goal: %s\nActive for %llum %02llus, %u runs checked", g.condition, (unsigned long long)(sec / 60),
+                       (unsigned long long)(sec % 60), g.runs);
+            if (g.reason[0]) buf_printf(&m, "\nLast check: %s", g.reason);
+        }
+        show_status(m.ptr);
+        buf_free(&m);
+        return NULL;
+    }
+    if (code_plan_on()) {
+        show_error("Plan mode is on: approve the plan or leave plan mode (/plan) before setting a goal.");
+        return NULL;
+    }
+    Arena t = {0};
+    code_goal_set(arg);
+    GoalInfo g;
+    code_goal_info(&g);
+    char *d = strdup(code_goal_directive(&t, g.condition));
+    arena_reset(&t);
+    if (strlen(g.condition) < strlen(arg)) show_warning("The goal was cut to 4,000 characters.");
+    request_render();
+    return d;
+}
+
+// /plan [prompt]: plan mode toggled (no prompt), or turned on with the prompt returned
+// (malloc'd) to send.
+static char *plan_command(const char *arg) {
+    while (*arg == ' ') arg++;
+    if (!code_plan_on() && code_goal_active()) {
+        show_error("A goal is set: clear it (/goal clear) before entering plan mode.");
+        return NULL;
+    }
+    if (!*arg) {
+        bool on = !code_plan_on();
+        code_plan_set(on);
+        if (U->busy) show_status(on ? "Plan mode on: it applies from your next prompt." : "Plan mode off: it applies from your next prompt.");
+        else
+            show_status(on ? "Plan mode on: read-only tools; the agent ends with a plan for you to approve."
+                           : "Plan mode off: every tool is available again.");
+        request_render();
+        return NULL;
+    }
+    code_plan_set(true);
+    request_render();
+    return strdup(arg);
+}
+
+// A plan submitted (submit_plan): shown, then the choice once the run ends.
+
+static void plan_choice(int choice) {
+    char *path = g_plan_path;
+    g_plan_path = NULL;
+    if (choice == 0 && path) {
+        code_plan_set(false);
+        Arena t = {0};
+        start_prompt(code_plan_approved(&t, path));
+        arena_reset(&t);
+    } else show_status("Still in plan mode: type what to change in the plan.");
+    free(path);
+    request_render();
+}
+
+static void plan_ask(void) {
+    static const char *const opts[] = {"Yes, implement it", "No, keep planning"};
+    Buf t = {0};
+    buf_printf(&t, "Approve the plan? (%s)", g_plan_path);
+    cmds_select(t.ptr, opts, COUNT(opts), plan_choice);
+    buf_free(&t);
+}
+
 static void submit(char *text) {
     Str t = str_trim(str(text));
     if (!t.len) return;
@@ -5090,6 +5248,18 @@ static void submit(char *text) {
             new_session();
             free(s);
             return;
+        }
+        // /goal and /plan (a user's prompt template of that name keeps it); the history keeps the
+        // line as typed, the run gets the goal's directive or the plan's prompt
+        bool is_goal = (!strcmp(c, "goal") || !strncmp(c, "goal ", 5)) && !code_prompt_template_exists("goal");
+        bool is_plan = (!strcmp(c, "plan") || !strncmp(c, "plan ", 5)) && !code_prompt_template_exists("plan");
+        if (is_goal || is_plan) {
+            char *run = is_goal ? goal_command(c + 4) : plan_command(c + 4);
+            editor_add_history(U->ed, str(s));
+            free(s);
+            if (!run) return;
+            s = run;
+            goto send;
         }
         if (!strcmp(c, "theme")) {
             open_theme(false);
@@ -5160,6 +5330,7 @@ static void submit(char *text) {
         }
     }
     editor_add_history(U->ed, str(s));
+send:
     if (U->busy) {
         pthread_mutex_lock(&g_mlock);
         vec_push(&g_msgq, ((Queued){strdup(s), !g_follow_up}));

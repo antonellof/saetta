@@ -75,6 +75,8 @@ typedef struct {
     // "Operation aborted" and a running bash command has its process group killed ("Command
     // aborted"). NULL when nothing aborts.
     volatile int *abort;
+    // A mode's instructions (plan mode, code_plan.c): the system prompt's "mode" section, NULL for none.
+    const char *mode_prompt;
     // A running tool's partial result (pi's onUpdate: the bash tool's output so far, at most every
     // 100 ms), or NULL. The value is valid during the call only.
     void (*on_partial)(void *ctx, const JValue *partial);

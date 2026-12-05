@@ -1491,6 +1491,13 @@ static bool enable_skill_commands(Arena *a, const CodeEnv *env) {
 static Arena g_cmd_arena;
 static SlashCmd *g_cmds;
 
+bool code_prompt_template_exists(const char *name) {
+    const CodeResources *res = g_env ? code_resources(g_env) : NULL;
+    for (size_t i = 0; res && i < res->nprompts; i++)
+        if (str_eqz(res->prompts[i].name, name)) return true;
+    return false;
+}
+
 const SlashCmd *code_skill_commands(const SlashCmd *builtin, size_t n, size_t *out_n) {
     const CodeEnv *env = g_env;
     Arena *a = &g_cmd_arena;

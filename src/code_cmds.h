@@ -43,6 +43,9 @@ void cmds_copy(void (*flash)(const char *msg));
 bool cmds_submit(const char *text);
 // A dialog of these commands in place of the editor: it takes the keys and draws there.
 bool cmds_dock_active(void);
+// A choice among options in place of the editor (showExtensionSelector): done gets the option's
+// index, -1 when cancelled.
+void cmds_select(const char *title, const char *const *options, size_t n, void (*done)(int choice));
 void cmds_dock_render(int width, Lines *out);
 void cmds_dock_key(const Key *k);
 // Wake-ups while a dialog waits on a child (/share): true when the screen changed.

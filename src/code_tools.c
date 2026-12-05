@@ -16,6 +16,7 @@
 // U+FFFD), so byte counts match Buffer.byteLength of pi's decoded text.
 #include "code.h"
 #include "code_mcp.h"
+#include "code_plan.h"
 #include "code_subagent.h"
 #include "metal/shim.h"
 
@@ -2777,6 +2778,7 @@ JValue *code_tool_schemas(Arena *a, const char *const *tools, size_t ntools) {
         ptrdiff_t k = tool_index(str(tools[i]));
         if (k >= 0) json_push(a, arr, tool_schema(a, (size_t)k));
         else if (!strcmp(tools[i], SUBAGENT_TOOL) && code_subagent_enabled()) json_push(a, arr, code_subagent_schema(a)); // code_subagent.c
+        else if (!strcmp(tools[i], PLAN_TOOL)) json_push(a, arr, code_plan_schema(a)); // plan mode (code_plan.c)
         else if ((mcp = code_mcp_tool_schema(a, str(tools[i])))) json_push(a, arr, mcp); // an MCP tool (code_mcp.c)
     }
     return arr;

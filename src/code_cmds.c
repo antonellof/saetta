@@ -129,6 +129,8 @@ static void open_select(const char *title, const char *const *options, size_t n,
     G.request_render();
 }
 
+void cmds_select(const char *title, const char *const *options, size_t n, void (*done)(int choice)) { open_select(title, options, n, done); }
+
 static void select_render(int width, Lines *out) {
     border_line(out, width);
     lines_addz(out, "");

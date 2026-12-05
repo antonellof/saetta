@@ -5,6 +5,11 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+### Added
+
+- Saetta Code: `/goal <condition>` keeps the agent working until the condition is met. After each run the model checks the conversation in a separate request (met, not met yet, impossible) and a "not met" starts another run with the reason; the goal's runs may use subagents, at the agent's choice. `/goal` shows it, `/goal clear` stops it.
+- Saetta Code: plan mode. `/plan` (or `/plan <prompt>`) limits a run to read-only tools and a `submit_plan` tool; the plan is shown, saved in `~/.saetta/plans/`, and you approve it (the agent implements it) or keep planning.
+
 ### Changed
 
 - `saetta start` and Saetta Code without a pack named start on the model you used last (recorded in `~/.saetta/last-pack` at each load and `/model` switch), when it is still downloaded and fits this Mac; else Qwen4-35B-A3B when downloaded, else the first that fits as before.

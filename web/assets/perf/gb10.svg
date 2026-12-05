@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="234" viewBox="0 0 960 234" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif"><defs><linearGradient id="g" x1="0" x2="1"><stop offset="0" stop-color="#b26bff"/><stop offset="1" stop-color="#ff8a2b"/></linearGradient><style>.t{font-size:16px;font-weight:600;fill:#c9c9d1}.c{font-size:12px;fill:#8a8a95}.n{font-size:13px;fill:#c9c9d1}.v{font-size:12px;fill:#c9c9d1;font-family:ui-monospace,Menlo,monospace}.f{font-size:11px;fill:#8a8a95}.nw{font-size:13px;font-weight:700;fill:#ffffff}.vw{font-size:12px;font-weight:700;fill:#ffffff;font-family:ui-monospace,Menlo,monospace}.w{font-size:10px;font-weight:700;fill:#ff8a2b;letter-spacing:.06em}.b{font-size:11px;font-weight:700;fill:#ff8a2b}</style></defs><rect width="960" height="234" rx="12" fill="#0d0b12"/>
+<text x="30" y="40" class="t">78K-token prompt</text>
+<text x="30" y="60" class="c">prompt reading, tokens per second</text>
+<rect x="30" y="70" width="114" height="18" rx="4" fill="#ff8a2b" fill-opacity="0.14"/>
+<text x="36" y="83" class="b">↑ higher is better</text>
+<text x="30" y="111" class="nw">Saetta, M5 Max</text>
+<rect x="155" y="100" width="61.2" height="14" rx="2" fill="url(#g)"/>
+<text x="222.2" y="111" class="vw">4,371</text>
+<text x="264.7" y="111" class="w">BEST</text>
+<text x="30" y="139" class="n">GB10, published</text>
+<rect x="155" y="128" width="58.7" height="14" rx="2" fill="#8a8a95"/>
+<text x="219.7" y="139" class="v">4,191</text>
+<text x="335" y="40" class="t">One request</text>
+<text x="335" y="60" class="c">answering, tokens per second</text>
+<rect x="335" y="70" width="114" height="18" rx="4" fill="#ff8a2b" fill-opacity="0.14"/>
+<text x="341" y="83" class="b">↑ higher is better</text>
+<text x="335" y="111" class="nw">Saetta, after 4K</text>
+<rect x="470" y="100" width="58.4" height="14" rx="2" fill="url(#g)"/>
+<text x="534.5" y="111" class="vw">167</text>
+<text x="562.4" y="111" class="w">BEST</text>
+<text x="335" y="139" class="n">Saetta, after 78K</text>
+<rect x="470" y="128" width="50.8" height="14" rx="2" fill="url(#g)"/>
+<text x="526.8" y="139" class="v">145</text>
+<text x="335" y="167" class="n">GB10, published</text>
+<rect x="470" y="156" width="48.6" height="14" rx="2" fill="#8a8a95"/>
+<text x="524.6" y="167" class="v">139</text>
+<text x="640" y="40" class="t">4 requests at once</text>
+<text x="640" y="60" class="c">answering, tokens per second together</text>
+<rect x="640" y="70" width="114" height="18" rx="4" fill="#ff8a2b" fill-opacity="0.14"/>
+<text x="646" y="83" class="b">↑ higher is better</text>
+<text x="640" y="111" class="nw">Saetta 0.41</text>
+<rect x="755" y="100" width="71.0" height="14" rx="2" fill="url(#g)"/>
+<text x="832.0" y="111" class="vw">213</text>
+<text x="859.9" y="111" class="w">BEST</text>
+<text x="640" y="139" class="n">GB10, published</text>
+<rect x="755" y="128" width="65.3" height="14" rx="2" fill="#8a8a95"/>
+<text x="826.3" y="139" class="v">196</text>
+<text x="640" y="167" class="n">Saetta 0.40</text>
+<rect x="755" y="156" width="50.7" height="14" rx="2" fill="#5b5b66"/>
+<text x="811.7" y="167" class="v">152</text>
+<text x="30" y="202" class="f">Qwen4-35B-A3B. Saetta: M5 Max 128 GB, 4-bit MLX pack, MTP draft head, greedy, medians of 3 runs. GB10: a published run on one</text>
+<text x="30" y="220" class="f">NVIDIA GB10 with NVFP4 weights and a DFlash2 draft (136 to 139 tokens/s answering), not measured here; the workloads differ.</text>
+</svg>

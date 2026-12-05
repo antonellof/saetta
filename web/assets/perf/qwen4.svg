@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="290" viewBox="0 0 900 290" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif"><defs><linearGradient id="g" x1="0" x2="1"><stop offset="0" stop-color="#b26bff"/><stop offset="1" stop-color="#ff8a2b"/></linearGradient><style>.t{font-size:16px;font-weight:600;fill:#c9c9d1}.c{font-size:12px;fill:#8a8a95}.n{font-size:13px;fill:#c9c9d1}.v{font-size:12px;fill:#c9c9d1;font-family:ui-monospace,Menlo,monospace}.f{font-size:11px;fill:#8a8a95}.nw{font-size:13px;font-weight:700;fill:#ffffff}.vw{font-size:12px;font-weight:700;fill:#ffffff;font-family:ui-monospace,Menlo,monospace}.w{font-size:10px;font-weight:700;fill:#ff8a2b;letter-spacing:.06em}.b{font-size:11px;font-weight:700;fill:#ff8a2b}</style></defs><rect width="900" height="290" rx="12" fill="#0d0b12"/>
+<text x="30" y="40" class="t">Prompt reading</text>
+<text x="30" y="60" class="c">Qwen4-35B-A3B, tokens per second to the first token</text>
+<rect x="30" y="70" width="114" height="18" rx="4" fill="#ff8a2b" fill-opacity="0.14"/>
+<text x="36" y="83" class="b">↑ higher is better</text>
+<text x="30" y="111" class="n">4K prompt</text>
+<rect x="150" y="100" width="197.2" height="14" rx="2" fill="url(#g)"/>
+<text x="353.2" y="111" class="v">4,287</text>
+<text x="30" y="139" class="n">32K prompt</text>
+<rect x="150" y="128" width="205.6" height="14" rx="2" fill="url(#g)"/>
+<text x="361.6" y="139" class="v">4,470</text>
+<text x="30" y="167" class="n">78K prompt</text>
+<rect x="150" y="156" width="201.1" height="14" rx="2" fill="url(#g)"/>
+<text x="357.1" y="167" class="v">4,371</text>
+<text x="470" y="40" class="t">Answering</text>
+<text x="470" y="60" class="c">Qwen4-35B-A3B, tokens per second</text>
+<rect x="470" y="70" width="114" height="18" rx="4" fill="#ff8a2b" fill-opacity="0.14"/>
+<text x="476" y="83" class="b">↑ higher is better</text>
+<text x="470" y="111" class="n">after 4K</text>
+<rect x="610" y="100" width="125.2" height="14" rx="2" fill="url(#g)"/>
+<text x="741.2" y="111" class="v">167</text>
+<text x="470" y="139" class="n">after 32K</text>
+<rect x="610" y="128" width="121.5" height="14" rx="2" fill="url(#g)"/>
+<text x="737.5" y="139" class="v">162</text>
+<text x="470" y="167" class="n">after 78K</text>
+<rect x="610" y="156" width="108.8" height="14" rx="2" fill="url(#g)"/>
+<text x="724.8" y="167" class="v">145</text>
+<text x="470" y="195" class="n">4 requests, 0.41</text>
+<rect x="610" y="184" width="159.8" height="14" rx="2" fill="url(#g)"/>
+<text x="775.8" y="195" class="v">213</text>
+<text x="470" y="223" class="n">4 requests, 0.40</text>
+<rect x="610" y="212" width="114.0" height="14" rx="2" fill="#5b5b66"/>
+<text x="730.0" y="223" class="v">152</text>
+<text x="30" y="258" class="f">M5 Max 128 GB, mlx-community 4-bit pack, greedy, with the MTP draft head. 4 requests: the four answers' tokens per second together,</text>
+<text x="30" y="276" class="f">over HTTP; 0.41 decodes them in one batch on the GPU, 0.40 served them one after another.</text>
+</svg>

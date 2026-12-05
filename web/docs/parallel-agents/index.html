@@ -46,7 +46,7 @@
     <div class="wrap">
       <a class="brand" href="/">
         <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><path d="M18.5 3 7 18h7.5L12 29l13-16h-7.8z" fill="currentColor"/></svg>
-        Saetta <span class="ver">v0.40.0</span>
+        Saetta <span class="ver">v0.41.0</span>
       </a>
       <nav class="links">
         <button class="icon-btn nav-menu" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav-pages">
@@ -93,7 +93,7 @@
 <div class="code doc-code"><div class="code-head"><span>shell</span><button class="copy" type="button">Copy</button></div><pre><code>saetta start code          <span class="hljs-comment"># terminal 1: loads the model</span>
 saetta start code          <span class="hljs-comment"># terminal 2: uses the model of terminal 1</span></code></pre></div>
 <ul>
-<li>Each session gets its own conversation in the engine (four by default; <code>SAETTA_CONVERSATIONS</code> sets up to eight), so switching between them does not reread their prompts. The engine answers one request at a time, in the order they arrive.</li>
+<li>Each session gets its own conversation in the engine (four by default; <code>SAETTA_CONVERSATIONS</code> sets up to eight), so switching between them does not reread their prompts. The engine reads prompts one at a time, in the order they arrive. With Qwen4-35B-A3B it then decodes up to four requests together in one pass on the GPU (<code>SAETTA_BATCH=0</code> turns this off; <code>SAETTA_BATCH=1</code> turns it on for Qwen3.8-Flash-Next too, untested there); other models answer one request at a time.</li>
 <li>A session started while the first is still loading waits for it. A session that asks for another pack is refused: one model runs at a time.</li>
 <li>A session started while the first is exiting or restarting waits for it, at most 30 seconds; then it names the process to close and stops. What a session that is gone left behind (its process ended, or it no longer holds <code>~/.saetta/run/inproc.lock</code>) is ignored, whatever it said.</li>
 <li>When the first session exits while others still use the model, it keeps serving them until the last one exits (Ctrl-C stops it at once). A session whose model went away loads it itself on its next request, and the sessions started after it use it there.</li>

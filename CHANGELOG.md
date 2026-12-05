@@ -5,6 +5,20 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+## [0.41.0] - 2026-12-05
+
+### Added
+
+- Batched decode: with Qwen4-35B-A3B, requests that arrive together decode in one pass on the GPU, up to 4 (or `SAETTA_CONVERSATIONS` when lower), each with its own sampling, stop strings, grammar and stream, and each drafting a token with the MTP head; a request decoding alone keeps the full speculative decoding. 4 requests at once over HTTP answer at 213 tokens/s together on an M5 Max, where 0.40 answered them one after another at 152, and the fourth's first token comes at 1.3 s instead of 5.6 s. Greedy output is the same as answered alone, except where two tokens are nearly tied. `SAETTA_BATCH=0` turns it off; `SAETTA_BATCH=1` turns it on for Qwen3.8-Flash-Next too, not yet checked there. In-process callers (Saetta Code sessions sharing a model, subagents) go through the same engine path.
+
+### Changed
+
+- `saetta serve` answers each connection on its own thread (up to 32 at once); the engine still reads one prompt at a time. `SAETTA_SERVE_SERIAL=1` keeps the previous one-connection-at-a-time loop.
+
+### Fixed
+
+- Loading a model a second time in the same process no longer crashes (the requantization buffer of the first load was reused).
+
 ## [0.40.0] - 2026-12-05
 
 ### Added

@@ -46,7 +46,7 @@
     <div class="wrap">
       <a class="brand" href="/">
         <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><path d="M18.5 3 7 18h7.5L12 29l13-16h-7.8z" fill="currentColor"/></svg>
-        Saetta <span class="ver">v0.40.0</span>
+        Saetta <span class="ver">v0.41.0</span>
       </a>
       <nav class="links">
         <button class="icon-btn nav-menu" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav-pages">
@@ -98,6 +98,8 @@
 <div class="doc-table"><table><thead><tr><th>variable</th><th>default</th><th>effect</th></tr></thead><tbody><tr><td><code>SAETTA_CTX</code></td><td>32768 (<code>saetta serve</code>), 204800 (<code>saetta start</code>; 1048576 with Qwen4-35B-A3B, Inkling 2 Mini and DeepSeek-V4.1-Flash)</td><td>context in tokens, 1024 to 262144 (Inkling 2 Mini, Qwen4-35B-A3B and DeepSeek-V4.1-Flash 1048576), rounded down to a multiple of 128 (Flash-Next about 35 KB per token, 27B 64 KB)</td></tr>
 <tr><td><code>SAETTA_PORT</code></td><td>8080</td><td>the port <code>saetta start</code> uses</td></tr>
 <tr><td><code>SAETTA_CONVERSATIONS</code></td><td>4</td><td>conversations the server keeps between turns</td></tr>
+<tr><td><code>SAETTA_BATCH</code></td><td>on for Qwen4-35B-A3B</td><td>requests that arrive together decode in one batch, up to 4 (or <code>SAETTA_CONVERSATIONS</code> when lower); <code>0</code> answers them one after another; <code>1</code> turns it on for Qwen3.8-Flash-Next too (untested there)</td></tr>
+<tr><td><code>SAETTA_SERVE_SERIAL</code></td><td>unset</td><td><code>1</code>: <code>saetta serve</code> answers its connections one after another on one thread, as before 0.41</td></tr>
 <tr><td><code>SAETTA_SPEC</code> / <code>SAETTA_MTP</code></td><td>1 / 1</td><td><code>0</code> turns speculative decoding / the MTP head (Inkling: the DSpark drafter) off</td></tr>
 <tr><td><code>SAETTA_DSPARK</code></td><td>unset</td><td>Inkling 2 Mini: <code>1</code> loads the downloaded DSpark drafter (or a path to its <code>mtp.safetensors</code>); off by default</td></tr>
 <tr><td><code>SAETTA_KV_F32</code></td><td>unset</td><td>f32 KV cache</td></tr>

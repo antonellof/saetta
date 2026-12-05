@@ -46,7 +46,7 @@
     <div class="wrap">
       <a class="brand" href="/">
         <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><path d="M18.5 3 7 18h7.5L12 29l13-16h-7.8z" fill="currentColor"/></svg>
-        Saetta <span class="ver">v0.40.0</span>
+        Saetta <span class="ver">v0.41.0</span>
       </a>
       <nav class="links">
         <button class="icon-btn nav-menu" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav-pages">
@@ -133,7 +133,9 @@
 <tr><td><code>--lora-modules name=path ...</code></td><td>LoRA adapters to serve (<a href="/docs/lora/">LoRA adapters</a>)</td></tr>
 <tr><td><code>--default-chat-template-kwargs JSON</code></td><td>template defaults for every request</td></tr>
 <tr><td><code>SAETTA_CTX</code></td><td>context in tokens (32768), 1024 to 262144</td></tr>
-<tr><td><code>SAETTA_CONVERSATIONS</code></td><td>conversations kept between turns (4)</td></tr></tbody></table></div>
+<tr><td><code>SAETTA_CONVERSATIONS</code></td><td>conversations kept between turns (4)</td></tr>
+<tr><td><code>SAETTA_BATCH</code></td><td><code>0</code> answers concurrent requests one after another (default with Qwen4-35B-A3B: batched, below)</td></tr></tbody></table></div>
+<p>Concurrent requests: the server reads each prompt in turn, then, with Qwen4-35B-A3B, decodes up to four requests together in one pass on the GPU, each with its own sampling, stop strings and stream; a fifth waits for a place. A request decoding alone keeps the full speculative decoding; in a batch each request drafts one token with the MTP head. Greedy output is the same as answered alone, except where two tokens are nearly tied (the batch&#39;s arithmetic rounds slightly differently, as speculation&#39;s does). Other models answer one request at a time (<code>SAETTA_BATCH=1</code> batches Qwen3.8-Flash-Next too, untested there).</p>
 <p>All variables are on <a href="/docs/environment/">Environment variables</a>. <code>saetta render request.json</code> prints the prompt a chat request renders to, to check a client&#39;s requests.</p>
       </article>
       <p class="doc-edit"><a href="https://github.com/antonellof/saetta/blob/main/docs/http-api.md" rel="noopener">Edit this page on GitHub</a></p>

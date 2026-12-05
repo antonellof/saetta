@@ -46,7 +46,7 @@
     <div class="wrap">
       <a class="brand" href="/">
         <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><path d="M18.5 3 7 18h7.5L12 29l13-16h-7.8z" fill="currentColor"/></svg>
-        Saetta <span class="ver">v0.40.0</span>
+        Saetta <span class="ver">v0.41.0</span>
       </a>
       <nav class="links">
         <button class="icon-btn nav-menu" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav-pages">
@@ -90,6 +90,11 @@
 <p>Saetta is tuned and measured on an M5 Max with 128 GB. M1 to M4 have half-precision kernels of their own on their GPU cores; they are not measured on real hardware yet (reports welcome).</p>
 <p><img src="/assets/perf/qwen.svg" alt="Qwen3.8 on an M5 Max: prompt reading and answering speed per pack" loading="lazy"></p>
 <p><img src="/assets/perf/resume.svg" alt="Time to the first token: cold 64K and 16K prompts against a follow-up turn" loading="lazy"></p>
+<h2 id="qwen4-35b-a3b-on-an-m5-max"><a class="anchor" href="#qwen4-35b-a3b-on-an-m5-max" aria-hidden="true" tabindex="-1">#</a>Qwen4-35B-A3B on an M5 Max</h2>
+<p><img src="/assets/perf/qwen4.svg" alt="Qwen4-35B-A3B: prompt reading at 4K, 32K and 78K; answering after each, and 4 requests at once" loading="lazy"></p>
+<p>Prompt reading holds its speed from 4K to 78K tokens (4,287 to 4,470 tokens/s); answering with the MTP head goes from 167 tokens/s after a 4K prompt to 145 after 78K. Four requests sent together over HTTP (256-token answers) decode at 213 tokens/s together in 0.41, which decodes them in one batch, against 152 in 0.40, which answered them one after another; the fourth request&#39;s first token comes at 1.3 s instead of 5.6 s. One request alone answers at 194 tokens/s over HTTP.</p>
+<p><img src="/assets/perf/gb10.svg" alt="Saetta on an M5 Max against a published run on an NVIDIA GB10" loading="lazy"></p>
+<p>Against a published run of the same model on one NVIDIA GB10 (NVFP4 weights, a DFlash2 draft; its numbers, not measured here): 4,371 against 4,191 tokens/s reading a 78K prompt, 167 against 136 to 139 tokens/s answering one request, and 213 against 196 tokens/s for 4 requests at once. The workloads differ: theirs is real coding, ours fixed greedy answers.</p>
 <h2 id="saetta-code-as-an-agent"><a class="anchor" href="#saetta-code-as-an-agent" aria-hidden="true" tabindex="-1">#</a>Saetta Code as an agent</h2>
 <p>Measured as seconds for whole tasks on the Coder pack, M5 Max 128 GB, single greedy runs on the same engine (2026-11-29):</p>
 <div class="doc-table"><table><thead><tr><th></th><th style="text-align:right">Saetta Code 0.31</th><th style="text-align:right">pi 1.5.2 on <code>saetta serve</code></th></tr></thead><tbody><tr><td>30 small coding tasks, greedy</td><td style="text-align:right">450.9 s, 30 passed</td><td style="text-align:right">741.7 s, 30 passed</td></tr>
@@ -132,7 +137,7 @@
       <p class="doc-edit"><a href="https://github.com/antonellof/saetta/blob/main/docs/performance.md" rel="noopener">Edit this page on GitHub</a></p>
       <nav class="doc-pager" aria-label="Previous and next"><a class="prev" href="/docs/lora/"><span>Previous</span>LoRA adapters</a><a class="next" href="/docs/integration-eval/"><span>Next</span>Integration evaluation</a></nav>
     </main>
-    <nav class="doc-toc" aria-label="On this page"><p class="ds-title">On this page</p><ul><li class="d2"><a href="#saetta-code-as-an-agent">Saetta Code as an agent</a></li><li class="d2"><a href="#flash-next-on-an-m5-max">Flash-Next on an M5 Max</a></li><li class="d2"><a href="#deepseek-v41-flash-on-an-m5-max">DeepSeek-V4.1-Flash on an M5 Max</a></li><li class="d2"><a href="#ternary-bonsai-25-27b-on-an-m5-max">Ternary Bonsai 2.5 27B on an M5 Max</a></li><li class="d2"><a href="#first-token-against-strata-qwen38-flash-next">First token against Strata, Qwen3.8-Flash-Next</a></li><li class="d2"><a href="#m1-to-m4">M1 to M4</a></li></ul></nav>
+    <nav class="doc-toc" aria-label="On this page"><p class="ds-title">On this page</p><ul><li class="d2"><a href="#qwen4-35b-a3b-on-an-m5-max">Qwen4-35B-A3B on an M5 Max</a></li><li class="d2"><a href="#saetta-code-as-an-agent">Saetta Code as an agent</a></li><li class="d2"><a href="#flash-next-on-an-m5-max">Flash-Next on an M5 Max</a></li><li class="d2"><a href="#deepseek-v41-flash-on-an-m5-max">DeepSeek-V4.1-Flash on an M5 Max</a></li><li class="d2"><a href="#ternary-bonsai-25-27b-on-an-m5-max">Ternary Bonsai 2.5 27B on an M5 Max</a></li><li class="d2"><a href="#first-token-against-strata-qwen38-flash-next">First token against Strata, Qwen3.8-Flash-Next</a></li><li class="d2"><a href="#m1-to-m4">M1 to M4</a></li></ul></nav>
   </div>
   <div class="ds-scrim" hidden></div>
 

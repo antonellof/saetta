@@ -1,14 +1,15 @@
 // Batched decode (model_step_batch, decode lanes) against the same conversations stepped alone
 // (model_step). Needs SAETTA_PACK (a Flash-family pack: Qwen4-35B-A3B, Qwen3.8-Flash-Next or the
-// Coder; skipped for the others): four prompts of different lengths (source files of this repo,
-// one past the indexer's budget and one crossing it while it decodes) are read into four
-// conversations; each one's greedy tokens from model_step are the reference. The lanes are then fed
-// those tokens and every row is checked: the same argmax as model_step (another only at a near-tie,
-// TOL_BATCH_ARGMAX_MARGIN), logits within
-// TOL_BATCH_LOGITS_REL of model_step's. Runs B = 4 together, B = 1 and B = 2, lanes joining while
-// others decode (B = 2, 3, 4, one of them the session itself), a lane leaving back into its session
-// (model_step continues from it), and prints what verification chunks (the kernels the batch rows
-// use) already differ from model_step by, and the median step times of B = 1..4 against model_step.
+// Coder; skipped for the others): four prompts of different lengths (four places in LICENSE, one past
+// the indexer's budget and one crossing it while it decodes) are read into four conversations; each
+// one's greedy tokens from model_step are the reference. The lanes are then fed those tokens (teacher
+// forced, 128 steps) and every row is checked: the same argmax as model_step (another only at a
+// near-tie, TOL_BATCH_ARGMAX_MARGIN), logits within TOL_BATCH_LOGITS_REL of model_step's. Runs B = 4
+// together, B = 1 and B = 2, lanes joining while others decode (B = 2, 3, 4, one of them the session
+// itself), lanes entering after a speculation round (the live state in a speculation slot, as the
+// server joins), a lane leaving back into its session (model_step continues from it), and prints what
+// verification chunks (the kernels the batch rows use) already differ from model_step by, and the
+// median step times of B = 1..4 against model_step (test timing, not a benchmark).
 #include "../gpu.h"
 #include "../model.h"
 #include "../test.h"
@@ -174,15 +175,17 @@ TEST(batch_decode_matches_step) {
     c->active = -1;
     EXPECT_OK(session_create_cap(m, &g, true, CAP, CAP, &c->base));
     // prompts: 23 tokens, 480, 2,030 (crosses the indexer budget of 2,048 at step 18) and 3,100
-    static const char *const files[NCONV] = {"README.md", "src/server.c", "src/model.c", "src/tokenizer.c"};
+    // from LICENSE, which seldom changes (the source files did change the prompts, and so the measured
+    // basis, with every edit), at four places
     static const size_t lens[NCONV] = {23, 480, 2030, 3100};
+    static const size_t at[NCONV] = {0, 6000, 12000, 20000}; // bytes
+    char *lic;
+    size_t lic_len;
+    EXPECT_OK(read_file("LICENSE", 16u << 20, &lic, &lic_len));
     for (int i = 0; i < NCONV; i++) {
-        char *text;
-        size_t len;
-        EXPECT_OK(read_file(files[i], 16u << 20, &text, &len));
+        EXPECT(lic_len > at[i]);
         VecU32 ids = {0};
-        EXPECT_OK(tokenizer_encode_text(&tk, str_n(text, len), &ids));
-        free(text);
+        EXPECT_OK(tokenizer_encode_text(&tk, str_n(lic + at[i], lic_len - at[i]), &ids));
         EXPECT(ids.len >= lens[i]);
         c->plen[i] = lens[i];
         c->prompt[i] = malloc(lens[i] * sizeof(uint32_t));
@@ -190,6 +193,7 @@ TEST(batch_decode_matches_step) {
         vec_free(&ids);
         EXPECT_OK(session_new_conv(c->base, &g, CAP, &c->held[i]));
     }
+    free(lic);
     // the references: each conversation alone, greedy, model_step
     for (int i = 0; i < NCONV; i++) {
         activate(c, i);
@@ -273,6 +277,42 @@ TEST(batch_decode_matches_step) {
             activate(c, i);
             session_lane_leave(lanes[i], c->base);
         }
+    }
+    // joining after a speculation round, as the server joins: each conversation verifies its first
+    // token and three drafts, the last one wrong, so two are accepted and the live recurrent state is
+    // left in a speculation slot (roll); its lane enters from there and the batch goes on from step 3
+    {
+        reset_stats(c);
+        size_t joined = 0;
+        Session *in[NCONV];
+        int which[NCONV];
+        for (int i = 0; i < NCONV; i++) {
+            EXPECT_OK(prefill(c, i));
+            uint32_t d[3] = {c->ref_tok[i][1], c->ref_tok[i][2], (c->ref_tok[i][3] + 1) % (uint32_t)c->vocab};
+            SpecResult sr;
+            EXPECT_OK(model_spec_greedy(m, c->base, c->ref_tok[i][0], d, 3, &sr));
+            if (sr.accepted != 2 || sr.next != c->ref_tok[i][3]) { // a near-tie in the chunk: not this case
+                dbg("batch: after speculation: conversation %d accepted %zu, skipped\n", i, sr.accepted);
+                continue;
+            }
+            session_lane_enter(lanes[joined], c->base);
+            in[joined] = lanes[joined];
+            which[joined++] = i;
+        }
+        EXPECT(joined >= 2);
+        for (size_t k = 3; k < STEPS; k++) {
+            uint32_t toks[NCONV];
+            float *lgs[NCONV];
+            for (size_t j = 0; j < joined; j++) toks[j] = c->ref_tok[which[j]][k];
+            EXPECT_OK(model_step_batch(m, in, joined, toks, lgs));
+            for (size_t j = 0; j < joined; j++) check_row(c, which[j], k, lgs[j], failed_);
+        }
+        for (size_t j = 0; j < joined; j++) {
+            activate(c, which[j]);
+            session_lane_leave(in[j], c->base);
+        }
+        dbg("batch: after speculation (B = %zu): %zu rows, argmax equal on %zu, max logits rel err %.3g, %zu rows past 1e-3\n",
+            joined, c->rows, c->argmax_ok, c->max_err, c->big);
     }
     // timing (not a benchmark): median ms per pass over 64 steps, model_step alone and B = 1..4
     {

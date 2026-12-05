@@ -14,6 +14,9 @@ typedef struct {
     pthread_mutex_t mu;
     pthread_cond_t cv;
     uint64_t next, serving;
+    // copies of next and serving, written under mu, read without it by turns_waiting / turns_idle
+    // (a hint the decode loop checks every token: no lock on that path)
+    _Atomic uint64_t next_a, serving_a;
     bool gone[TURNS_MAX];
 } Turns;
 

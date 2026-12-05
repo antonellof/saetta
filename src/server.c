@@ -456,11 +456,9 @@ static Err route(Engine *e, const uint32_t *ids, size_t nids, int lora, bool inp
                 best = i;
                 goto picked;
             }
-        size_t nbusy = 0;
-        for (size_t i = 0; i < e->n_conv; i++) nbusy += e->busy[i];
         if (e->n_conv < e->max_conv) {
-            // past the memory check when every conversation decodes in the group
-            if (nbusy == e->n_conv || room_for(e, session_conv_bytes(e->s, MIN(CAP0, e->s->max_cap)), 4ull << 30)) {
+            // (group_join leaves a conversation to route to: one outside the group, or room for a new one)
+            if (room_for(e, session_conv_bytes(e->s, MIN(CAP0, e->s->max_cap)), 4ull << 30)) {
                 Conv cv;
                 if (!session_new_conv(e->s, e->g, MIN(CAP0, e->s->max_cap), &cv)) {
                     e->held[e->n_conv] = cv;
@@ -684,13 +682,13 @@ static bool group_join(Engine *e, size_t ci, size_t *slot, QgenPrng *rng) {
             if (!g->mem[i].held) k = i;
     pthread_mutex_unlock(&g->mu);
     if (k == MODEL_BATCH_MAX) return false;
-    Member *m = &g->mem[k];
-    if (!m->lane) { // kept for later members; allocated in the turn
-        Session *lane;
-        if (session_new_lane(e->s, e->g, &lane)) return false;
-        m->lane = lane;
-        m->row = xmalloc(model_info(e->m)->vocab * sizeof(float));
-    }
+    // the request that waits needs a conversation: one outside the group after this one joins, or room
+    // for a new one (route never opens one past the memory check)
+    bool spare = false;
+    for (size_t i = 0; i < e->n_conv && !spare; i++) spare = i != ci && !e->busy[i];
+    if (!spare && !(e->n_conv < e->max_conv && room_for(e, session_conv_bytes(e->s, MIN(CAP0, e->s->max_cap)), 4ull << 30)))
+        return false;
+    Member *m = &g->mem[k]; // its lane and row allocated with the engine
     session_lane_enter(m->lane, e->s);
     e->busy[ci] = true;
     e->live = false;
@@ -3256,6 +3254,22 @@ static Err engine_open(Arena *arena, const char *dir, const char *const *loras, 
     // batched decode: up to the model's lanes, and no more requests than conversations (each one
     // decoding in the group keeps its own)
     e->batch_cap = model_batch_max(m) > 0 && batching_switch() && e->max_conv >= 2 ? MIN(model_batch_max(m), e->max_conv) : 0;
+    // the lanes and logits rows now, not in a decode loop (Qwen4-35B-A3B: about 66 MB of recurrent state
+    // per lane); as many as could be allocated
+    for (size_t k = 0; k < e->batch_cap; k++) {
+        Session *lane;
+        if (session_new_lane(e->s, e->g, &lane)) {
+            e->batch_cap = k >= 2 ? k : 0;
+            if (k == 1) { // one lane batches nothing
+                session_free_lane(e->grp.mem[0].lane);
+                free(e->grp.mem[0].row);
+                e->grp.mem[0] = (Member){0};
+            }
+            break;
+        }
+        e->grp.mem[k].lane = lane;
+        e->grp.mem[k].row = xmalloc(model_info(m)->vocab * sizeof(float));
+    }
     if (e->batch_cap) dbg("saetta: batched decode of up to %zu requests at once\n", e->batch_cap);
     st->ctx = e->s->max_cap;
     e->opened_ns = t0;

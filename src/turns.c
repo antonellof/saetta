@@ -1,6 +1,7 @@
 // Turns (see turns.h).
 #include "turns.h"
 
+#include <stdatomic.h>
 #include <time.h>
 
 void turns_init(Turns *t) {
@@ -12,6 +13,7 @@ void turns_init(Turns *t) {
 uint64_t turns_take(Turns *t) {
     pthread_mutex_lock(&t->mu);
     uint64_t n = t->next++;
+    atomic_store_explicit(&t->next_a, t->next, memory_order_release);
     pthread_mutex_unlock(&t->mu);
     return n;
 }
@@ -44,6 +46,7 @@ static void advance_l(Turns *t) {
         t->gone[t->serving % TURNS_MAX] = false;
         t->serving++;
     }
+    atomic_store_explicit(&t->serving_a, t->serving, memory_order_release);
     pthread_cond_broadcast(&t->cv);
 }
 
@@ -61,15 +64,11 @@ void turns_leave(Turns *t, uint64_t n) {
 }
 
 bool turns_waiting(Turns *t) {
-    pthread_mutex_lock(&t->mu);
-    bool w = t->next > t->serving + 1;
-    pthread_mutex_unlock(&t->mu);
-    return w;
+    uint64_t s = atomic_load_explicit(&t->serving_a, memory_order_acquire);
+    return atomic_load_explicit(&t->next_a, memory_order_acquire) > s + 1;
 }
 
 bool turns_idle(Turns *t) {
-    pthread_mutex_lock(&t->mu);
-    bool idle = t->next == t->serving;
-    pthread_mutex_unlock(&t->mu);
-    return idle;
+    uint64_t s = atomic_load_explicit(&t->serving_a, memory_order_acquire);
+    return atomic_load_explicit(&t->next_a, memory_order_acquire) == s;
 }

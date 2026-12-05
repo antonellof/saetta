@@ -362,3 +362,283 @@ TEST(batch_decode_matches_step) {
     gpu_deinit(&g);
     arena_reset(&arena);
 }
+
+// ---- batched speculation (model_spec_batch) ------------------------------------------------------
+// The four conversations decode greedily in four lanes, each pass drafting one token per lane with
+// the MTP head and verifying every lane's token and draft together (model_spec_batch, then
+// model_spec_batch_pick); a reference session per conversation runs the same tokens and drafts alone
+// (model_spec_verify, a verification chunk, or model_step when the lane had no draft). Each row is
+// checked as in batch_decode_matches_step: logits within TOL_BATCH_LOGITS_REL of the reference's, the
+// reference's own pick equal to the batch's except at a near-tie (TOL_BATCH_ARGMAX_MARGIN; the
+// reference then follows the batch's tokens, so the comparison goes on along one path). After the
+// rounds the lanes leave into the session and model_step continues there and in the references (the
+// state each rollback left). Then prints the timing: median ms per pass and tokens per pass of the
+// speculative batch and of model_step_batch for B = 1..4, and of the solo paths.
+
+#define SPEC_ROUNDS 96
+
+// The reference's token rule: the batch's picks (want: the rows' tokens), checking its own.
+typedef struct {
+    Ctx *c;
+    int conv;
+    size_t round;
+    const float *rows; // the batch's rows
+    const uint32_t *want;
+    size_t k;
+    int bad; // a pick off a near-tie, or logits past the bound
+} RefPick;
+
+static uint32_t ref_pick(void *ctx, const float *row, bool has_draft, uint32_t draft) {
+    (void)has_draft, (void)draft;
+    RefPick *p = ctx;
+    Ctx *c = p->c;
+    const float *brow = p->rows + p->k * c->vocab;
+    double e = rel_err(brow, row, c->vocab);
+    if (e > c->max_err) c->max_err = e;
+    c->rows++;
+    c->big += e > 1e-3;
+    uint32_t w = p->want[p->k], own = model_argmax(row, c->vocab);
+    if (own == w) c->argmax_ok++;
+    else {
+        dbg("batch spec: conversation %d round %zu row %zu: batch %u, alone %u (alone logits %.4f / %.4f)\n", p->conv, p->round, p->k, w,
+            own, row[own], row[w]);
+        if (row[own] - row[w] > TOL_BATCH_ARGMAX_MARGIN) p->bad = 1;
+    }
+    if (e > TOL_BATCH_LOGITS_REL) {
+        dbg("batch spec: conversation %d round %zu row %zu logits rel err %.3g\n", p->conv, p->round, p->k, e);
+        p->bad = 1;
+    }
+    p->k++;
+    return w;
+}
+
+static uint32_t argmax_pick(void *ctx, const float *row, bool has_draft, uint32_t draft) {
+    (void)has_draft, (void)draft;
+    return model_argmax(row, *(const size_t *)ctx);
+}
+
+TEST(batch_spec_matches_solo) {
+    const char *dir = getenv("SAETTA_PACK");
+    if (!dir) SKIP("SAETTA_PACK not set (loads a model)");
+    Arena arena = {0};
+    Pack pack;
+    EXPECT_OK(pack_open(&arena, dir, &pack));
+    const ModelInfo *mi = model_info_for(&arena, &pack);
+    if (!mi || mi->no_serve) SKIP("SAETTA_PACK is not a model with batched decode");
+    Gpu g;
+    EXPECT_OK(gpu_init(&arena, &pack, &g));
+    Model *m;
+    EXPECT_OK(model_load(&arena, &pack, &g, &m));
+    if (model_batch_max(m) < MODEL_BATCH_MAX || !model_has_mtp(m)) {
+        gpu_deinit(&g);
+        SKIP("SAETTA_PACK's model has no batched decode or no MTP head");
+    }
+    Tokenizer tk;
+    EXPECT_OK(tokenizer_load(&arena, dir, &tk));
+    Ctx *c = calloc(1, sizeof *c);
+    c->m = m;
+    c->g = &g;
+    c->vocab = model_info(m)->vocab;
+    c->active = -1;
+    EXPECT_OK(session_create_cap(m, &g, true, CAP, CAP, &c->base));
+    // the prompts of batch_decode_matches_step (LICENSE at four places)
+    static const size_t lens[NCONV] = {23, 480, 2030, 3100};
+    static const size_t at[NCONV] = {0, 6000, 12000, 20000}; // bytes
+    char *lic;
+    size_t lic_len;
+    EXPECT_OK(read_file("LICENSE", 16u << 20, &lic, &lic_len));
+    Session *ref[NCONV];
+    for (int i = 0; i < NCONV; i++) {
+        EXPECT(lic_len > at[i]);
+        VecU32 ids = {0};
+        EXPECT_OK(tokenizer_encode_text(&tk, str_n(lic + at[i], lic_len - at[i]), &ids));
+        EXPECT(ids.len >= lens[i]);
+        c->plen[i] = lens[i];
+        c->prompt[i] = malloc(lens[i] * sizeof(uint32_t));
+        memcpy(c->prompt[i], ids.ptr, lens[i] * sizeof(uint32_t));
+        vec_free(&ids);
+        EXPECT_OK(session_new_conv(c->base, &g, CAP, &c->held[i]));
+        EXPECT_OK(session_create_cap(m, &g, true, CAP, CAP, &ref[i]));
+    }
+    free(lic);
+    Session *lanes[NCONV];
+    for (int i = 0; i < NCONV; i++) EXPECT_OK(session_new_lane(c->base, &g, &lanes[i]));
+    // the references and the lanes from the prompts
+    uint32_t x[NCONV], first[NCONV];
+    for (int i = 0; i < NCONV; i++) {
+        float *lg;
+        EXPECT_OK(model_prefill(m, ref[i], c->prompt[i], c->plen[i], NULL, &lg));
+        x[i] = first[i] = model_argmax(lg, c->vocab);
+        EXPECT_OK(prefill(c, i));
+        session_lane_enter(lanes[i], c->base); // right after its prompt: the MTP rows are its own
+    }
+    reset_stats(c);
+    float *rows = malloc((size_t)NCONV * (1 + MODEL_LANE_DRAFTS) * c->vocab * sizeof(float));
+    size_t drafted = 0, accepted = 0, plain = 0, emitted = 0;
+    bool want[NCONV] = {true, true, true, true};
+    for (size_t round = 0; round < SPEC_ROUNDS; round++) {
+        uint32_t drafts[NCONV];
+        size_t nd[NCONV];
+        float *lg[NCONV];
+        EXPECT_OK(model_spec_batch(m, lanes, NCONV, x, want, drafts, nd, lg));
+        for (int i = 0; i < NCONV; i++)
+            memcpy(rows + (size_t)i * (1 + MODEL_LANE_DRAFTS) * c->vocab, lg[i], (1 + nd[i]) * c->vocab * sizeof(float));
+        for (int i = 0; i < NCONV; i++) {
+            const float *br = rows + (size_t)i * (1 + MODEL_LANE_DRAFTS) * c->vocab;
+            SpecResult sr;
+            EXPECT_OK(model_spec_batch_pick(m, lanes[i], br, argmax_pick, &c->vocab, &sr));
+            uint32_t want_t[1 + MODEL_LANE_DRAFTS];
+            for (size_t k = 0; k < sr.accepted; k++) want_t[k] = drafts[i];
+            want_t[sr.accepted] = sr.next;
+            RefPick rp = {c, i, round, br, want_t, 0, 0};
+            if (nd[i]) {
+                SpecResult rr;
+                EXPECT_OK(model_spec_verify(m, ref[i], x[i], &drafts[i], 1, ref_pick, &rp, &rr));
+                EXPECT_EQ(rr.accepted, sr.accepted);
+                drafted++;
+                accepted += sr.accepted;
+            } else {
+                float *rl;
+                EXPECT_OK(model_step(m, ref[i], x[i], &rl));
+                (void)ref_pick(&rp, rl, false, 0);
+                plain++;
+            }
+            EXPECT(!rp.bad);
+            EXPECT_EQ(lanes[i]->pos, ref[i]->pos);
+            emitted += sr.accepted + 1;
+            x[i] = sr.next;
+        }
+    }
+    dbg("batch spec: B = 4, %d rounds: %zu drafted, %zu accepted (%.1f%%), %zu plain rows, %zu tokens (%.2f per pass); %zu rows "
+        "checked, the reference's pick equal on %zu, max logits rel err %.3g, %zu rows past 1e-3\n",
+        SPEC_ROUNDS, drafted, accepted, drafted ? 100.0 * (double)accepted / (double)drafted : 0.0, plain, emitted,
+        (double)emitted / SPEC_ROUNDS, c->rows, c->argmax_ok, c->max_err, c->big);
+    EXPECT(drafted > 0);
+    // the lanes leave; model_step continues in the session and in each reference
+    reset_stats(c);
+    for (int i = 0; i < NCONV; i++) {
+        activate(c, i);
+        session_lane_leave(lanes[i], c->base);
+        EXPECT_EQ(c->base->pos, ref[i]->pos);
+        uint32_t t = x[i];
+        for (size_t k = 0; k < 16; k++) {
+            float *lg, *rl;
+            EXPECT_OK(model_step(m, c->base, t, &lg));
+            float *keep = rows; // the session's row, before the reference's step overwrites the buffer
+            memcpy(keep, lg, c->vocab * sizeof(float));
+            EXPECT_OK(model_step(m, ref[i], t, &rl));
+            uint32_t w = model_argmax(keep, c->vocab);
+            RefPick rp = {c, i, SPEC_ROUNDS + k, keep, &w, 0, 0};
+            (void)ref_pick(&rp, rl, false, 0);
+            EXPECT(!rp.bad);
+            t = w;
+        }
+    }
+    dbg("batch spec: model_step after the lanes left: %zu rows, the reference's pick equal on %zu, max logits rel err %.3g\n", c->rows,
+        c->argmax_ok, c->max_err);
+    // timing (not a benchmark): median ms per pass over NT passes (the speculative batch: its draft
+    // pass and its verification pass), tokens per pass, B = 1..4
+    {
+        enum { NT = 64 };
+        double t[NT], tk_spec[MODEL_BATCH_MAX + 1], med_spec[MODEL_BATCH_MAX + 1], med_plain[MODEL_BATCH_MAX + 1];
+        double solo_ms[2], solo_tok = 0;
+        // solo: model_step, and the server's MTP round at depth 1 (model_draft_mtp, model_spec_greedy)
+        {
+            EXPECT_OK(prefill(c, 0));
+            float *lg;
+            uint32_t tok = first[0];
+            for (size_t k = 0; k < NT; k++) {
+                double t0 = now_ms();
+                EXPECT_OK(model_step(m, c->base, tok, &lg));
+                t[k] = now_ms() - t0;
+                tok = model_argmax(lg, c->vocab);
+            }
+            solo_ms[0] = median(t, NT);
+            EXPECT_OK(prefill(c, 0));
+            tok = first[0];
+            size_t ntok = 0;
+            for (size_t k = 0; k < NT; k++) {
+                double t0 = now_ms();
+                uint32_t d;
+                size_t ndd;
+                EXPECT_OK(model_draft_mtp(m, c->base, tok, 1, &d, &ndd));
+                SpecResult sr = {0, 0};
+                if (ndd) EXPECT_OK(model_spec_greedy(m, c->base, tok, &d, 1, &sr));
+                else {
+                    EXPECT_OK(model_step(m, c->base, tok, &lg));
+                    sr.next = model_argmax(lg, c->vocab);
+                }
+                t[k] = now_ms() - t0;
+                ntok += sr.accepted + 1;
+                tok = sr.next;
+            }
+            solo_ms[1] = median(t, NT);
+            solo_tok = (double)ntok / NT;
+        }
+        for (size_t B = 1; B <= MODEL_BATCH_MAX; B++) {
+            uint32_t toks[MODEL_BATCH_MAX];
+            float *lgs[MODEL_BATCH_MAX];
+            // plain
+            for (size_t j = 0; j < B; j++) {
+                EXPECT_OK(prefill(c, (int)j));
+                session_lane_enter(lanes[j], c->base);
+                toks[j] = first[j];
+            }
+            for (size_t k = 0; k < NT; k++) {
+                double t0 = now_ms();
+                EXPECT_OK(model_step_batch(m, lanes, B, toks, lgs));
+                t[k] = now_ms() - t0;
+                for (size_t j = 0; j < B; j++) toks[j] = model_argmax(lgs[j], c->vocab);
+            }
+            med_plain[B] = median(t, NT);
+            for (size_t j = 0; j < B; j++) {
+                activate(c, (int)j);
+                session_lane_leave(lanes[j], c->base);
+            }
+            // speculative
+            for (size_t j = 0; j < B; j++) {
+                EXPECT_OK(prefill(c, (int)j));
+                session_lane_enter(lanes[j], c->base);
+                toks[j] = first[j];
+            }
+            size_t ntok = 0;
+            for (size_t k = 0; k < NT; k++) {
+                uint32_t drafts[MODEL_BATCH_MAX];
+                size_t nd[MODEL_BATCH_MAX];
+                double t0 = now_ms();
+                EXPECT_OK(model_spec_batch(m, lanes, B, toks, want, drafts, nd, lgs));
+                for (size_t j = 0; j < B; j++) {
+                    SpecResult sr;
+                    EXPECT_OK(model_spec_batch_pick(m, lanes[j], lgs[j], argmax_pick, &c->vocab, &sr));
+                    ntok += sr.accepted + 1;
+                    toks[j] = sr.next;
+                }
+                t[k] = now_ms() - t0;
+            }
+            med_spec[B] = median(t, NT);
+            tk_spec[B] = (double)ntok / NT;
+            for (size_t j = 0; j < B; j++) {
+                activate(c, (int)j);
+                session_lane_leave(lanes[j], c->base);
+            }
+        }
+        dbg("batch spec: timing (median of %d passes; prompts of 23 / 480 / 2,030 / 3,100 tokens):\n", NT);
+        dbg("batch spec:   solo model_step       %7.2f ms/pass  1.00 tok/pass  %7.1f tok/s\n", solo_ms[0], 1e3 / solo_ms[0]);
+        dbg("batch spec:   solo MTP depth 1      %7.2f ms/pass  %4.2f tok/pass  %7.1f tok/s\n", solo_ms[1], solo_tok,
+            1e3 * solo_tok / solo_ms[1]);
+        for (size_t B = 1; B <= MODEL_BATCH_MAX; B++) {
+            dbg("batch spec:   B = %zu plain          %7.2f ms/pass  %4.2f tok/pass  %7.1f tok/s together\n", B, med_plain[B], (double)B,
+                1e3 * (double)B / med_plain[B]);
+            dbg("batch spec:   B = %zu speculative    %7.2f ms/pass  %4.2f tok/pass  %7.1f tok/s together\n", B, med_spec[B], tk_spec[B],
+                1e3 * tk_spec[B] / med_spec[B]);
+        }
+    }
+    for (int i = 0; i < NCONV; i++) {
+        session_free_lane(lanes[i]);
+        free(c->prompt[i]);
+    }
+    free(rows);
+    free(c);
+    gpu_deinit(&g);
+    arena_reset(&arena);
+}

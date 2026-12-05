@@ -97,6 +97,13 @@ int sx_dispatch_sync(sx_device *d, sx_pipeline *p, const sx_arg *args, size_t na
 // encoded, each seeing the writes of the ones before (Metal hazard tracking).
 typedef struct sx_cmd sx_cmd;
 sx_cmd *sx_cmd_begin(sx_device *d);
+// The same with a concurrent encoder: dispatches still run in the order encoded (a buffer barrier
+// before each), except within a stretch (sx_cmd_par_begin .. sx_cmd_par_end), whose dispatches may
+// run at the same time: they must not read or write what another of them writes. The stretch's
+// first dispatch waits for the ones before it, the dispatch after the stretch for all of them.
+sx_cmd *sx_cmd_begin_par(sx_device *d);
+void sx_cmd_par_begin(sx_cmd *c);
+void sx_cmd_par_end(sx_cmd *c);
 // Encodes groups_x * groups_y threadgroups of `threads` threads.
 void sx_cmd_dispatch(sx_cmd *c, sx_pipeline *p, const sx_arg *args, size_t nargs,
                      size_t groups_x, size_t groups_y, size_t threads);

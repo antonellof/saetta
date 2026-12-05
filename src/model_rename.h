@@ -58,6 +58,8 @@
 #define session_lane_enter MR_CAT(ARCH_PFX, session_lane_enter)
 #define session_lane_leave MR_CAT(ARCH_PFX, session_lane_leave)
 #define session_free_lane MR_CAT(ARCH_PFX, session_free_lane)
+#define model_spec_batch MR_CAT(ARCH_PFX, model_spec_batch)
+#define model_spec_batch_pick MR_CAT(ARCH_PFX, model_spec_batch_pick)
 
 Err model_load(Arena *a, const Pack *pack, Gpu *g, Model **out);
 size_t model_check_pack(Arena *a, const Pack *pack, FILE *out);
@@ -110,6 +112,9 @@ Err session_new_lane(const Session *base, Gpu *g, Session **out);
 void session_lane_enter(Session *lane, const Session *src);
 void session_lane_leave(Session *lane, Session *dst);
 void session_free_lane(Session *lane);
+Err model_spec_batch(Model *m, Session *const *lanes, size_t B, const uint32_t *toks, const bool *want, uint32_t *drafts,
+                     size_t *nd, float **logits);
+Err model_spec_batch_pick(Model *m, Session *lane, const float *rows, SpecPick pick, void *ctx, SpecResult *out);
 
 #define MODEL_ARCH_TABLE(...) { .info = __VA_ARGS__, MODEL_ARCH_FIELDS_ }
 // The same with the batched decode entries (model.h model_step_batch and the lanes).
@@ -120,6 +125,8 @@ void session_free_lane(Session *lane);
       .s_lane_enter = session_lane_enter, \
       .s_lane_leave = session_lane_leave, \
       .s_free_lane = session_free_lane, \
+      .spec_batch = model_spec_batch, \
+      .spec_batch_pick = model_spec_batch_pick, \
     }
 #define MODEL_ARCH_FIELDS_ \
       .load = model_load, \

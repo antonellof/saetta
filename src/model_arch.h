@@ -60,6 +60,9 @@ struct ModelArch {
     void (*s_lane_enter)(Session *lane, const Session *src);
     void (*s_lane_leave)(Session *lane, Session *dst);
     void (*s_free_lane)(Session *lane);
+    Err (*spec_batch)(Model *m, Session *const *lanes, size_t B, const uint32_t *toks, const bool *want, uint32_t *drafts,
+                      size_t *nd, float **logits);
+    Err (*spec_batch_pick)(Model *m, Session *lane, const float *rows, SpecPick pick, void *ctx, SpecResult *out);
 };
 
 extern const ModelArch flash_arch, qwen4_35b_arch, dense_arch, dsv4_arch, dsv41_arch, inkling_arch, ornith35b_arch, ornith122b_arch,

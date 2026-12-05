@@ -48,6 +48,9 @@
 
 // Chunks of at most MODEL_SMALL tokens use the decode-style kernels.
 #define MODEL_SMALL 8
+// Drafts a decode lane verifies per batched speculative pass (model_spec_batch): its speculation
+// slots and MTP rows are sized for it.
+#define MODEL_LANE_DRAFTS 1
 // The fewest tokens a prefill chunk that ends or starts at a checkpoint keeps: a prompt chunk of 10
 // or more computes bitwise what the same tokens read inside a longer chunk compute (src/test/ahead.c
 // ahead_chunk_boundaries_bitwise), a shorter one runs the decode-style kernels.
@@ -193,8 +196,17 @@ struct Session {
     size_t chunk_pos0, chunk_t;
     // A decode lane (session_new_lane): its own recurrent state and score row, the RoPE table of
     // the session it was made from, and the conversation buffers (kv, ixk, bk, cap) of the session
-    // it entered from (session_lane_enter), held until it leaves. Steps only in model_step_batch.
+    // it entered from (session_lane_enter), held until it leaves. Steps only in model_step_batch
+    // and model_spec_batch.
     bool lane;
+    // A lane's MTP rows: the trunk streams of its last pass's rows ([1 + MODEL_LANE_DRAFTS][HCW];
+    // a session's are in the model's buffer); NULL without an MTP head.
+    sx_buffer *hid;
+    // A lane's last batched speculative pass (model_spec_batch): its token and drafts and the
+    // n-gram history before it, which model_spec_batch_pick rolls back to.
+    uint32_t bt_toks[1 + MODEL_LANE_DRAFTS];
+    uint32_t bt_prev[2];
+    size_t bt_since;
 };
 // ---- Model -------------------------------------------------------------------------------
 
@@ -236,8 +248,8 @@ size_t model_batch_max(const Model *m);
 // residuals, experts and the LM head over the B rows at once (the kernels of a verification
 // chunk), the recurrent and attention cores per lane on its own state and conversation buffers.
 // logits[b] gets row b ([vocab], valid until the next call of any pass); each lane's pos advances
-// by 1. A session's MTP history is dropped (mtp_ok false: the head drafts again after its next
-// prompt chunk). Errors: "ContextFull" (some lane at its capacity; nothing runs), "GpuFailed",
+// by 1. A lane keeps its MTP history (its MTP rows: the head drafts in model_spec_batch); a
+// session's is dropped (mtp_ok false: the head drafts again after its next prompt chunk). Errors: "ContextFull" (some lane at its capacity; nothing runs), "GpuFailed",
 // "NotImplemented" (model_batch_max 0).
 Err model_step_batch(Model *m, Session *const *lanes, size_t B, const uint32_t *toks, float **logits);
 
@@ -298,6 +310,25 @@ Err model_spec_verify(Model *m, Session *s, uint32_t x, const uint32_t *drafts, 
 // there with the trunk's true streams; the last row gives draft 1. Each further draft feeds
 // the head's own stream and the previous draft. *nd gets the number of drafts (0 without a head).
 Err model_draft_mtp(Model *m, Session *s, uint32_t x, size_t k, uint32_t *out, size_t *nd);
+
+// Batched speculative step: the MTP head drafts one token for each lane b with want[b] whose head
+// history is ready (a lane, not a session; its MTP rows from its last pass), all of them in one pass;
+// then one pass verifies every lane's token toks[b] followed by its draft, if any: lane b's rows
+// are consecutive (1 + nd[b] of them, at most MODEL_BATCH_MAX * (1 + MODEL_LANE_DRAFTS) <= SMALL
+// rows in all), the weight ops run once over all rows, the recurrent and attention cores per lane
+// over its own rows (saving the state after each row in the lane's speculation slots, as a
+// verification chunk). On return nd[b] is 0 or 1, drafts[b] the draft when 1, logits[b] lane b's
+// rows ([1 + nd[b]][vocab], valid until the next pass of any kind); each lane's pos advances by
+// 1 + nd[b] as though every draft were accepted: a lane with a draft must go through
+// model_spec_batch_pick before its next pass. Errors as model_step_batch.
+Err model_spec_batch(Model *m, Session *const *lanes, size_t B, const uint32_t *toks, const bool *want, uint32_t *drafts,
+                     size_t *nd, float **logits);
+// Acceptance for one lane of the last model_spec_batch, from its rows (logits[b] or a copy): the
+// longest prefix of its drafts that pick returns (as model_spec_verify), the recurrent state rolled
+// back to just after the accepted tokens (host only: no pass runs, so it may run on any thread
+// while no pass uses the lane). *out: the drafts accepted and the token after them. A lane without
+// drafts gets {0, pick(row 0, false, 0)} and nothing changes.
+Err model_spec_batch_pick(Model *m, Session *lane, const float *rows, SpecPick pick, void *ctx, SpecResult *out);
 
 // LoRA adapters applied at run time: Qwen3.8-27B (attention and MLP projections) and Inkling 2
 // Mini (the attention's q, k, v, o projections); the other models return "LoraUnsupported" or
@@ -464,20 +495,23 @@ void session_push_history(Session *s, uint32_t token);
 // Back to an empty context, keeping the allocations.
 void session_reset(Session *s);
 
-// Decode lanes (model_step_batch). A lane holds a conversation's recurrent state (GDN state, conv
-// and n-gram history: Flash-Next 118 MB, Qwen4-35B-A3B 66 MB), position, n-gram tokens and a score
-// row (4 bytes per BLOCK tokens of base's max_cap); no KV of its own, no speculation slots, no
-// restore points. Errors: "AllocFailed", "NotImplemented" (model_batch_max 0).
+// Decode lanes (model_step_batch, model_spec_batch). A lane holds a conversation's recurrent state
+// (GDN state, conv and n-gram history: Flash-Next 118 MB, Qwen4-35B-A3B 66 MB), speculation slots for
+// MODEL_LANE_DRAFTS drafts (the GDN state for each draft, conv and n-gram history for each row:
+// Qwen4-35B-A3B 69 MB at one draft), its MTP rows, position, n-gram tokens and a score row per row
+// (4 bytes per BLOCK tokens of base's max_cap); no KV of its own, no restore points. Errors:
+// "AllocFailed", "NotImplemented" (model_batch_max 0).
 Err session_new_lane(const Session *base, Gpu *g, Session **out);
 // Moves the live conversation of src into lane (empty): copies src's live recurrent state, its
-// position and n-gram history, and holds src's conversation buffers (KV, indexer and block keys,
+// position and n-gram history, its last MODEL_LANE_DRAFTS + 1 MTP rows when src's last pass (no pass of
+// another session since) left them, and holds src's conversation buffers (KV, indexer and block keys,
 // retained). Until session_lane_leave, those buffers belong to the lane: src must not run that
 // conversation, grow or shrink it (session_grow, session_conv_shrink), or reuse it for another
 // conversation; swapping it out (session_swap_conv) and running another conversation in src is fine.
 void session_lane_enter(Session *lane, const Session *src);
 // Moves the lane's conversation back into dst, whose active conversation buffers must be the ones the
-// lane holds (die otherwise): the recurrent state, position and n-gram history; the lane is empty
-// again. dst's restore points and checkpoints stay (below its old position, as after model_step).
+// lane holds (die otherwise): the live recurrent state (a rollback included), position, n-gram
+// history and MTP rows (into the model's buffer: dst drafts from them); the lane is empty again. dst's restore points and checkpoints stay (below its old position, as after model_step).
 void session_lane_leave(Session *lane, Session *dst);
 // Releases an empty lane (or one whose conversation is dropped) and its buffers.
 void session_free_lane(Session *lane);

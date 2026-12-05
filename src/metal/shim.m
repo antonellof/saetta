@@ -262,6 +262,10 @@ struct sx_cmd {
     void *enc;  // id<MTLComputeCommandEncoder>, retained
     int unfit;  // a dispatch did not fit its pipeline (not encoded); finish and wait fail
     char unfit_msg[256];
+    // sx_cmd_begin_par: a concurrent encoder with a buffer barrier before every dispatch but those
+    // of a stretch after its first (par: in a stretch; par_first: its first dispatch is next)
+    int conc, par, par_first;
+    size_t ndisp;
 };
 
 // A dispatch whose threadgroup exceeds the pipeline's limit is not encoded (Metal would skip it
@@ -295,10 +299,36 @@ sx_cmd *sx_cmd_begin(sx_device *d) {
     return c;
 }
 
+sx_cmd *sx_cmd_begin_par(sx_device *d) {
+    id<MTLCommandQueue> q = (__bridge id<MTLCommandQueue>)d->queue;
+    id<MTLCommandBuffer> cb = [q commandBufferWithUnretainedReferences];
+    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
+    sx_cmd *c = calloc(1, sizeof *c);
+    c->cb = (void *)CFBridgingRetain(cb);
+    c->enc = (void *)CFBridgingRetain(enc);
+    c->conc = 1;
+    return c;
+}
+
+void sx_cmd_par_begin(sx_cmd *c) {
+    c->par = 1;
+    c->par_first = 1;
+}
+void sx_cmd_par_end(sx_cmd *c) { c->par = 0; }
+
+// Before a dispatch of a concurrent command buffer: the barrier that orders it after the ones before.
+static void cmd_order(sx_cmd *c, id<MTLComputeCommandEncoder> enc) {
+    if (!c->conc) return;
+    if (c->ndisp > 0 && (!c->par || c->par_first)) [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+    c->par_first = 0;
+    c->ndisp++;
+}
+
 void sx_cmd_dispatch(sx_cmd *c, sx_pipeline *p, const sx_arg *args, size_t nargs,
                      size_t groups_x, size_t groups_y, size_t threads) {
     if (cmd_unfit(c, p, threads)) return;
     id<MTLComputeCommandEncoder> enc = (__bridge id<MTLComputeCommandEncoder>)c->enc;
+    cmd_order(c, enc);
     [enc setComputePipelineState:(__bridge id<MTLComputePipelineState>)(void *)p];
     for (size_t i = 0; i < nargs; i++) {
         if (args[i].buffer)
@@ -402,6 +432,7 @@ void sx_cmd_dispatch3(sx_cmd *c, sx_pipeline *p, const sx_arg *args, size_t narg
                       size_t groups_x, size_t groups_y, size_t groups_z, size_t threads) {
     if (cmd_unfit(c, p, threads)) return;
     id<MTLComputeCommandEncoder> enc = (__bridge id<MTLComputeCommandEncoder>)c->enc;
+    cmd_order(c, enc);
     [enc setComputePipelineState:(__bridge id<MTLComputePipelineState>)(void *)p];
     for (size_t i = 0; i < nargs; i++) {
         if (args[i].buffer)
@@ -416,6 +447,7 @@ void sx_cmd_dispatch_indirect(sx_cmd *c, sx_pipeline *p, const sx_arg *args, siz
                               size_t threads) {
     if (cmd_unfit(c, p, threads)) return;
     id<MTLComputeCommandEncoder> enc = (__bridge id<MTLComputeCommandEncoder>)c->enc;
+    cmd_order(c, enc);
     [enc setComputePipelineState:(__bridge id<MTLComputePipelineState>)(void *)p];
     for (size_t i = 0; i < nargs; i++) {
         if (args[i].buffer)
@@ -488,8 +520,10 @@ static void cmd_end_encoder(sx_cmd *c) {
 
 static void cmd_open_encoder(sx_cmd *c) {
     id<MTLCommandBuffer> cb = (__bridge id<MTLCommandBuffer>)c->cb;
-    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeSerial];
+    id<MTLComputeCommandEncoder> enc =
+        [cb computeCommandEncoderWithDispatchType:c->conc ? MTLDispatchTypeConcurrent : MTLDispatchTypeSerial];
     c->enc = (void *)CFBridgingRetain(enc);
+    c->ndisp = 0; // a new encoder starts after the old one's work
 }
 
 void sx_cmd_signal(sx_cmd *c, sx_event *e, uint64_t v) {

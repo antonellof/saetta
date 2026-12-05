@@ -165,6 +165,7 @@ typedef enum { XS_DECODE, XS_ROWS, XS_TILES } XsKind;
 typedef struct {
     Model *m;
     sx_cmd *cmd;
+    bool par; // cmd from sx_cmd_begin_par (batched passes: per-lane stretches run concurrently)
     bool failed;
     XSvc xs[MODEL_MAX_XSVC]; // stops encoded in cmd, in order
     uint32_t nxs;
@@ -223,6 +224,7 @@ struct Model {
     sx_buffer *mtp_hid;    // [CH + 1][HCW] trunk streams before the mixer, rows paired with the next tokens
     sx_buffer *mtp_chain;  // [HCW] the head's own stream, fed to the next draft step
     sx_buffer *mtp_logits; // [vocab]
+    sx_buffer *mtp_blogits; // [MODEL_BATCH_MAX][vocab], the batched drafts (model_spec_batch)
     // Prefill inputs of a chunk, prepared on the host (by a thread for the next chunk while
     // the GPU runs the current one): [CH][H] embeddings, then [CH][ple_embed_dim] n-gram rows.
     sx_buffer *stage[2];

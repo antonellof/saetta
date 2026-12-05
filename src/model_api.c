@@ -152,6 +152,15 @@ Err model_step_batch(Model *m, Session *const *lanes, size_t B, const uint32_t *
     const ModelArch *A = arch_of(m);
     return A->step_batch ? A->step_batch(m, lanes, B, toks, logits) : "NotImplemented";
 }
+Err model_spec_batch(Model *m, Session *const *lanes, size_t B, const uint32_t *toks, const bool *want, uint32_t *drafts,
+                     size_t *nd, float **logits) {
+    const ModelArch *A = arch_of(m);
+    return A->spec_batch ? A->spec_batch(m, lanes, B, toks, want, drafts, nd, logits) : "NotImplemented";
+}
+Err model_spec_batch_pick(Model *m, Session *lane, const float *rows, SpecPick pick, void *ctx, SpecResult *out) {
+    const ModelArch *A = arch_of(m);
+    return A->spec_batch_pick ? A->spec_batch_pick(m, lane, rows, pick, ctx, out) : "NotImplemented";
+}
 Err model_prefill(Model *m, Session *s, const uint32_t *tokens, size_t n, sx_buffer *trace, float **logits) {
     return arch_of(m)->prefill(m, s, tokens, n, trace, logits);
 }

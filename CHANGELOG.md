@@ -5,6 +5,8 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+## [0.40.0] - 2026-12-05
+
 ### Added
 
 - Saetta Code: `/goal <condition>` keeps the agent working until the condition is met. After each run the model checks the conversation in a separate request (met, not met yet, impossible) and a "not met" starts another run with the reason; the goal's runs may use subagents, at the agent's choice. `/goal` shows it, `/goal clear` stops it.

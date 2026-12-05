@@ -46,7 +46,7 @@
     <div class="wrap">
       <a class="brand" href="/">
         <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><path d="M18.5 3 7 18h7.5L12 29l13-16h-7.8z" fill="currentColor"/></svg>
-        Saetta <span class="ver">v0.39.0</span>
+        Saetta <span class="ver">v0.40.0</span>
       </a>
       <nav class="links">
         <button class="icon-btn nav-menu" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav-pages">
@@ -122,10 +122,26 @@
 <tr><td><code>/reload</code></td><td>reload keybindings, skills, themes and context files</td></tr>
 <tr><td><code>/mcp</code></td><td>manage MCP servers: sign in, reconnect, enable or disable, change exposure</td></tr>
 <tr><td><code>/monitor</code></td><td>show the engine&#39;s live statistics</td></tr>
+<tr><td><code>/goal</code></td><td>keep the agent working toward a condition until it is met; see <a href="#goals">Goals</a></td></tr>
+<tr><td><code>/plan</code></td><td>plan mode: read-only tools, and the agent ends with a plan for you to approve; see <a href="#plan-mode">Plan mode</a></td></tr>
 <tr><td><code>/changelog</code></td><td>show the release notes</td></tr>
 <tr><td><code>/hotkeys</code></td><td>show all keyboard shortcuts</td></tr>
 <tr><td><code>/quit</code></td><td>quit Saetta Code</td></tr></tbody></table></div>
 <p>Skills add one command each, <code>/skill:name</code>; see <a href="/docs/context-and-skills/">Context and skills</a>.</p>
+<h2 id="goals"><a class="anchor" href="#goals" aria-hidden="true" tabindex="-1">#</a>Goals</h2>
+<p><code>/goal &lt;condition&gt;</code> sets a goal and starts working on it at once, with the condition as the instruction (up to 4,000 characters). After each run the same model reads the conversation, in a request that continues the session&#39;s own (so the engine reads only the question) and that is not kept in the session, and answers whether the goal is met, not met yet, or impossible, with a reason. Not met yet: the reason goes back to the agent and another run starts. Met or impossible: the goal is cleared, with a line saying so. Since the check reads only the conversation, name something it can see, such as <code>make test passes</code> rather than <code>the code is correct</code>; a limit can be part of the condition (<code>or stop after 10 runs</code>).</p>
+<p>While a goal is set the footer shows <code>goal</code>, and the agent may hand independent parts of the work to subagents (the <code>subagent</code> tool is offered for the goal&#39;s runs even without <code>--subagents</code>, unless <code>--no-tools</code>; the agent decides whether to use it). Plan mode and a goal do not mix: clear one before starting the other.</p>
+<p>The loop stops, with the goal kept, when you press Esc, when the check fails three times in a row, and after three runs in a row without a tool call; your next prompt resumes it. A run that ends in an error clears it.</p>
+<div class="doc-table"><table><thead><tr><th>command</th><th>what it does</th></tr></thead><tbody><tr><td><code>/goal &lt;condition&gt;</code></td><td>set the goal (replacing any other) and start</td></tr>
+<tr><td><code>/goal</code></td><td>show the goal, how long it has run, the runs checked and the last reason</td></tr>
+<tr><td><code>/goal clear</code></td><td>clear it (also <code>stop</code>, <code>off</code>, <code>reset</code>, <code>none</code>, <code>cancel</code>); <code>/new</code> clears it too</td></tr></tbody></table></div>
+<h2 id="plan-mode"><a class="anchor" href="#plan-mode" aria-hidden="true" tabindex="-1">#</a>Plan mode</h2>
+<p><code>/plan</code> turns plan mode on or off; <code>/plan &lt;prompt&gt;</code> turns it on and sends the prompt. In plan mode a run offers only the read-only tools (read, grep, find, ls, and subagent when it is on, whose children get the same set) and <code>submit_plan</code>; bash, edit, write and MCP tools are left out, so nothing can change. The footer shows <code>plan</code>. The agent studies the code and calls <code>submit_plan</code> with its plan, which is shown and saved in <code>~/.saetta/plans/</code>. You then choose:</p>
+<ul>
+<li><strong>Yes, implement it</strong>: plan mode ends and the agent implements the plan with every tool.</li>
+<li><strong>No, keep planning</strong>: plan mode stays on; type what to change.</li>
+</ul>
+<p>Turning plan mode on or off while the agent is busy applies from your next prompt. A prompt template of your own named <code>plan</code> or <code>goal</code> keeps its command.</p>
 <h2 id="keys"><a class="anchor" href="#keys" aria-hidden="true" tabindex="-1">#</a>Keys</h2>
 <p>This is the list <code>/hotkeys</code> shows, with pi&#39;s default bindings on macOS.</p>
 <h3 id="navigation"><a class="anchor" href="#navigation" aria-hidden="true" tabindex="-1">#</a>Navigation</h3>
@@ -169,7 +185,7 @@
       <p class="doc-edit"><a href="https://github.com/antonellof/saetta/blob/main/docs/interactive-mode.md" rel="noopener">Edit this page on GitHub</a></p>
       <nav class="doc-pager" aria-label="Previous and next"><a class="prev" href="/docs/saetta-code/"><span>Previous</span>Overview</a><a class="next" href="/docs/sessions/"><span>Next</span>Sessions</a></nav>
     </main>
-    <nav class="doc-toc" aria-label="On this page"><p class="ds-title">On this page</p><ul><li class="d2"><a href="#the-editor">The editor</a></li><li class="d2"><a href="#commands">Commands</a></li><li class="d2"><a href="#keys">Keys</a></li><li class="d3"><a href="#navigation">Navigation</a></li><li class="d3"><a href="#editing">Editing</a></li><li class="d3"><a href="#other">Other</a></li><li class="d2"><a href="#fullscreen">Fullscreen</a></li></ul></nav>
+    <nav class="doc-toc" aria-label="On this page"><p class="ds-title">On this page</p><ul><li class="d2"><a href="#the-editor">The editor</a></li><li class="d2"><a href="#commands">Commands</a></li><li class="d2"><a href="#goals">Goals</a></li><li class="d2"><a href="#plan-mode">Plan mode</a></li><li class="d2"><a href="#keys">Keys</a></li><li class="d3"><a href="#navigation">Navigation</a></li><li class="d3"><a href="#editing">Editing</a></li><li class="d3"><a href="#other">Other</a></li><li class="d2"><a href="#fullscreen">Fullscreen</a></li></ul></nav>
   </div>
   <div class="ds-scrim" hidden></div>
 

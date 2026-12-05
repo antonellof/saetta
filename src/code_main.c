@@ -215,8 +215,8 @@ static Err parse_args(Arena *a, const char *const *v, size_t n, Args *o) {
                    "  --approve, -a            trust this project for the session (--no-approve, -na: do not)\n"
                    "  --pack P                 run the model in this process (a download name such as coder, or a\n"
                    "                           folder): no server, no HTTP; the requests are the same\n"
-                   "  --ctx N                  with --pack: the context in tokens (default 204800, Qwen4 1048576, as\n"
-                   "                           saetta start; less when this Mac's memory holds less)\n"
+                   "  --ctx N                  with --pack: the context in tokens (default 204800, 1048576 for the\n"
+                   "                           1M models, as saetta start; less when this Mac's memory holds less)\n"
                    "  --lora-modules name=path [name=path ...]   with --pack: LoRA adapters loaded with the model, as\n"
                    "                           saetta serve takes them (path: a folder, a download name such as 27b-pi,\n"
                    "                           or org/repo under ~/Models; also name=path,name=path; --lora name=path);\n"
@@ -2860,6 +2860,7 @@ static Err open_engine(Arena *a, Run *r, const char *arg, const char *ctx, bool 
         return err;
     }
     dbg("saetta code: %s loaded in process in %llu ms\n", dir, (unsigned long long)((now_ns() - t0) / 1000000));
+    download_note_last(a, dir); // the pack saetta start and Saetta Code pick next time none is named
     // conversation state on the SSD (~/.saetta/state; SAETTA_STATE=0 turns it off): a resumed
     // session reads it instead of its history
     const char *sv = getenv("SAETTA_STATE");

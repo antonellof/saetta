@@ -32,7 +32,7 @@ cd ~/src/my-project && saetta start code          # downloads the model that fit
 saetta download coder && saetta start code --pack coder         # or name a pack
 ```
 
-By memory it picks `qwen4-35b` (Qwen4-35B-A3B, 31 GB, context up to 1M tokens) from 48 GB, `27b-turbo` (20 GB) from 36 GB, `27b-4bit` (16 GB) from 32 GB. Inside the agent, `/model` downloads and switches packs. Needs macOS 26 or later. Docs: [saetta.dev/docs](https://saetta.dev/docs/).
+By memory it picks `qwen4-35b` (Qwen4-35B-A3B, 32 GB, context up to 1M tokens) from 48 GB, `27b-turbo` (20 GB) from 36 GB, `27b-4bit` (16 GB) from 32 GB; later runs start on the model you used last. Inside the agent, `/model` downloads and switches packs. Needs macOS 26 or later. Docs: [saetta.dev/docs](https://saetta.dev/docs/).
 
 <p align="center">
   <img src="docs/assets/tour.gif" width="900" alt="A tour of Saetta: Saetta, the coding agent with the model inside; 1.6 times faster than pi on the same model, 1.8 times faster with the model inside the agent than over HTTP, 3.5 times less memory than mlx-lm; the same agent session against mlx-lm, llama.cpp and Strata, Saetta first in each; /monitor; install in one line">

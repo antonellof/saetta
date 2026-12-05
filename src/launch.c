@@ -579,6 +579,7 @@ static Err session(Arena *a, Session *ss, Agent agent, const char *pack_arg, uin
             *code = 1;
             return OK;
         }
+        download_note_last(a, dir); // the pack picked next time none is named (download_preferred)
         // Saetta Code without a server: the model runs inside it (saetta code --pack), with the
         // configuration and sessions `saetta start pi` uses, and the adapters loaded with it
         if (agent == AGENT_CODE) return code_in_process(a, dir, ctx, extra, n_extra, code);
@@ -779,8 +780,6 @@ static Err run_in(Arena *a, const char *const *args, size_t n, int *code) {
                 inkling = strstr(cfg, "\"inkling2_loop_text\"") != NULL;
                 qwen4 = strstr(cfg, "\"qwen4_moe_text\"") != NULL;
                 if (qwen4) model_ids_dir(a, dir, &moe35_id, &moe35_name);
-                // Qwen4-35B-A3B asks for its full 1M by default (download_default_ctx)
-                if (qwen4 && !ctx_set) ctx = (uint32_t)SESSION_CTX_QWEN4_MAX;
                 if (strstr(cfg, "\"qwen3_5_moe_text\"") != NULL) model_ids_dir(a, dir, &moe35_id, &moe35_name);
                 free(cfg);
             } else if (model_ids_dir(a, dir, &moe35_id, &moe35_name)) {
@@ -795,6 +794,9 @@ static Err run_in(Arena *a, const char *const *args, size_t n, int *code) {
                            : dsv41 ? SESSION_CTX_DSV41_MAX
                            : qwen4 ? SESSION_CTX_QWEN4_MAX
                                    : SESSION_CTX_QWEN_MAX;
+    // the 1M models (Qwen4-35B-A3B, Inkling 2 Mini, DeepSeek-V4.1-Flash) ask for all of it unless
+    // --ctx or SAETTA_CTX says otherwise (download_default_ctx); the server lowers it to memory
+    if (!ctx_set && ctx_max > SESSION_CTX_QWEN_MAX) ctx = (uint32_t)ctx_max;
     ctx -= ctx % SESSION_CTX_ALIGN;
     if (ctx < SESSION_CTX_MIN || ctx > ctx_max) {
         dbg("saetta: --ctx / SAETTA_CTX wants %d to %zu tokens\n", SESSION_CTX_MIN, ctx_max);

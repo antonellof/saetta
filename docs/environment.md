@@ -19,7 +19,7 @@
 
 | variable | default | effect |
 |---|---|---|
-| `SAETTA_CTX` | 32768 (`saetta serve`), 204800 (`saetta start`; 1048576 with Qwen4-35B-A3B) | context in tokens, 1024 to 262144 (Inkling 2 Mini, Qwen4-35B-A3B and DeepSeek-V4.1-Flash 1048576), rounded down to a multiple of 128 (Flash-Next about 35 KB per token, 27B 64 KB) |
+| `SAETTA_CTX` | 32768 (`saetta serve`), 204800 (`saetta start`; 1048576 with Qwen4-35B-A3B, Inkling 2 Mini and DeepSeek-V4.1-Flash) | context in tokens, 1024 to 262144 (Inkling 2 Mini, Qwen4-35B-A3B and DeepSeek-V4.1-Flash 1048576), rounded down to a multiple of 128 (Flash-Next about 35 KB per token, 27B 64 KB) |
 | `SAETTA_PORT` | 8080 | the port `saetta start` uses |
 | `SAETTA_CONVERSATIONS` | 4 | conversations the server keeps between turns |
 | `SAETTA_SPEC` / `SAETTA_MTP` | 1 / 1 | `0` turns speculative decoding / the MTP head (Inkling: the DSpark drafter) off |

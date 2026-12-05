@@ -1087,10 +1087,28 @@ void download_model_of(Arena *a, const char *dir, const char **id, const char **
     *name = mi ? mi->name : NULL;
 }
 
+static const char *last_pack_path(Arena *a) {
+    const char *home = getenv("HOME");
+    return home ? path_join(a, path_join(a, home, ".saetta"), "last-pack") : NULL;
+}
+
+void download_note_last(Arena *a, const char *dir) {
+    const char *p = last_pack_path(a);
+    if (!p || !dir || !dir[0]) return;
+    (void)mkdir_p(path_join(a, getenv("HOME"), ".saetta"));
+    (void)write_file(p, dir, strlen(dir));
+}
+
 const DownloadPack *download_preferred(Arena *a, bool *any_out) {
     const uint64_t ram = fit_ram_bytes();
-    const DownloadPack *first = NULL, *q4 = NULL;
+    const DownloadPack *first = NULL, *q4 = NULL, *last = NULL;
     bool any = false;
+    // the last pack loaded, as its folder
+    char *lp = NULL;
+    size_t ll = 0;
+    const char *lpath = last_pack_path(a);
+    if (lpath && read_file(lpath, 4096, &lp, &ll)) lp = NULL;
+    Str lastdir = lp ? str_trim(str_n(lp, ll)) : (Str){0};
     for (size_t i = 0; i < download_npacks(); i++) {
         const DownloadPack *p = &download_packs[i];
         if (p->min_ram_gb == 0) continue; // adapters, Inkling's drafter
@@ -1100,14 +1118,18 @@ const DownloadPack *download_preferred(Arena *a, bool *any_out) {
         if (ram && ((uint64_t)p->min_ram_gb << 30) > ram) continue;
         if (!first) first = p;
         if (!strcmp(p->name, "qwen4-35b")) q4 = p;
+        if (lastdir.len && str_eqz(lastdir, dir)) last = p;
     }
+    free(lp);
     if (any_out) *any_out = any;
-    return q4 ? q4 : first;
+    return last ? last : q4 ? q4 : first;
 }
 
 uint32_t download_default_ctx(Arena *a, const char *dir) {
+    // the models with a 1M context (Qwen4-35B-A3B, Inkling 2 Mini, DeepSeek-V4.1-Flash) ask for all
+    // of it; the 256K ones keep SESSION_CTX_START
     const ModelInfo *mi = dir ? model_info_dir(a, dir) : NULL;
-    return (uint32_t)(mi && mi->chat == CHAT_QWEN4 ? SESSION_CTX_QWEN4_MAX : SESSION_CTX_START);
+    return (uint32_t)(mi && mi->max_positions > SESSION_CTX_QWEN_MAX ? MIN(mi->max_positions, (size_t)UINT32_MAX) : SESSION_CTX_START);
 }
 
 const char *download_lora_error(Err e) {

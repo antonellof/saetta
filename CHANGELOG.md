@@ -5,6 +5,11 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+### Changed
+
+- `saetta start` and Saetta Code without a pack named start on the model you used last (recorded in `~/.saetta/last-pack` at each load and `/model` switch), when it is still downloaded and fits this Mac; else Qwen4-35B-A3B when downloaded, else the first that fits as before.
+- Inkling 2 Mini and DeepSeek-V4.1-Flash ask for their full 1M-token context by default too, as Qwen4-35B-A3B does; the server lowers it to what this Mac's memory holds.
+
 ## [0.39.0] - 2026-12-04
 
 ### Added

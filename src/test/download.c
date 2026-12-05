@@ -151,3 +151,58 @@ TEST(lora_adapters_found) {
     free(keep);
     arena_reset(&a);
 }
+
+// The pack used when none is named (download_preferred): the last pack loaded when it is
+// downloaded and fits, else qwen4-35b, else the first downloaded pack that fits (table order).
+static char *saved_env(const char *k) {
+    const char *v = getenv(k);
+    return v ? strdup(v) : NULL;
+}
+static void restore_env(const char *k, char *v) {
+    if (v) setenv(k, v, 1), free(v);
+    else unsetenv(k);
+}
+
+TEST(download_preferred_order) {
+    Arena a = {0};
+    char *home = saved_env("HOME"), *models = saved_env("SAETTA_MODELS"), *ram = saved_env("SAETTA_RAM_GB");
+    char *root = tmp_models(&a);
+    EXPECT(root != NULL);
+    setenv("HOME", root, 1);
+    setenv("SAETTA_MODELS", path_join(&a, root, "models"), 1);
+    setenv("SAETTA_RAM_GB", "128", 1);
+    char *coder, *q4, *b27;
+    EXPECT_OK(download_pack_dir(&a, download_find("coder"), &coder));
+    EXPECT_OK(download_pack_dir(&a, download_find("qwen4-35b"), &q4));
+    EXPECT_OK(download_pack_dir(&a, download_find("27b-4bit"), &b27));
+    bool any = true;
+    EXPECT(download_preferred(&a, &any) == NULL);
+    EXPECT(!any);
+    const char *dirs[] = {coder, q4, b27};
+    for (size_t i = 0; i < COUNT(dirs); i++) {
+        mkdir_p(dirs[i]);
+        (void)write_file(path_join(&a, dirs[i], "config.json"), "{}", 2);
+    }
+    // no record: qwen4-35b ahead of coder (first in table order)
+    EXPECT(download_preferred(&a, &any) == download_find("qwen4-35b"));
+    EXPECT(any);
+    // the last pack loaded wins while it fits
+    download_note_last(&a, b27);
+    EXPECT(download_preferred(&a, NULL) == download_find("27b-4bit"));
+    download_note_last(&a, coder);
+    EXPECT(download_preferred(&a, NULL) == download_find("coder"));
+    // too big for this Mac (coder needs 96 GB): qwen4-35b again
+    setenv("SAETTA_RAM_GB", "64", 1);
+    EXPECT(download_preferred(&a, NULL) == download_find("qwen4-35b"));
+    // below qwen4-35b's 48 GB: table order among what fits
+    setenv("SAETTA_RAM_GB", "36", 1);
+    EXPECT(download_preferred(&a, NULL) == download_find("27b-4bit"));
+    // a record that names no pack here is ignored
+    download_note_last(&a, "/nowhere");
+    setenv("SAETTA_RAM_GB", "128", 1);
+    EXPECT(download_preferred(&a, NULL) == download_find("qwen4-35b"));
+    restore_env("HOME", home);
+    restore_env("SAETTA_MODELS", models);
+    restore_env("SAETTA_RAM_GB", ram);
+    arena_reset(&a);
+}

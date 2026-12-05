@@ -8,7 +8,7 @@ A pack is a model folder Saetta runs. `saetta download <name>` fetches one at a 
 
 A pack that cannot run on this Mac is refused, and the context shrinks to what memory holds: about 37K tokens with `27b-4bit` on 32 GB. `SAETTA_IGNORE_MEMORY=1` skips the memory checks.
 
-When no pack is named, `saetta start` uses `qwen4-35b` when it is downloaded and fits this Mac, else the first downloaded pack that fits, in this order: coder, full, then the 27B packs. With `qwen4-35b` it asks for a 1M-token context (204,800 for the other packs; `--ctx` or `SAETTA_CTX` sets another), and the server lowers it to what this Mac's memory holds.
+When no pack is named, `saetta start` (and Saetta Code) uses the pack you loaded last, when it is still downloaded and fits this Mac; else `qwen4-35b` when it is downloaded and fits; else the first downloaded pack that fits, in this order: coder, full, then the 27B packs. The models with a 1M-token context (`qwen4-35b`, `inkling`, `deepseek-v41-coder`) ask for all of it, the others for 204,800 (`--ctx` or `SAETTA_CTX` sets another), and the server lowers it to what this Mac's memory holds: on a 48 GB Mac about 262K tokens with `qwen4-35b` and 271K with `inkling`.
 
 ## The packs
 

@@ -18,8 +18,8 @@ enum { SESSION_CTX_DEFAULT = 32768, SESSION_CTX_ALIGN = 128, SESSION_CTX_MIN = 1
 // DeepSeek-V4.1-Flash's context_length (config_dsv41.h): the same for a DeepSeek-V4.1 pack.
 #define SESSION_CTX_DSV41_MAX ((size_t)1048576)
 // The context `saetta start` and Saetta Code ask for when --ctx and SAETTA_CTX are not given
-// (download_default_ctx): Qwen4-35B-A3B its full 1M, every other model 204800; the server lowers it
-// to what this Mac's memory holds.
+// (download_default_ctx): the 1M models (Qwen4-35B-A3B, Inkling 2 Mini, DeepSeek-V4.1-Flash) their
+// full context, the others 204800; the server lowers it to what this Mac's memory holds.
 #define SESSION_CTX_START ((size_t)204800)
 // Bound on a request's max_tokens (any context is smaller).
 #define SESSION_CTX_MAX ((size_t)1 << 30)

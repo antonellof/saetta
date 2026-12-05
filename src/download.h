@@ -100,14 +100,19 @@ bool download_lora_base_fits(const char *base, const char *model_id);
 const char *download_lora_check(Arena *a, const char *dir, const char *model_id);
 // The model of the pack in dir (model.h ModelInfo id and name), NULLs for an unknown one.
 void download_model_of(Arena *a, const char *dir, const char **id, const char **name);
-// The context saetta start and Saetta Code ask for with the pack in dir when none is given:
-// SESSION_CTX_QWEN4_MAX for Qwen4-35B-A3B, else SESSION_CTX_START (src/ctxlimits.h).
+// The context saetta start and Saetta Code ask for with the pack in dir when none is given: the
+// model's whole context when it is above 256K (Qwen4-35B-A3B, Inkling 2 Mini, DeepSeek-V4.1-Flash:
+// 1M), else SESSION_CTX_START (src/ctxlimits.h).
 uint32_t download_default_ctx(Arena *a, const char *dir);
-// The downloaded pack used when none is named (saetta start, Saetta Code's first run): qwen4-35b
-// when it is downloaded and fits this Mac's memory, else the first downloaded pack that fits, in
-// table order (coder, full, then the 27B packs); NULL when none. *any_out (may be NULL): whether
+// The downloaded pack used when none is named (saetta start, Saetta Code's first run): the last
+// pack loaded (download_note_last) when it is downloaded and fits this Mac's memory, else qwen4-35b
+// when it is, else the first downloaded pack that fits, in table order (coder, full, then the 27B
+// packs); NULL when none. *any_out (may be NULL): whether
 // any pack is downloaded at all, fitting or not.
 const DownloadPack *download_preferred(Arena *a, bool *any_out);
+// Records dir as the last pack loaded (~/.saetta/last-pack: saetta start and Saetta Code, at each
+// load and /model switch), for download_preferred. Best effort: errors are ignored.
+void download_note_last(Arena *a, const char *dir);
 // What a failed model_lora_load means, a sentence (NULL for an error that is not the adapter's).
 const char *download_lora_error(Err e);
 

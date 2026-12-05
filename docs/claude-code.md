@@ -32,7 +32,7 @@ Your `~/.claude/settings.json` is not edited. Saetta passes these as environment
 | `ANTHROPIC_BASE_URL` | `http://127.0.0.1:<port>` | requests go to Saetta |
 | `ANTHROPIC_AUTH_TOKEN` | `saetta` | any token works; this one needs no login or approval |
 | `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU,FABLE}_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL` | the model id (`qwen3.8-flash-next` or `qwen3.8-27b`) | every model tier and every subagent uses Saetta |
-| `CLAUDE_CODE_MAX_CONTEXT_TOKENS` | the server's context (204800 by default, 1048576 with Qwen4-35B-A3B, less when this Mac's memory holds less) | Claude Code would otherwise assume a larger window and compact too late |
+| `CLAUDE_CODE_MAX_CONTEXT_TOKENS` | the server's context (204800 by default, 1048576 with the 1M models: Qwen4-35B-A3B, Inkling 2 Mini, DeepSeek-V4.1-Flash; less when this Mac's memory holds less) | Claude Code would otherwise assume a larger window and compact too late |
 | `CLAUDE_CODE_MAX_OUTPUT_TOKENS` | 32000 | |
 | `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `DISABLE_TELEMETRY`, `DISABLE_AUTOUPDATER` | 1 | no telemetry, update checks or feature-flag fetches |
 | `CLAUDE_CODE_DISABLE_TERMINAL_TITLE` | 1 | no extra model request to title the session |

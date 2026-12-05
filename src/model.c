@@ -250,6 +250,7 @@ static Err load_residual(Arena *a, const Pack *pack, Params *P, const char *p, b
 static Err lin(Arena *a, const Pack *pack, const char *p, const char *name, Linear *out);
 static Err vec(Arena *a, const Pack *pack, Params *P, const char *p, const char *name, Vec *out);
 static Err rq_lin(Arena *arena, const Pack *pack, Gpu *g, const char *name, uint32_t bits, Linear *out);
+static void rq_reset(void);
 static Err load_mtp(Arena *arena, const Pack *pack, Gpu *g, Params *P, Mtp *mt);
 static Err qn_load(Model *m);
 static Err load_ple(Arena *a, const Pack *pack, Params *P, const char *p, size_t ple_index, Ple *L);
@@ -272,6 +273,7 @@ static_assert(sizeof(Pipes) == NPIPES * sizeof(sx_pipeline *));
 static bool quant_fast(Quant q) { return (q.bits == 4 && q.group_size == 32) || (q.bits == 8 && q.group_size == 64); }
 
 Err model_load(Arena *arena, const Pack *pack, Gpu *g, Model **out) {
+    rq_reset();
     Pipes pipes;
     sx_pipeline **pp = (sx_pipeline **)&pipes;
     for (size_t i = 0; i < NPIPES; i++) TRY(gpu_pipeline(g, kernel_src, pipe_kernels[i], &pp[i]));
@@ -3494,6 +3496,8 @@ static struct {
     size_t len;
     uint64_t at;
 } rq_cur;
+// A new model's requantized weights go in a buffer of its own Gpu (the last load's is not its own).
+static void rq_reset(void) { rq_cur = (typeof(rq_cur)){0}; }
 
 // name as a Linear: the pack's own quantized tensor when it has one (.scales present), else
 // its BF16 matrix quantized here to bits (group 64 for 8-bit, 32 for 4-bit).

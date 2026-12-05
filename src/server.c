@@ -14,6 +14,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -2525,13 +2526,20 @@ static Err whoami(Engine *e, Conn *c, Req *h) {
     return json_respond(c, h, 200, str(body));
 }
 
+// guard: saetta serve's connection (HTTP_REQUEST_DEADLINE_MS for its request; http_guard on the
+// socket when guard_fd, which watches one socket: the serial accept loop's); else a shared one.
+static Err connection_at(Engine *e, int fd, bool guard, bool guard_fd, void (*authed)(void *), void *actx);
 static Err connection(Engine *e, int fd, bool guard, void (*authed)(void *), void *actx) {
+    return connection_at(e, fd, guard, guard, authed, actx);
+}
+
+static Err connection_at(Engine *e, int fd, bool guard, bool guard_fd, void (*authed)(void *), void *actx) {
     Conn *c = xmalloc(sizeof(Conn));
     conn_init(c, fd);
     // a shared connection (no guard) has 5 s for its head: until its token is checked it holds
     // nothing, and a slow one is dropped soon
     c->deadline_ns = now_ns() + (uint64_t)(guard ? HTTP_REQUEST_DEADLINE_MS : 5000u) * 1000000ull;
-    if (guard) http_guard_attach(fd);
+    if (guard_fd) http_guard_attach(fd);
     Err ret = OK;
     Req h;
     Err he = http_receive_head(c, &h);
@@ -2655,9 +2663,88 @@ static Err connection(Engine *e, int fd, bool guard, void (*authed)(void *), voi
     // one request per connection (connection: close): agent sessions sharing the server
     // take turns, and an idle keep-alive connection of one never holds up the others
 done:
-    if (guard) http_guard_detach();
+    if (guard_fd) http_guard_detach();
     free(c);
     return ret;
+}
+
+// saetta serve's connections, each on a thread of its own (the engine's turns order their requests,
+// as for in-process callers), at most SERVE_CONNS at once; SAETTA_SERVE_SERIAL=1 answers them one
+// after another on the accept loop, as before batched decode.
+#define SERVE_CONNS 32
+static pthread_mutex_t serve_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t serve_cv = PTHREAD_COND_INITIALIZER;
+static size_t serve_live;
+static uint64_t serve_last_ns; // when the last connection thread ended (under serve_mu)
+
+typedef struct {
+    Engine *e;
+    int fd;
+} ServeConn;
+
+static void *serve_conn_main(void *arg) {
+    ServeConn sc = *(ServeConn *)arg;
+    free(arg);
+    // http_guard watches the serial loop's one socket: a threaded one bounds its blocked calls by
+    // socket timeouts instead (the guard's limits; a blocked send fails as WriteFailed), so a client
+    // that stops reading its stream cannot hold its request, or a decode group, forever
+    struct timeval rt = {30, 0}, wt = {60, 0};
+    setsockopt(sc.fd, SOL_SOCKET, SO_RCVTIMEO, &rt, sizeof rt);
+    setsockopt(sc.fd, SOL_SOCKET, SO_SNDTIMEO, &wt, sizeof wt);
+    Err err = connection_at(sc.e, sc.fd, true, false, NULL, NULL);
+    if (err) dbg("connection: %s\n", err);
+    close(sc.fd);
+    pthread_mutex_lock(&serve_mu);
+    serve_live -= 1;
+    serve_last_ns = now_ns();
+    pthread_cond_broadcast(&serve_cv);
+    pthread_mutex_unlock(&serve_mu);
+    return NULL;
+}
+
+static bool serve_serial(void) {
+    const char *v = getenv("SAETTA_SERVE_SERIAL");
+    return v && v[0] && strcmp(v, "0") != 0;
+}
+
+// Answers fd on a thread (false: none could start; the caller answers it).
+static bool serve_spawn(Engine *e, int fd) {
+    pthread_mutex_lock(&serve_mu);
+    while (serve_live >= SERVE_CONNS) pthread_cond_wait(&serve_cv, &serve_mu);
+    serve_live += 1;
+    pthread_mutex_unlock(&serve_mu);
+    ServeConn *sc = xmalloc(sizeof *sc);
+    *sc = (ServeConn){e, fd};
+    pthread_t th;
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(&at, 8u << 20); // the request path's arenas and buffers are on the heap; 8 MB as the main thread
+    bool ok = pthread_create(&th, &at, serve_conn_main, sc) == 0;
+    pthread_attr_destroy(&at);
+    if (!ok) {
+        free(sc);
+        pthread_mutex_lock(&serve_mu);
+        serve_live -= 1;
+        pthread_cond_broadcast(&serve_cv);
+        pthread_mutex_unlock(&serve_mu);
+    }
+    return ok;
+}
+
+// No connection thread is live, and none ended within idle_ns of now (the idle save's condition).
+static bool serve_idle(uint64_t idle_ns) {
+    pthread_mutex_lock(&serve_mu);
+    bool idle = serve_live == 0 && now_ns() - serve_last_ns >= idle_ns;
+    pthread_mutex_unlock(&serve_mu);
+    return idle;
+}
+
+// Waits for the connection threads to end (the stop's state save comes after).
+static void serve_join_all(void) {
+    pthread_mutex_lock(&serve_mu);
+    while (serve_live > 0) pthread_cond_wait(&serve_cv, &serve_mu);
+    pthread_mutex_unlock(&serve_mu);
 }
 
 static const char *basename_of(Arena *a, const char *dir) {
@@ -3312,7 +3399,7 @@ Err server_serve(Arena *arena, const char *dir, uint16_t port, const char *const
         int pr = poll(&pf, 1, 1000);
         if (pr <= 0) {
             if (pr < 0 && errno != EINTR) dbg("poll: %s\n", err_errno(errno));
-            if (!serve_stop && idle_ns && now_ns() - last >= idle_ns && server_engine_idle_save(e))
+            if (!serve_stop && idle_ns && now_ns() - last >= idle_ns && serve_idle(idle_ns) && server_engine_idle_save(e))
                 dbg("state: saved the conversation left at a tool call (idle)\n");
             continue;
         }
@@ -3323,12 +3410,15 @@ Err server_serve(Arena *arena, const char *dir, uint16_t port, const char *const
         }
         fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK); // accept passes the listener's on
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
-        Err err = connection(e, fd, true, NULL, NULL);
-        if (err) dbg("connection: %s\n", err);
-        close(fd);
+        if (serve_serial() || !serve_spawn(e, fd)) {
+            Err err = connection(e, fd, true, NULL, NULL);
+            if (err) dbg("connection: %s\n", err);
+            close(fd);
+        }
         last = now_ns();
     }
     close(ls);
+    serve_join_all();
     if (e->store) {
         uint64_t ts = now_ns();
         (void)server_engine_idle_save(e);

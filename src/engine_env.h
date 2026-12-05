@@ -45,6 +45,7 @@ static const char *const engine_env_other[] = {
     "SAETTA_ROOM_GB", // the memory conversations may take, an experiment (server.c room_for)
     "SAETTA_EXPERIMENTAL", // which download entries are listed (download.c)
     "SAETTA_STATE", "SAETTA_STATE_IDLE", "SAETTA_STATE_EXIT_S", // saetta serve's saves (server.c)
+    "SAETTA_SERVE_SERIAL", // saetta serve's connections on the accept loop, not a thread each (server.c)
     "SAETTA_MTP_FULL",
     "SAETTA_QGEN_EXPERTS",
     "SAETTA_BONSAI_BENCH", // qgen-bench: one Bonsai part

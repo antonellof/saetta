@@ -680,11 +680,14 @@ static bool group_join(Engine *e, size_t ci, size_t *slot, QgenPrng *rng) {
     if (g->n < e->batch_cap)
         for (size_t i = 0; i < MODEL_BATCH_MAX && k == MODEL_BATCH_MAX; i++)
             if (!g->mem[i].held) k = i;
+    bool fills = g->n + 1 >= e->batch_cap;
     pthread_mutex_unlock(&g->mu);
     if (k == MODEL_BATCH_MAX) return false;
-    // the request that waits needs a conversation: one outside the group after this one joins, or room
-    // for a new one (route never opens one past the memory check)
-    bool spare = false;
+    // a request admitted while this one decodes in the group needs a conversation: one outside the
+    // group, or room for a new one (route never opens one past the memory check). None can be admitted
+    // when this join fills the group (admission: at most batch_cap requests inside handle), and a
+    // member leaves its conversation before its place is given back.
+    bool spare = fills;
     for (size_t i = 0; i < e->n_conv && !spare; i++) spare = i != ci && !e->busy[i];
     if (!spare && !(e->n_conv < e->max_conv && room_for(e, session_conv_bytes(e->s, MIN(CAP0, e->s->max_cap)), 4ull << 30)))
         return false;

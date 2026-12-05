@@ -2340,6 +2340,7 @@ static Err step_encode(Model *m, Session *s, Enc *out) {
 
 Err model_step(Model *m, Session *s, uint32_t token, float **logits) {
     skip_init();
+    if (s->lane) die("model_step: a lane steps in model_step_batch only\n");
     if (s->pos >= s->cap) return "ContextFull";
     uint64_t t_host0 = now_mono_ns();
     drop_pending(m);
@@ -2354,6 +2355,208 @@ Err model_step(Model *m, Session *s, uint32_t token, float **logits) {
         if (s->trace) memcpy(s->trace, gpu_floats(s->trace_buf), s->trace_len * sizeof(float));
         s->pos += 1;
         *logits = gpu_floats(m->logits);
+    }
+    step_timing(t_host0);
+    return err;
+}
+
+// ---- batched decode (lanes) ------------------------------------------------------------------
+// One token of each of B conversations in one pass (model_step_batch): the layer loop of a
+// verification chunk of T = B rows (chunk_encode's small path, rows in the prefill scratch),
+// except the per-sequence cores, which run once per lane with the decode kernels on that lane's
+// state and conversation buffers and on row r of the scratch: GDN conv and recurrence, attention's
+// norms, RoPE, KV and indexer-key stores, block keys, indexer selection and the attention itself,
+// and PLE's convolution.
+
+static_assert(MODEL_BATCH_MAX <= SMALL && MODEL_BATCH_MAX <= KMAX, "batch rows: short-chunk kernels, vlogits rows");
+
+// A speculation slot buffer to bind where a kernel's save target goes unused (save 0): a lane has
+// none, so its own live buffer is bound (never written there).
+static sx_arg spare(sx_buffer *sp, sx_buffer *own) { return barg(sp ? sp : own, 0); }
+
+static void enc_gdn_b(Enc *e, const Gdn *G, Session *const *lanes, size_t T) {
+    Model *m = e->m;
+    sx_buffer *b = m->bscratch;
+    if (T <= gdn_multi_max()) {
+        enc_mv_multi_t(e, LINS(&G->qkv, &G->z, &G->b, &G->a), barg(b, B_a),
+                       ARGS(barg(b, B_qkv), barg(b, B_z), barg(b, B_gb), barg(b, B_ga)), 32, false, 1.0f, T);
+    } else {
+        enc_mm(e, &G->qkv, barg(b, B_a), barg(b, B_qkv), T);
+        enc_mm(e, &G->z, barg(b, B_a), barg(b, B_z), T);
+        enc_mm(e, &G->b, barg(b, B_a), barg(b, B_gb), T);
+        enc_mm(e, &G->a, barg(b, B_a), barg(b, B_ga), T);
+    }
+    static_assert(CONV % DK == 0);
+    uint32_t qk[4] = {(uint32_t)NK, (uint32_t)DK, (uint32_t)KD, (uint32_t)CONV};
+    GdnP gp = {(uint32_t)NK, (uint32_t)NV, (uint32_t)DK, (uint32_t)DV, (uint32_t)KD, (uint32_t)CONV, 1, EPS, 0, 0};
+    for (size_t r = 0; r < T; r++) {
+        Session *s = lanes[r];
+        sx_arg a[] = {barg(b, B_qkv + r * CONV), barg(s->gdn_conv, G->slot * (KCONV - 1) * CONV), barg(m->params.buf, G->conv.off),
+                      barg(b, B_conv + r * CONV), gpu_bytes_arg(qk, 16), src_conv(s, G->slot)};
+        D(e, m->p.gdn_conv_norm, a, CONV / DK, 1, DK);
+        if (!skip.gdn) {
+            sx_arg c[] = {barg(b, B_conv + r * CONV),
+                          barg(b, B_ga + r * NV),
+                          barg(b, B_gb + r * NV),
+                          barg(m->params.buf, G->a_log.off),
+                          barg(m->params.buf, G->dt_bias.off),
+                          barg(s->gdn_state, G->slot * NV * DK * DV),
+                          barg(b, B_o + r * VD),
+                          BYTES(gp),
+                          spare(s->sp_gdn, s->gdn_state),
+                          src_gdn(s, G->slot)};
+            D(e, m->p.gdn_step, c, DV / 16, NV, 64);
+        }
+    }
+    sx_arg f[] = {barg(b, B_o), barg(b, B_z), barg(m->params.buf, G->norm.off), BYTES(gp)};
+    D(e, m->p.gdn_gnorm, f, T * NV, 1, DV);
+    enc_mm(e, &G->out, barg(b, B_o), barg(b, B_y), T);
+}
+
+static void enc_attn_b(Enc *e, const Attn *A, Session *const *lanes, size_t T) {
+    Model *m = e->m;
+    sx_buffer *b = m->bscratch;
+    size_t kv_row = NKV * HD;
+    enc_mm(e, &A->q, barg(b, B_a), barg(b, B_qg), T);
+    enc_mm(e, &A->k, barg(b, B_a), barg(b, B_kx), T);
+    enc_mm(e, &A->v, barg(b, B_a), barg(b, B_vx), T);
+    enc_mm(e, &A->ix, barg(b, B_a), barg(b, B_ix), T);
+    for (size_t r = 0; r < T; r++) {
+        Session *s = lanes[r];
+        size_t pos = s->pos;
+        size_t kbase = A->slot * 2 * s->cap * kv_row;
+        size_t vbase = kbase + s->cap * kv_row;
+        sx_arg qg = barg(b, B_qg + r * NQ * 2 * HD), kx = barg(b, B_kx + r * kv_row), vx = barg(b, B_vx + r * kv_row);
+        sx_arg ix = barg(b, B_ix + r * (IXH + 1) * IXD), qn = barg(b, B_qn + r * NQ * HD);
+        if (s->kv_half && getenv("SAETTA_ATTN_PREP") == NULL) {
+            AttnPrepP pp = {(uint32_t)NQ, (uint32_t)NKV, (uint32_t)HD, (uint32_t)(ROT / 2), (uint32_t)IXD, (uint32_t)(IXH * IXD), EPS};
+            sx_arg a[] = {qg,
+                          kx,
+                          vx,
+                          ix,
+                          barg(m->params.buf, A->q_norm.off),
+                          barg(m->params.buf, A->k_norm.off),
+                          barg(s->rope, pos * ROT),
+                          qn,
+                          kv_arg(s, kbase + pos * kv_row),
+                          kv_arg(s, vbase + pos * kv_row),
+                          barg(s->ixk, A->slot * s->cap * IXD + pos * IXD),
+                          BYTES(pp)};
+            D(e, m->p.attn_prep_dec, a, NQ + NKV + 1, 1, HD);
+        } else {
+            enc_norm(e, qg, A->q_norm, qn, NQ, HD, 2 * HD, HD, 0, true);
+            enc_rope(e, s, qn, NQ, HD, pos);
+            enc_norm(e, kx, A->k_norm, kx, NKV, HD, HD, HD, 0, true);
+            enc_rope(e, s, kx, NKV, HD, pos);
+            enc_kv_store(e, s, kx, kbase + pos * kv_row, kv_row, 1);
+            enc_kv_store(e, s, vx, vbase + pos * kv_row, kv_row, 1);
+            enc_copy(e, offa(ix, IXH * IXD), barg(s->ixk, A->slot * s->cap * IXD + pos * IXD), IXD);
+        }
+        size_t n = pos + 1;
+        sx_arg sel = barg(b, B_sel + r * (MAXSEL + 13)), cnt = barg(b, B_cnt + r);
+        if (n % BLOCK == 0) enc_ix_blocks(e, A, s, n / BLOCK - 1, 1);
+        if (n / BLOCK > TOPB) enc_ix_select(e, A, s, ix, pos, n, sel, cnt);
+        if (!skip.attn)
+            enc_attn_batch(e, s, qn, kv_arg(s, kbase), kv_arg(s, vbase), sel, cnt, offa(qg, HD), barg(b, B_att + r * NQ * HD), pos,
+                           1);
+    }
+    enc_mm(e, &A->o, barg(b, B_att), barg(b, B_y), T);
+}
+
+static void enc_ple_b(Enc *e, const Ple *P, Session *const *lanes, size_t T) {
+    Model *m = e->m;
+    sx_buffer *b = m->bscratch;
+    enc_mm(e, &P->key, barg(b, B_pe), barg(b, B_kp), T);
+    enc_normw(e, barg(b, B_kp), P->norm_key, barg(b, B_kn), T * HC, H, H, H, H, true, HC);
+    enc_mm(e, &P->value, barg(b, B_pe), barg(b, B_val), T);
+    enc_normw(e, barg(b, B_X), P->norm_query, barg(b, B_qp), T * HC, H, H, H, H, true, HC);
+    uint32_t hh[2] = {(uint32_t)H, (uint32_t)HC};
+    sx_arg a[] = {barg(b, B_kn), barg(b, B_qp), barg(b, B_val), barg(b, B_gv), gpu_bytes_arg(hh, 8)};
+    D(e, m->p.ple_gate, a, T * HC, 1, 256);
+    enc_normw(e, barg(b, B_gv), P->norm_conv, barg(b, B_gvn), T * HC, H, H, H, H, true, HC);
+    uint32_t n[4] = {(uint32_t)HCW, 1, 0, 0};
+    for (size_t r = 0; r < T; r++) {
+        Session *s = lanes[r];
+        sx_arg c[] = {barg(b, B_gv + r * HCW), barg(b, B_gvn + r * HCW), barg(s->ple_hist, 0), barg(m->params.buf, P->conv.off),
+                      barg(b, B_X + r * HCW),  gpu_bytes_arg(n, 16),      spare(s->sp_ple, s->ple_hist), src_ple(s)};
+        D1(e, m->p.ple_conv, c, HCW);
+    }
+}
+
+// The pass over T rows whose streams (B.X) and n-gram rows (B.pe) the host wrote; logits rows in
+// vlogits.
+static void batch_encode(Enc *e, Session *const *lanes, size_t T) {
+    Model *m = e->m;
+    bool small = small_fused();
+    bool normed = false;
+    for (size_t li = 0; li < NLAYERS; li++) {
+        const Layer *L = &m->layers[li];
+        if (L->ple) enc_ple_b(e, L->ple, lanes, T);
+        if (small)
+            enc_residual_s(e, &L->attn_hc, T, normed);
+        else
+            enc_residual_t(e, &L->attn_hc, T);
+        if (L->gdn)
+            enc_gdn_b(e, L->gdn, lanes, T);
+        else
+            enc_attn_b(e, L->attn, lanes, T);
+        if (small) {
+            enc_hc_add_norm_s(e, &L->mlp_hc, T);
+            enc_residual_s(e, &L->mlp_hc, T, true);
+        } else {
+            enc_hc_add_t(e, T);
+            enc_residual_t(e, &L->mlp_hc, T);
+        }
+        enc_moe_t(e, &L->moe, T);
+        if (small) {
+            const Residual *nxt = li + 1 < NLAYERS ? (m->layers[li + 1].ple == NULL ? &m->layers[li + 1].attn_hc : NULL) : NULL;
+            if (nxt)
+                enc_hc_add_norm_s(e, nxt, T);
+            else
+                enc_hc_add_t(e, T);
+            normed = nxt != NULL;
+        } else
+            enc_hc_add_t(e, T);
+    }
+    enc_residual_t(e, &m->mixer, T);
+    enc_mm(e, &m->lm_head, barg(m->bscratch, B_a), barg(m->vlogits, 0), T);
+}
+
+Err model_step_batch(Model *m, Session *const *lanes, size_t B, const uint32_t *toks, float **logits) {
+    skip_init();
+    if (B < 1 || B > MODEL_BATCH_MAX) die("model_step_batch: %zu lanes\n", B);
+    for (size_t r = 0; r < B; r++) {
+        if (lanes[r]->spec || (lanes[r]->lane && lanes[r]->kv == NULL)) die("model_step_batch: lane %zu not ready\n", r);
+        for (size_t q = 0; q < r; q++)
+            if (lanes[q] == lanes[r] || lanes[q]->kv == lanes[r]->kv) die("model_step_batch: lanes %zu and %zu share a conversation\n", q, r);
+    }
+    for (size_t r = 0; r < B; r++)
+        if (lanes[r]->pos >= lanes[r]->cap) return "ContextFull";
+    uint64_t t_host0 = now_mono_ns();
+    drop_pending(m);
+    // host inputs, as a chunk's: each row's embedding in every stream, its n-gram rows
+    float *bs = bf(m);
+    const Ple *ple = first_ple(m);
+    for (size_t r = 0; r < B; r++) {
+        float *x = bs + B_X + r * HCW;
+        dequant_row(m->pack, &m->embed, toks[r], x);
+        for (size_t k = 1; k < HC; k++) memcpy(x + k * H, x, H * sizeof(float));
+        if (ple) ple_rows(m->pack, ple, lanes[r], toks[r], bs + B_pe + r * CONFIG_PLE_EMBED_DIM);
+    }
+    Enc e = enc_begin(m);
+    batch_encode(&e, lanes, B);
+    for (size_t r = 0; r < B; r++) {
+        lanes[r]->roll = SESSION_NO_ROLL; // the start state is encoded; the pass ends in the live state
+        lanes[r]->mtp_ok = false;         // no trunk stream kept for the head (mtp_hid is the model's)
+        lanes[r]->mtp_n = 0;
+    }
+    timing.encoded = now_mono_ns();
+    Err err = enc_finish(&e);
+    if (!err) {
+        for (size_t r = 0; r < B; r++) {
+            lanes[r]->pos += 1;
+            logits[r] = gpu_floats(m->vlogits) + r * VOCAB;
+        }
     }
     step_timing(t_host0);
     return err;
@@ -2545,6 +2748,7 @@ static void mtp_prefill_done(Session *s) {
 // s->ple_rows_b, returned in thread) once this chunk no longer needs s->prev.
 static Err chunk_logits_next(Model *m, Session *s, const uint32_t *toks, size_t T, sx_buffer *trace, bool all,
                              const uint32_t *next, size_t nn, NextThread *thread, float **logits) {
+    if (s->lane) die("model_prefill: a lane steps in model_step_batch only\n");
     drop_pending(m);
     if (s->pos + T > s->cap) return "ContextFull";
     const Ple *ple = first_ple(m);
@@ -3133,6 +3337,90 @@ void session_reset(Session *s) {
     memset(gpu_floats(s->ple_hist), 0, PLE_HIST_N * 4);
 }
 
+// ---- decode lanes (model_step_batch) ----------------------------------------------------------
+
+Err session_new_lane(const Session *base, Gpu *g, Session **out) {
+    Session *s = xcalloc(1, sizeof *s);
+    s->arch = base->arch;
+    s->lane = true;
+    s->kv_half = base->kv_half;
+    s->max_cap = base->max_cap;
+    s->prev[0] = s->prev[1] = EOS_PLE;
+    s->roll = SESSION_NO_ROLL;
+    s->dev = g->dev;
+    Err err = new_state(g, &s->gdn_state, &s->gdn_conv, &s->ple_hist);
+    // decode reads score row 0 only: one score per block of the largest context
+    if (!err) err = gpu_new_buffer(g, (s->max_cap / BLOCK + 1) * 4, &s->scores);
+    if (err) {
+        if (s->gdn_state) {
+            sx_buffer_release(s->gdn_state);
+            sx_buffer_release(s->gdn_conv);
+            sx_buffer_release(s->ple_hist);
+        }
+        free(s);
+        return err;
+    }
+    s->rope = sx_buffer_retain(base->rope);
+    *out = s;
+    return OK;
+}
+
+void session_lane_enter(Session *lane, const Session *src) {
+    if (!lane->lane || src->lane || lane->kv != NULL) die("session_lane_enter: not an empty lane from a session\n");
+    if (src->cap > lane->max_cap) die("session_lane_enter: capacity %zu past the lane's %zu\n", src->cap, lane->max_cap);
+    state_copy(src, own_bufs(lane->gdn_state, lane->gdn_conv, lane->ple_hist), live_bufs(src));
+    lane->pos = src->pos;
+    lane->prev[0] = src->prev[0];
+    lane->prev[1] = src->prev[1];
+    lane->since_eos = src->since_eos;
+    lane->roll = SESSION_NO_ROLL;
+    lane->mtp_ok = false;
+    lane->mtp_n = 0;
+    lane->kv_half = src->kv_half;
+    lane->cap = src->cap;
+    lane->kv = sx_buffer_retain(src->kv);
+    lane->ixk = sx_buffer_retain(src->ixk);
+    lane->bk = sx_buffer_retain(src->bk);
+}
+
+static void lane_drop_conv(Session *lane) {
+    if (lane->kv) {
+        sx_buffer_release(lane->kv);
+        sx_buffer_release(lane->ixk);
+        sx_buffer_release(lane->bk);
+    }
+    lane->kv = lane->ixk = lane->bk = NULL;
+    lane->cap = 0;
+    lane->pos = 0;
+}
+
+void session_lane_leave(Session *lane, Session *dst) {
+    if (!lane->lane || dst->lane || lane->kv == NULL) die("session_lane_leave: not a lane in use into a session\n");
+    if (dst->kv != lane->kv || dst->ixk != lane->ixk || dst->bk != lane->bk || dst->cap != lane->cap)
+        die("session_lane_leave: the session's active conversation is not the lane's\n");
+    state_copy(dst, own_bufs(dst->gdn_state, dst->gdn_conv, dst->ple_hist), own_bufs(lane->gdn_state, lane->gdn_conv, lane->ple_hist));
+    dst->pos = lane->pos;
+    dst->prev[0] = lane->prev[0];
+    dst->prev[1] = lane->prev[1];
+    dst->since_eos = lane->since_eos;
+    dst->roll = SESSION_NO_ROLL;
+    dst->chunk_t = 0; // the speculation slots no longer hold states of this conversation's path
+    dst->mtp_ok = false;
+    dst->mtp_n = 0;
+    lane_drop_conv(lane);
+}
+
+void session_free_lane(Session *lane) {
+    if (!lane->lane) die("session_free_lane: not a lane\n");
+    lane_drop_conv(lane);
+    sx_buffer_release(lane->gdn_state);
+    sx_buffer_release(lane->gdn_conv);
+    sx_buffer_release(lane->ple_hist);
+    sx_buffer_release(lane->scores);
+    sx_buffer_release(lane->rope);
+    free(lane);
+}
+
 // KV planes [(n_attn + 1) x 2][cap][NKV x HD], indexer keys [n_attn + 1][cap][IXD], pooled block keys
 // [n_attn + 1][cap / BLOCK][IXD] (one row per full block), and the restore point's GDN state,
 // conv history and n-gram history, then the MTP slot's (n_attn) rows at n: K, V, indexer key,
@@ -3553,7 +3841,7 @@ size_t model_check_pack(Arena *a, const Pack *pack, FILE *out) {
     return bad;
 }
 
-const ModelArch FLASH_ARCH = MODEL_ARCH_TABLE({
+const ModelArch FLASH_ARCH = MODEL_ARCH_TABLE_BATCH({
     .model_type = CONFIG_MODEL_TYPE,
     .id = FLASH_ID,
     .name = FLASH_NAME,

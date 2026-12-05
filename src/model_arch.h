@@ -54,6 +54,12 @@ struct ModelArch {
     void (*s_push_history)(Session *s, uint32_t token);
     void (*s_reset)(Session *s);
     bool (*s_layout)(const Session *s, size_t slot, size_t n, StLayout *out);
+    // batched decode (model.h model_step_batch, lanes): NULL in models without it
+    Err (*step_batch)(Model *m, Session *const *lanes, size_t B, const uint32_t *toks, float **logits);
+    Err (*s_new_lane)(const Session *base, Gpu *g, Session **out);
+    void (*s_lane_enter)(Session *lane, const Session *src);
+    void (*s_lane_leave)(Session *lane, Session *dst);
+    void (*s_free_lane)(Session *lane);
 };
 
 extern const ModelArch flash_arch, qwen4_35b_arch, dense_arch, dsv4_arch, dsv41_arch, inkling_arch, ornith35b_arch, ornith122b_arch,

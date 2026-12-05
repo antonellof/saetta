@@ -147,6 +147,11 @@ bool model_fast_prefill_available(const Model *m) { return arch_of(m)->fast_pref
 void model_set_fast_prefill(Model *m, bool on) { arch_of(m)->set_fast_prefill(m, on); }
 
 Err model_step(Model *m, Session *s, uint32_t token, float **logits) { return arch_of(m)->step(m, s, token, logits); }
+size_t model_batch_max(const Model *m) { return arch_of(m)->step_batch ? MODEL_BATCH_MAX : 0; }
+Err model_step_batch(Model *m, Session *const *lanes, size_t B, const uint32_t *toks, float **logits) {
+    const ModelArch *A = arch_of(m);
+    return A->step_batch ? A->step_batch(m, lanes, B, toks, logits) : "NotImplemented";
+}
 Err model_prefill(Model *m, Session *s, const uint32_t *tokens, size_t n, sx_buffer *trace, float **logits) {
     return arch_of(m)->prefill(m, s, tokens, n, trace, logits);
 }
@@ -214,6 +219,12 @@ void session_restore(Session *s) { s->arch->s_restore(s); }
 void session_push_history(Session *s, uint32_t token) { s->arch->s_push_history(s, token); }
 void session_reset(Session *s) { s->arch->s_reset(s); }
 bool session_state_layout(const Session *s, size_t slot, size_t n, StLayout *out) { return s->arch->s_layout(s, slot, n, out); }
+Err session_new_lane(const Session *base, Gpu *g, Session **out) {
+    return base->arch->s_new_lane ? base->arch->s_new_lane(base, g, out) : "NotImplemented";
+}
+void session_lane_enter(Session *lane, const Session *src) { lane->arch->s_lane_enter(lane, src); }
+void session_lane_leave(Session *lane, Session *dst) { lane->arch->s_lane_leave(lane, dst); }
+void session_free_lane(Session *lane) { lane->arch->s_free_lane(lane); }
 
 // ---- shared by both models ---------------------------------------------------------------------
 

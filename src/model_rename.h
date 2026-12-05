@@ -53,6 +53,11 @@
 #define session_push_history MR_CAT(ARCH_PFX, session_push_history)
 #define session_reset MR_CAT(ARCH_PFX, session_reset)
 #define session_state_layout MR_CAT(ARCH_PFX, session_state_layout)
+#define model_step_batch MR_CAT(ARCH_PFX, model_step_batch)
+#define session_new_lane MR_CAT(ARCH_PFX, session_new_lane)
+#define session_lane_enter MR_CAT(ARCH_PFX, session_lane_enter)
+#define session_lane_leave MR_CAT(ARCH_PFX, session_lane_leave)
+#define session_free_lane MR_CAT(ARCH_PFX, session_free_lane)
 
 Err model_load(Arena *a, const Pack *pack, Gpu *g, Model **out);
 size_t model_check_pack(Arena *a, const Pack *pack, FILE *out);
@@ -99,9 +104,24 @@ void session_restore(Session *s);
 void session_push_history(Session *s, uint32_t token);
 void session_reset(Session *s);
 bool session_state_layout(const Session *s, size_t slot, size_t n, StLayout *out);
+// batched decode: only the models whose table is MODEL_ARCH_TABLE_BATCH define these
+Err model_step_batch(Model *m, Session *const *lanes, size_t B, const uint32_t *toks, float **logits);
+Err session_new_lane(const Session *base, Gpu *g, Session **out);
+void session_lane_enter(Session *lane, const Session *src);
+void session_lane_leave(Session *lane, Session *dst);
+void session_free_lane(Session *lane);
 
-#define MODEL_ARCH_TABLE(...) \
-    { .info = __VA_ARGS__, \
+#define MODEL_ARCH_TABLE(...) { .info = __VA_ARGS__, MODEL_ARCH_FIELDS_ }
+// The same with the batched decode entries (model.h model_step_batch and the lanes).
+#define MODEL_ARCH_TABLE_BATCH(...) \
+    { .info = __VA_ARGS__, MODEL_ARCH_FIELDS_ \
+      .step_batch = model_step_batch, \
+      .s_new_lane = session_new_lane, \
+      .s_lane_enter = session_lane_enter, \
+      .s_lane_leave = session_lane_leave, \
+      .s_free_lane = session_free_lane, \
+    }
+#define MODEL_ARCH_FIELDS_ \
       .load = model_load, \
       .check_pack = model_check_pack, \
       .has_mtp = model_has_mtp, \
@@ -144,7 +164,6 @@ bool session_state_layout(const Session *s, size_t slot, size_t n, StLayout *out
       .s_restore = session_restore, \
       .s_push_history = session_push_history, \
       .s_reset = session_reset, \
-      .s_layout = session_state_layout, \
-    }
+      .s_layout = session_state_layout,
 
 #endif

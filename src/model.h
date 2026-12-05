@@ -191,6 +191,10 @@ struct Session {
     // The last verification chunk: its start position and length; its per-token states stay
     // in the speculation slots until the next chunk (session_roll_to).
     size_t chunk_pos0, chunk_t;
+    // A decode lane (session_new_lane): its own recurrent state and score row, the RoPE table of
+    // the session it was made from, and the conversation buffers (kv, ixk, bk, cap) of the session
+    // it entered from (session_lane_enter), held until it leaves. Steps only in model_step_batch.
+    bool lane;
 };
 // ---- Model -------------------------------------------------------------------------------
 
@@ -221,6 +225,21 @@ void model_set_fast_prefill(Model *m, bool on);
 // Runs one token at position s->pos; *logits gets the logits ([vocab], valid until the next
 // call). Errors: "ContextFull", "GpuFailed".
 Err model_step(Model *m, Session *s, uint32_t token, float **logits);
+
+// Batched decode: up to MODEL_BATCH_MAX conversations step one token each in one pass, each in
+// its own lane or session. Sessions and lanes listed must be distinct; none in a speculation chunk.
+#define MODEL_BATCH_MAX 4
+// The most lanes model_step_batch takes for the loaded model; 0 when it has no batched decode
+// (only the Flash family: Qwen3.8-Flash-Next, the Coder, Qwen4-35B-A3B).
+size_t model_batch_max(const Model *m);
+// Runs toks[b] at position lanes[b]->pos for b < B (1..model_batch_max): the projections, norms,
+// residuals, experts and the LM head over the B rows at once (the kernels of a verification
+// chunk), the recurrent and attention cores per lane on its own state and conversation buffers.
+// logits[b] gets row b ([vocab], valid until the next call of any pass); each lane's pos advances
+// by 1. A session's MTP history is dropped (mtp_ok false: the head drafts again after its next
+// prompt chunk). Errors: "ContextFull" (some lane at its capacity; nothing runs), "GpuFailed",
+// "NotImplemented" (model_batch_max 0).
+Err model_step_batch(Model *m, Session *const *lanes, size_t B, const uint32_t *toks, float **logits);
 
 // Runs the prompt tokens in chunks of CH and gives the logits of the last one.
 // trace (verify only, one chunk): residual streams [layers][T][HCW] after each layer.
@@ -444,6 +463,24 @@ void session_restore(Session *s);
 void session_push_history(Session *s, uint32_t token);
 // Back to an empty context, keeping the allocations.
 void session_reset(Session *s);
+
+// Decode lanes (model_step_batch). A lane holds a conversation's recurrent state (GDN state, conv
+// and n-gram history: Flash-Next 118 MB, Qwen4-35B-A3B 66 MB), position, n-gram tokens and a score
+// row (4 bytes per BLOCK tokens of base's max_cap); no KV of its own, no speculation slots, no
+// restore points. Errors: "AllocFailed", "NotImplemented" (model_batch_max 0).
+Err session_new_lane(const Session *base, Gpu *g, Session **out);
+// Moves the live conversation of src into lane (empty): copies src's live recurrent state, its
+// position and n-gram history, and holds src's conversation buffers (KV, indexer and block keys,
+// retained). Until session_lane_leave, those buffers belong to the lane: src must not run that
+// conversation, grow or shrink it (session_grow, session_conv_shrink), or reuse it for another
+// conversation; swapping it out (session_swap_conv) and running another conversation in src is fine.
+void session_lane_enter(Session *lane, const Session *src);
+// Moves the lane's conversation back into dst, whose active conversation buffers must be the ones the
+// lane holds (die otherwise): the recurrent state, position and n-gram history; the lane is empty
+// again. dst's restore points and checkpoints stay (below its old position, as after model_step).
+void session_lane_leave(Session *lane, Session *dst);
+// Releases an empty lane (or one whose conversation is dropped) and its buffers.
+void session_free_lane(Session *lane);
 // The active conversation's row buffers (KV; Flash-Next also its indexer and pooled block keys)
 // and restore point slot's recurrent buffers, as a state layout for the state store
 // (src/state_store.h), for a state of n tokens: the rec entries also hold the MTP head's rows at

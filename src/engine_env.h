@@ -30,6 +30,7 @@ static const char *const engine_env_rows[] = {
     "SAETTA_ED_F32",
     "SAETTA_GATHER",
     "SAETTA_GDN_OLD",
+    "SAETTA_BATCH", // 0: no batched decode (a batch row is within TOL_BATCH_LOGITS_REL of model_step's, not equal)
 };
 
 // Read by the engine's files, and changing nothing a state holds. SAETTA_AHEAD (prefill ahead of the

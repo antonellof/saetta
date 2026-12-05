@@ -66,3 +66,10 @@ bool turns_waiting(Turns *t) {
     pthread_mutex_unlock(&t->mu);
     return w;
 }
+
+bool turns_idle(Turns *t) {
+    pthread_mutex_lock(&t->mu);
+    bool idle = t->next == t->serving;
+    pthread_mutex_unlock(&t->mu);
+    return idle;
+}

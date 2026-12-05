@@ -26,5 +26,8 @@ void turns_leave(Turns *t, uint64_t n); // turn n is given up (served now: ended
 // True when a ticket after the one being served was taken (someone waits for a turn, or took one
 // and gave it up since): what the holder of a turn that yields checks (server.c prefill ahead).
 bool turns_waiting(Turns *t);
+// True when no turn is held or waited for (what a caller that holds none checks: server.c's decode
+// group member, which leaves the group for solo decode when nobody else wants the engine).
+bool turns_idle(Turns *t);
 
 #endif

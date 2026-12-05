@@ -43,10 +43,10 @@
 #include "weights.h"
 
 // The served model id (the loaded model's, model_info) and the one the current request's
-// response names: the base id, or the LoRA adapter's name the request selected (one request at
-// a time).
+// response names: the base id, or the LoRA adapter's name the request selected (per request
+// thread: requests of a decode group stream at once).
 static const char *base_id = "saetta";
-static const char *reply_id = "saetta";
+static _Thread_local const char *reply_id = "saetta"; // set by handle on the request's thread
 
 #define MAX_CONV 8
 // Capacity a conversation starts with (tokens); it grows in steps of CAP_STEP as needed.
@@ -92,6 +92,30 @@ typedef struct {
     size_t ntok;
     FeedIx *ix; // NULL: nothing fed
 } Feed;
+
+// A member of the decode group: its lane (kept for the next member once allocated), the logits row
+// its last step gave (vocab floats, copied by the step's leader), the token it submitted.
+typedef struct {
+    Session *lane;
+    float *row;
+    bool used;      // a member: a request decodes in this slot (steps wait for its token)
+    bool held;      // the lane holds a conversation (from the join until the leave is done)
+    bool submitted; // tok waits for a step
+    bool done;      // the step of tok ran (err its result)
+    uint32_t tok;
+    Err err;
+} Member;
+
+// The decode group (Engine.grp; under mu): the members' steps run together, one pass of
+// model_step_batch over the members that submitted a token, by one of them (the leader) in the
+// engine's turn.
+typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    Member mem[MODEL_BATCH_MAX];
+    size_t n;     // members (used slots)
+    bool leading; // a step is being led (from its turn ticket to the rows handed out)
+} Group;
 
 typedef struct Engine {
     Gpu *g;
@@ -208,6 +232,19 @@ typedef struct Engine {
     size_t n_start_seen;
     // the token of the system role after im_start (Qwen; UINT32_MAX: none)
     uint32_t sys_role;
+    // Batched decode (src/model.h model_step_batch; on when the model has it, SAETTA_BATCH not 0 and
+    // two conversations or more are allowed): batch_cap requests decode at once at most (0: off).
+    // A request decoding alone holds the engine's turn (speculation on, as without batching); when
+    // another request waits for the turn it joins the decode group (group_join) and gives the turn
+    // up. busy[i]: conversation i decodes in a group member's lane; its buffers are the lane's until
+    // it leaves, so nothing may grow, shrink, reuse, save or run it (read under the turn).
+    size_t batch_cap;
+    bool busy[MAX_CONV];
+    Group grp;
+    // admission: requests inside handle at once, at most batch_cap (batching on)
+    pthread_mutex_t adm_mu;
+    pthread_cond_t adm_cv;
+    size_t adm_in;
 } Engine;
 #define START_SEEN 8
 
@@ -302,7 +339,7 @@ static bool drop_held_points(Engine *e) {
     size_t pick = 0;
     for (int pass = 0; pass < 2 && !found; pass++)
         for (size_t i = 0; i < e->n_conv; i++) {
-            if (!e->has[i] || (pass == 0 && e->kept[i])) continue;
+            if (!e->has[i] || e->busy[i] || (pass == 0 && e->kept[i])) continue;
             bool any = false;
             for (size_t k = 0; k < PT_MAX; k++) any |= e->held[i].pts[k].gdn != NULL;
             if (any && (!found || e->used[i] < e->used[pick])) {
@@ -384,11 +421,14 @@ static _Thread_local char req_session[96];
 // thread serves every client, so a thread is no session there and this never applies); else an
 // empty one, a new one while GPU memory allows (4 GB kept free under the working-set limit), or
 // the least recently used.
-static void route(Engine *e, const uint32_t *ids, size_t nids, int lora, bool inproc) {
+// A conversation in a decode group's lane (Engine.busy) is never picked: a prompt that continues it
+// gets another one (which may start from its checkpoints, plan). "ConversationsBusy" when every
+// conversation is and no new one opens.
+static Err route(Engine *e, const uint32_t *ids, size_t nids, int lora, bool inproc) {
     e->clock += 1;
     size_t best = e->active, best_n = 0;
     for (size_t i = 0; i < e->n_conv; i++) {
-        if (e->conv_lora[i] != lora) continue;
+        if (e->conv_lora[i] != lora || e->busy[i]) continue;
         size_t n = session_reusable_in(ck_of(e, i), ids, nids).n;
         if (n > best_n) {
             best_n = n;
@@ -396,7 +436,8 @@ static void route(Engine *e, const uint32_t *ids, size_t nids, int lora, bool in
         }
     }
     if (best_n == 0 && inproc && req_session[0] && !strcmp(req_session, last_conv.session) && last_conv.set && last_conv.e == e &&
-        last_conv.conv < e->n_conv && e->conv_lora[last_conv.conv] == lora && e->conv_gen[last_conv.conv] == last_conv.gen) {
+        last_conv.conv < e->n_conv && !e->busy[last_conv.conv] && e->conv_lora[last_conv.conv] == lora &&
+        e->conv_gen[last_conv.conv] == last_conv.gen) {
         size_t i = last_conv.conv;
         const Session *s = e->s;
         size_t p = i == e->active ? start_point(e, &s->ptoks, s->pts, ids, nids) : start_point(e, &e->held[i].ptoks, e->held[i].pts, ids, nids);
@@ -406,17 +447,20 @@ static void route(Engine *e, const uint32_t *ids, size_t nids, int lora, bool in
         }
     }
     if (best_n == 0) {
-        if (conv_empty(e, e->active)) {
+        if (!e->busy[e->active] && conv_empty(e, e->active)) {
             best = e->active;
             goto picked;
         }
         for (size_t i = 0; i < e->n_conv; i++)
-            if (conv_empty(e, i)) {
+            if (!e->busy[i] && conv_empty(e, i)) {
                 best = i;
                 goto picked;
             }
+        size_t nbusy = 0;
+        for (size_t i = 0; i < e->n_conv; i++) nbusy += e->busy[i];
         if (e->n_conv < e->max_conv) {
-            if (room_for(e, session_conv_bytes(e->s, MIN(CAP0, e->s->max_cap)), 4ull << 30)) {
+            // past the memory check when every conversation decodes in the group
+            if (nbusy == e->n_conv || room_for(e, session_conv_bytes(e->s, MIN(CAP0, e->s->max_cap)), 4ull << 30)) {
                 Conv cv;
                 if (!session_new_conv(e->s, e->g, MIN(CAP0, e->s->max_cap), &cv)) {
                     e->held[e->n_conv] = cv;
@@ -434,7 +478,8 @@ static void route(Engine *e, const uint32_t *ids, size_t nids, int lora, bool in
         size_t lru = SIZE_MAX;
         for (int pass = 0; pass < 2 && lru == SIZE_MAX; pass++)
             for (size_t i = 0; i < e->n_conv; i++)
-                if (!(pass == 0 && e->kept[i]) && (lru == SIZE_MAX || e->used[i] < e->used[lru])) lru = i;
+                if (!e->busy[i] && !(pass == 0 && e->kept[i]) && (lru == SIZE_MAX || e->used[i] < e->used[lru])) lru = i;
+        if (lru == SIZE_MAX) return "ConversationsBusy";
         best = lru;
     }
 picked:
@@ -451,6 +496,7 @@ picked:
     e->used[best] = e->clock;
     e->last_s[best] = (int64_t)(wall_ns() / 1000000000ull);
     atomic_store_explicit(&e->st->convs, (uint32_t)e->n_conv, memory_order_release);
+    return OK;
 }
 
 typedef enum { START_FRESH, START_CKPT, START_OWN, START_SHARED, START_LIVE } StartKind;
@@ -548,7 +594,7 @@ static bool evict_one(Engine *e) {
     size_t pick = 0;
     for (int pass = 0; pass < 2 && !found; pass++)
         for (size_t i = 0; i < e->n_conv; i++) {
-            if (!e->has[i] || (pass == 0 && e->kept[i])) continue;
+            if (!e->has[i] || e->busy[i] || (pass == 0 && e->kept[i])) continue;
             if (e->held[i].cap > MIN(CAP0, e->s->max_cap) && (!found || e->used[i] < e->used[pick])) {
                 pick = i;
                 found = true;
@@ -603,6 +649,188 @@ static bool point_room(Engine *e) {
     while (!room_for(e, session_point_bytes(e->s), 2ull << 30))
         if (!drop_held_points(e)) return false;
     return true;
+}
+
+// ---- batched decode (Engine.grp) ---------------------------------------------------------------
+//
+// A request decodes alone holding the engine's turn, as without batching. At a plain step boundary
+// (no accepted drafts queued) it joins the group when another request waits for the turn
+// (group_join: its conversation moves into a lane, the turn is given up); from then on each of its
+// steps is a row of a batched pass (group_step), sampled by its own thread with its own sampler,
+// grammar, budget and stop strings. A pass runs once every member submitted its token (or no pass
+// came for GROUP_WAIT_MS: a slow member does not hold the others up), led by one member in a turn of
+// its own, so passes never overlap a prompt read or any other engine work. A member leaves
+// (group_leave) when its reply ends, or when it is alone and nobody wants the turn (solo decode
+// again, with prompt lookup; the MTP head drafts again only after the next prompt chunk).
+
+#define GROUP_WAIT_MS 20
+
+static bool batching_switch(void) {
+    const char *v = getenv("SAETTA_BATCH");
+    return !(v && !strcmp(v, "0"));
+}
+
+// In the engine's turn, with conversation ci active at a plain step boundary: joins the group (a
+// free slot, its lane allocated the first time), *rng seeded from the engine's (the member samples
+// outside the turn), and gives the turn up. False (still in the turn) when the group is full or no
+// lane could be allocated.
+static bool group_join(Engine *e, size_t ci, size_t *slot, QgenPrng *rng) {
+    Group *g = &e->grp;
+    // only the turn's holder joins, so the slot found stays free until it is taken below
+    pthread_mutex_lock(&g->mu);
+    size_t k = MODEL_BATCH_MAX;
+    if (g->n < e->batch_cap)
+        for (size_t i = 0; i < MODEL_BATCH_MAX && k == MODEL_BATCH_MAX; i++)
+            if (!g->mem[i].held) k = i;
+    pthread_mutex_unlock(&g->mu);
+    if (k == MODEL_BATCH_MAX) return false;
+    Member *m = &g->mem[k];
+    if (!m->lane) { // kept for later members; allocated in the turn
+        Session *lane;
+        if (session_new_lane(e->s, e->g, &lane)) return false;
+        m->lane = lane;
+        m->row = xmalloc(model_info(e->m)->vocab * sizeof(float));
+    }
+    session_lane_enter(m->lane, e->s);
+    e->busy[ci] = true;
+    e->live = false;
+    qgen_prng_init(rng, qgen_prng_next(&e->rng));
+    pthread_mutex_lock(&g->mu);
+    m->used = m->held = true;
+    m->submitted = m->done = false;
+    m->err = OK;
+    g->n += 1;
+    pthread_cond_broadcast(&g->cv);
+    pthread_mutex_unlock(&g->mu);
+    turn_done(e);
+    *slot = k;
+    return true;
+}
+
+// Member k's next token: one pass with the other members' (one of them leads it in the engine's
+// turn). *row: k's logits ([vocab], the member's own copy, valid until its next step).
+static Err group_step(Engine *e, size_t k, uint32_t tok, const float **row) {
+    Group *g = &e->grp;
+    Member *me = &g->mem[k];
+    const size_t vocab = model_info(e->m)->vocab;
+    pthread_mutex_lock(&g->mu);
+    me->tok = tok;
+    me->submitted = true;
+    me->done = false;
+    pthread_cond_broadcast(&g->cv);
+    uint64_t dl = now_ns() + GROUP_WAIT_MS * 1000000ull;
+    while (!me->done) {
+        bool all = true;
+        for (size_t i = 0; i < MODEL_BATCH_MAX; i++) all &= !g->mem[i].used || g->mem[i].submitted;
+        if (!g->leading && (all || now_ns() >= dl)) {
+            g->leading = true;
+            pthread_mutex_unlock(&g->mu);
+            uint64_t t = turn_take(e);
+            (void)turn_wait(e, t, -1);
+            // the members submitted by now (a member that submitted waits until its pass ran, so
+            // none of these leaves meanwhile)
+            size_t idx[MODEL_BATCH_MAX], B = 0;
+            pthread_mutex_lock(&g->mu);
+            for (size_t i = 0; i < MODEL_BATCH_MAX; i++)
+                if (g->mem[i].used && g->mem[i].submitted && !g->mem[i].done) idx[B++] = i;
+            pthread_mutex_unlock(&g->mu);
+            Session *lanes[MODEL_BATCH_MAX];
+            uint32_t toks[MODEL_BATCH_MAX];
+            float *lg[MODEL_BATCH_MAX];
+            for (size_t b = 0; b < B; b++) {
+                lanes[b] = g->mem[idx[b]].lane;
+                toks[b] = g->mem[idx[b]].tok;
+            }
+            Err err = model_step_batch(e->m, lanes, B, toks, lg);
+            // the rows live in a buffer the next pass of any kind overwrites
+            if (!err)
+                for (size_t b = 0; b < B; b++) memcpy(g->mem[idx[b]].row, lg[b], vocab * sizeof(float));
+            turn_done(e);
+            pthread_mutex_lock(&g->mu);
+            for (size_t b = 0; b < B; b++) {
+                Member *m = &g->mem[idx[b]];
+                m->submitted = false;
+                m->done = true;
+                m->err = err;
+            }
+            g->leading = false;
+            pthread_cond_broadcast(&g->cv);
+            dl = now_ns() + GROUP_WAIT_MS * 1000000ull;
+            continue;
+        }
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_nsec += (long)GROUP_WAIT_MS * 1000000L;
+        if (ts.tv_nsec >= 1000000000L) {
+            ts.tv_sec += 1;
+            ts.tv_nsec -= 1000000000L;
+        }
+        bool was_leading = g->leading;
+        (void)pthread_cond_timedwait(&g->cv, &g->mu, &ts);
+        // a pass that ran meanwhile (another member's) restarts the wait
+        if (was_leading && !g->leading) dl = now_ns() + GROUP_WAIT_MS * 1000000ull;
+    }
+    Err err = me->err;
+    pthread_mutex_unlock(&g->mu);
+    *row = me->row;
+    return err;
+}
+
+// Whether the caller is the group's only member and nobody holds or waits for the turn (it may
+// decode solo again).
+static bool group_alone(Engine *e) {
+    pthread_mutex_lock(&e->grp.mu);
+    bool alone = e->grp.n == 1 && turns_idle(&e->turns);
+    pthread_mutex_unlock(&e->grp.mu);
+    return alone;
+}
+
+// Member k leaves (no pass includes it from now on), takes the engine's turn, and moves its
+// conversation ci back into the session as the active one. Returns in the turn.
+static void group_leave(Engine *e, size_t k, size_t ci) {
+    Group *g = &e->grp;
+    pthread_mutex_lock(&g->mu);
+    g->mem[k].used = false;
+    g->mem[k].submitted = false;
+    g->n -= 1;
+    pthread_cond_broadcast(&g->cv);
+    pthread_mutex_unlock(&g->mu);
+    uint64_t t = turn_take(e);
+    (void)turn_wait(e, t, -1);
+    activate(e, ci, 0);
+    session_lane_leave(g->mem[k].lane, e->s);
+    e->busy[ci] = false;
+    pthread_mutex_lock(&g->mu);
+    g->mem[k].held = false; // the slot (and its lane) free for the next member
+    pthread_mutex_unlock(&g->mu);
+}
+
+// Admission (batching on): at most batch_cap requests inside handle, so a request decoding alone in
+// the turn always finds a free slot in the group when the group's pass waits for the turn. True when
+// a place was taken within ms.
+static bool adm_take(Engine *e, int ms) {
+    pthread_mutex_lock(&e->adm_mu);
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec += ms / 1000;
+    ts.tv_nsec += (long)(ms % 1000) * 1000000L;
+    if (ts.tv_nsec >= 1000000000L) {
+        ts.tv_sec += 1;
+        ts.tv_nsec -= 1000000000L;
+    }
+    while (e->adm_in >= e->batch_cap)
+        if (ms <= 0 || pthread_cond_timedwait(&e->adm_cv, &e->adm_mu, &ts) != 0) break;
+    bool ok = e->adm_in < e->batch_cap;
+    if (ok) e->adm_in += 1;
+    pthread_mutex_unlock(&e->adm_mu);
+    return ok;
+}
+
+static void adm_put(Engine *e) {
+    pthread_mutex_lock(&e->adm_mu);
+    e->adm_in -= 1;
+    pthread_cond_signal(&e->adm_cv);
+    pthread_mutex_unlock(&e->adm_mu);
 }
 
 static Err json_respond(Conn *c, Req *h, int status, Str body) {
@@ -723,13 +951,13 @@ static uint32_t draw(QgenPrng *rng, const uint32_t *cand, const float *p, size_t
     return cand[last];
 }
 
-static uint32_t sample(Engine *e, const float *logits, size_t len, Sampling sp, uint32_t *cand) {
+static uint32_t sample(QgenPrng *rng, const float *logits, size_t len, Sampling sp, uint32_t *cand) {
     if (sp.temperature <= 0) return model_argmax(logits, len); // vectorized, first index on ties
     float p[256];
     size_t n = dist(logits, len, sp, cand, p);
     float tot = 0;
     for (size_t i = 0; i < n; i++) tot += p[i];
-    return draw(&e->rng, cand, p, n, tot);
+    return draw(rng, cand, p, n, tot);
 }
 
 uint32_t server_sample_pick(void *ctx, const float *row, bool has_draft, uint32_t d) {
@@ -829,12 +1057,12 @@ static uint32_t gram_redraw(QgenPrng *rng, const Grammar *g, const GState *st, c
     return gram_best(g, st, row, len, t, cand, masked, lg, ahead);
 }
 
-static uint32_t gram_sample(Engine *e, const Grammar *g, const GState *st, const float *logits, size_t len, Sampling sp,
+static uint32_t gram_sample(QgenPrng *rng, const Grammar *g, const GState *st, const float *logits, size_t len, Sampling sp,
                             uint32_t *cand, size_t *masked, GramLog *lg) {
-    uint32_t t = sample(e, logits, len, sp, cand);
+    uint32_t t = sample(rng, logits, len, sp, cand);
     if (grammar_ok(g, st, t)) return t;
     if (sp.temperature <= 0) return gram_best(g, st, logits, len, t, cand, masked, lg, 0);
-    return gram_redraw(&e->rng, g, st, logits, len, sp, t, cand, masked, lg, 0);
+    return gram_redraw(rng, g, st, logits, len, sp, t, cand, masked, lg, 0);
 }
 
 // ---- the reasoning budget (thinking_token_budget, src/server.h ReqNumbers) -------------------------
@@ -1480,7 +1708,23 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
         }
         vec_free(&cl);
     }
-    uint32_t next = gr ? gram_sample(e, gr, &gs, logits, vocab, sp, cand, &g_masked, &glog) : sample(e, logits, vocab, sp, cand);
+    // batched decode: the request's conversation (e->active changes while it decodes in the group),
+    // its group slot, and the generator it samples with (the engine's in the turn, its own in the group)
+    const size_t ci = e->active;
+    bool grp = false;
+    size_t slot = 0, g_steps = 0, g_joins = 0;
+    QgenPrng grng;
+    QgenPrng *rng = &e->rng;
+    Err derr = OK;
+#define DTRY(x)                                                                                                                   \
+    do {                                                                                                                          \
+        Err de_ = (x);                                                                                                            \
+        if (de_) {                                                                                                                \
+            derr = de_;                                                                                                           \
+            goto dec_end;                                                                                                         \
+        }                                                                                                                         \
+    } while (0)
+    uint32_t next = gr ? gram_sample(rng, gr, &gs, logits, vocab, sp, cand, &g_masked, &glog) : sample(rng, logits, vocab, sp, cand);
     size_t passes = 0;
     uint32_t *gen_ids = ARENA_ARRAY(a, uint32_t, max_tokens + 1);
     size_t n_gen_ids = 0;
@@ -1514,16 +1758,39 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
         }
         if (out) {
             SplitPoll d = split_poll(spl, false);
-            TRY(out_text(out, BLOCK_THINKING, d.reasoning));
-            TRY(out_text(out, BLOCK_TEXT, d.content));
-            TRY(out_keep_alive(out, 5000));
+            DTRY(out_text(out, BLOCK_THINKING, d.reasoning));
+            DTRY(out_text(out, BLOCK_TEXT, d.content));
+            DTRY(out_keep_alive(out, 5000));
         }
         if (n_gen >= max_tokens) break;
-        if (n_gen % GONE_EVERY == 0 && (serve_stop || (!out && conn_peer_gone(c)))) return "ClientGone";
+        if (n_gen % GONE_EVERY == 0 && (serve_stop || (!out && conn_peer_gone(c)))) DTRY("ClientGone");
         lookup_push(lk, t);
         if (qi < qn) {
             next = queue[qi];
             qi += 1;
+            continue;
+        }
+        // another request wants the turn: decode in the group from here (a LoRA adapter's
+        // conversation stays solo)
+        if (!grp && e->batch_cap && e->conv_lora[ci] == -1 && turns_waiting(&e->turns) && group_join(e, ci, &slot, &grng)) {
+            grp = true;
+            rng = &grng;
+            g_joins++;
+        }
+        if (grp && group_alone(e)) { // nobody else: solo again, in the turn
+            group_leave(e, slot, ci);
+            grp = false;
+            rng = &e->rng;
+        }
+        if (grp) {
+            passes += 1;
+            atomic_store_explicit(&e->st->passes, (uint32_t)passes, memory_order_release);
+            const float *row;
+            DTRY(group_step(e, slot, t, &row));
+            g_steps++;
+            pl_none++;
+            if (budget_forcing(&bud)) next = bud.close[bud.fi];
+            else next = gr ? gram_sample(rng, gr, &gs, row, vocab, sp, cand, &g_masked, &glog) : sample(rng, row, vocab, sp, cand);
             continue;
         }
         passes += 1;
@@ -1560,7 +1827,7 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
         bool from_mtp = false;
         if (has_mtp && nd == 0) {
             size_t k = depth_pick(depth, mtp_k);
-            TRY(model_draft_mtp(e->m, e->s, t, k, drafts, &nd));
+            DTRY(model_draft_mtp(e->m, e->s, t, k, drafts, &nd));
             from_mtp = nd > 0;
             why = k == 0 ? 2 : 3;
         }
@@ -1569,16 +1836,16 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
             Budget bc = bud; // the round's copy
             bool bud_open = bud.on && !bud.done;
             if (gr) {
-                GramPick gp = {gr, gs, &e->rng, sp, cand, vocab, 0, &glog, 0, bud_open ? &bc : NULL};
-                TRY(model_spec_verify(e->m, e->s, t, drafts, nd, gram_pick, &gp, &sr));
+                GramPick gp = {gr, gs, rng, sp, cand, vocab, 0, &glog, 0, bud_open ? &bc : NULL};
+                DTRY(model_spec_verify(e->m, e->s, t, drafts, nd, gram_pick, &gp, &sr));
                 g_masked += gp.masked;
             } else if (bud_open) {
-                BudPick bp = {bc, {&e->rng, sp, cand, vocab}, greedy};
-                TRY(model_spec_verify(e->m, e->s, t, drafts, nd, bud_pick, &bp, &sr));
-            } else if (greedy) TRY(model_spec_greedy(e->m, e->s, t, drafts, nd, &sr));
+                BudPick bp = {bc, {rng, sp, cand, vocab}, greedy};
+                DTRY(model_spec_verify(e->m, e->s, t, drafts, nd, bud_pick, &bp, &sr));
+            } else if (greedy) DTRY(model_spec_greedy(e->m, e->s, t, drafts, nd, &sr));
             else {
-                SampleChooser ch = {&e->rng, sp, cand, model_info(e->m)->vocab};
-                TRY(model_spec_verify(e->m, e->s, t, drafts, nd, server_sample_pick, &ch, &sr));
+                SampleChooser ch = {rng, sp, cand, model_info(e->m)->vocab};
+                DTRY(model_spec_verify(e->m, e->s, t, drafts, nd, server_sample_pick, &ch, &sr));
             }
             if (from_mtp) depth_record(depth, nd, sr.accepted, depth_ms(depth, nd, tr0, fixed));
             else if (has_mtp) gate_record(gate, nd, sr.accepted, match, fixed ? gate->ms[MIN(nd + 1, (size_t)GATE_TMAX)] : round_ms(tr0));
@@ -1591,16 +1858,22 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
             next = queue[0];
             qi = 1;
         } else {
-            TRY(model_step(e->m, e->s, t, &logits));
+            DTRY(model_step(e->m, e->s, t, &logits));
             if (why == 4) pl_pause++;
             else if (why == 2) pl_depth0++;
             else if (why == 3) pl_nomtp++;
             else pl_none++;
             if (budget_forcing(&bud)) next = bud.close[bud.fi];
-            else next = gr ? gram_sample(e, gr, &gs, logits, vocab, sp, cand, &g_masked, &glog) : sample(e, logits, vocab, sp, cand);
+            else next = gr ? gram_sample(rng, gr, &gs, logits, vocab, sp, cand, &g_masked, &glog) : sample(rng, logits, vocab, sp, cand);
             if (has_mtp) depth_record(depth, 0, 0, depth_ms(depth, 0, tr0, fixed));
         }
     }
+dec_end:
+#undef DTRY
+    // a group member takes the turn again with its conversation back in the session: the end of the
+    // reply below (its restore point, the response) and the caller's turn_done run in that turn
+    if (grp) group_leave(e, slot, ci);
+    if (derr) return derr;
     uint64_t t2 = now_ns();
     // decode-end restore point: the state after prompt + the generated tokens the model has
     // consumed, for the next turn whose prompt repeats this reply. When the reply ended with
@@ -1649,6 +1922,7 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
         "depth0 %zu, nomtp %zu, none %zu)\n",
         lk_p, lk_d, lk_a, mtp_p, mtp_d, mtp_a, fed_p, pl_pause + pl_depth0 + pl_nomtp + pl_none, pl_pause, pl_depth0, pl_nomtp,
         pl_none);
+    if (g_joins) dbg("batch: %zu steps in the decode group (joined %zu times)\n", g_steps, g_joins);
     if (rn->has_budget)
         dbg("thinking budget: %zu tokens, %s\n", rn->think_budget,
             !thinking ? "no reasoning" : bud.forced ? "closed by the engine" : bud.done ? "closed by the model" : "not closed");
@@ -2104,7 +2378,7 @@ void server_engine_state_save(Engine *e) {
     // conversation this caller's last request used, if no request used it since
     uint64_t t = turn_take(e);
     while (!turn_wait(e, t, 1000)) {}
-    if (last_conv.conv < e->n_conv && e->conv_gen[last_conv.conv] == last_conv.gen) {
+    if (last_conv.conv < e->n_conv && !e->busy[last_conv.conv] && e->conv_gen[last_conv.conv] == last_conv.gen) {
         activate(e, last_conv.conv, 0);
         state_save_active(e);
     }
@@ -2174,7 +2448,7 @@ void server_engine_state_flush(Engine *e) {
 // saetta serve: conversation i saved (in the engine's turn) unless it is unchanged since its last
 // save; state_save_active skips a LoRA adapter's conversation and one too short for the store.
 static void serve_save(Engine *e, size_t i) {
-    if (i >= e->n_conv || (e->saved_set[i] && e->saved_gen[i] == e->conv_gen[i])) return;
+    if (i >= e->n_conv || e->busy[i] || (e->saved_set[i] && e->saved_gen[i] == e->conv_gen[i])) return;
     if (i != e->active) activate(e, i, 0);
     state_save_active(e);
     e->saved_set[i] = true;
@@ -2260,14 +2534,20 @@ bool server_engine_idle_save(Engine *e) {
     while (!turn_wait(e, t, 1000)) {}
     // every conversation changed since its last save (parallel sessions each left at a tool call),
     // the active one last when it changed too (else another is left active: route picks again)
+    // (a conversation decoding in the group is left for the next idle save)
     size_t saved = 0, act = e->active;
+    bool left = false;
     for (size_t pass = 0; pass < 2; pass++)
         for (size_t i = 0; i < e->n_conv; i++) {
             if ((i == act) != (pass == 1) || (e->saved_set[i] && e->saved_gen[i] == e->conv_gen[i])) continue;
+            if (e->busy[i]) {
+                left = true;
+                continue;
+            }
             serve_save(e, i);
             saved++;
         }
-    e->idle_pending = false;
+    e->idle_pending = left;
     turn_done(e);
     return saved > 0;
 }
@@ -2428,7 +2708,7 @@ static Err handle(Engine *e, Arena *a, Conn *c, Req *h, Str body, Fmt fmt, Work 
     int lora = model_name.len > 0 ? model_lora_find(e->m, arena_strndup(a, model_name.ptr, model_name.len)) : -1;
     w->status = 500;
     e->turn_open = false;
-    route(e, w->ids.ptr, n, lora, c->sink != NULL);
+    TRY(route(e, w->ids.ptr, n, lora, c->sink != NULL));
     reply_id = lora >= 0 ? model_lora_name(e->m, (size_t)lora) : base_id;
     TRY(ensure(e, n + max_tokens + CAP_SLACK));
     if (e->store && lora < 0) state_restore(e, w->ids.ptr, n);
@@ -2478,34 +2758,46 @@ static bool body_streams(Arena *a, Str body) {
 // Waits for turn t while the client waits too: a streamed request gets its head and a keep-alive
 // comment every 5 s (so the client's idle timeout does not fire while others run), a non-streamed
 // one is checked for a client that left. False when the client left (the turn is given up).
+// One tick of a queued request's wait: a streamed one gets its head (once) and a keep-alive comment,
+// a non-streamed one is checked for a client that left. True when the client left.
+static bool queued_tick(Conn *c, Fmt fmt, bool stream) {
+    if (!stream) return conn_peer_gone(c);
+    Err err = OK;
+    if (!c->head_sent) {
+        err = conn_writes(c, "HTTP/1.1 200 OK\r\nconnection: close\r\ntransfer-encoding: chunked\r\ncontent-type: "
+                             "text/event-stream\r\ncache-control: no-cache\r\n\r\n");
+        c->head_sent = true;
+    }
+    const char *ka = fmt == FMT_OPENAI ? ": queued\n\n" : "event: ping\ndata: {\"type\":\"ping\"}\n\n";
+    char hd[16];
+    snprintf(hd, sizeof hd, "%zx\r\n", strlen(ka));
+    if (!err) err = conn_writes(c, hd);
+    if (!err) err = conn_writes(c, ka);
+    if (!err) err = conn_writes(c, "\r\n");
+    if (!err) err = conn_flush(c);
+    return err != OK;
+}
+
 static bool wait_turn_keeping_alive(Engine *e, Arena *a, uint64_t t, Conn *c, Req *h, Fmt fmt, Str body, bool count) {
     if (turn_wait(e, t, 0)) return true; // not contended (server_serve, mostly): nothing more to do
     // count_tokens answers with one JSON body: never a stream head before it
     bool stream = !count && body_streams(a, body);
-    while (!turn_wait(e, t, 5000)) {
-        bool left;
-        if (stream) {
-            Err err = OK;
-            if (!c->head_sent) {
-                err = conn_writes(c, "HTTP/1.1 200 OK\r\nconnection: close\r\ntransfer-encoding: chunked\r\ncontent-type: "
-                                     "text/event-stream\r\ncache-control: no-cache\r\n\r\n");
-                c->head_sent = true;
-            }
-            const char *ka = fmt == FMT_OPENAI ? ": queued\n\n" : "event: ping\ndata: {\"type\":\"ping\"}\n\n";
-            char hd[16];
-            snprintf(hd, sizeof hd, "%zx\r\n", strlen(ka));
-            if (!err) err = conn_writes(c, hd);
-            if (!err) err = conn_writes(c, ka);
-            if (!err) err = conn_writes(c, "\r\n");
-            if (!err) err = conn_flush(c);
-            left = err != OK;
-        } else left = conn_peer_gone(c);
-        (void)h;
-        if (left) {
+    (void)h;
+    while (!turn_wait(e, t, 5000))
+        if (queued_tick(c, fmt, stream)) {
             turn_leave(e, t);
             return false;
         }
-    }
+    return true;
+}
+
+// The admission place of a generation request (batching on), kept alive as for the turn. False when
+// the client left (or the server stops) first.
+static bool wait_admission_keeping_alive(Engine *e, Arena *a, Conn *c, Fmt fmt, Str body) {
+    if (adm_take(e, 0)) return true;
+    bool stream = body_streams(a, body);
+    while (!adm_take(e, 5000))
+        if (serve_stop || queued_tick(c, fmt, stream)) return false;
     return true;
 }
 
@@ -2624,21 +2916,30 @@ static Err connection_at(Engine *e, int fd, bool guard, bool guard_fd, void (*au
             Str bs = str_n(arena_dup(&a, body.ptr ? body.ptr : "", body.len + 1), body.len);
             buf_free(&body);
             Work w = {.status = 400};
+            bool counting = str_ends(path, S("/count_tokens"));
+            // batching on: a place among the requests decoding at once, before the turn
+            const bool adm = e->batch_cap && !counting;
+            if (adm && !wait_admission_keeping_alive(e, &a, c, fmt, bs)) {
+                arena_reset(&a);
+                ret = "ClientGone";
+                goto done;
+            }
             // the engine's turn: only now, with the whole request read
             uint64_t t = turn_take(e);
-            if (!wait_turn_keeping_alive(e, &a, t, c, &h, fmt, bs, str_ends(path, S("/count_tokens")))) {
+            if (!wait_turn_keeping_alive(e, &a, t, c, &h, fmt, bs, counting)) {
+                if (adm) adm_put(e);
                 vec_free(&w.ids);
                 arena_reset(&a);
                 ret = "ClientGone";
                 goto done;
             }
-            bool counting = str_ends(path, S("/count_tokens"));
             Err err = counting ? count_tokens(e, &a, c, &h, bs, &w.status) : handle(e, &a, c, &h, bs, fmt, &w);
             if (!counting) {
                 if (err) e->turn_open = true; // a reply cut short: pending, as after a tool call
                 serve_after_reply(e, err == NULL);
             }
             turn_done(e);
+            if (adm) adm_put(e);
             if (err) {
                 dbg("request failed: %s\n", err);
                 // a client that is gone gets nothing; a started stream ends with an error event
@@ -2948,6 +3249,14 @@ static Err engine_open(Arena *arena, const char *dir, const char *const *loras, 
     e->kwargs_default = kwd;
     turns_init(&e->turns);
     pthread_mutex_init(&e->feed_mu, NULL);
+    pthread_mutex_init(&e->grp.mu, NULL);
+    pthread_cond_init(&e->grp.cv, NULL);
+    pthread_mutex_init(&e->adm_mu, NULL);
+    pthread_cond_init(&e->adm_cv, NULL);
+    // batched decode: up to the model's lanes, and no more requests than conversations (each one
+    // decoding in the group keeps its own)
+    e->batch_cap = model_batch_max(m) > 0 && batching_switch() && e->max_conv >= 2 ? MIN(model_batch_max(m), e->max_conv) : 0;
+    if (e->batch_cap) dbg("saetta: batched decode of up to %zu requests at once\n", e->batch_cap);
     st->ctx = e->s->max_cap;
     e->opened_ns = t0;
     e->dir = arena_strdup(arena, dir);
@@ -3001,17 +3310,28 @@ Err server_engine_chat_session(Engine *e, Str body, const char *session,
     Arena a = {0};
     Str bs = str_n(arena_dup(&a, body.ptr ? body.ptr : "", body.len + 1), body.len);
     Work w = {.status = 400};
-    // the engine's turn; a caller that leaves meanwhile (Esc) gives it up
+    // batching on: a place among the requests decoding at once; then the engine's turn; a caller
+    // that leaves meanwhile (Esc) gives them up
+    const bool adm = e->batch_cap > 0;
+    if (adm)
+        while (!adm_take(e, 100))
+            if (sink(ctx, 0, NULL, 0)) {
+                arena_reset(&a);
+                free(c);
+                return OK;
+            }
     uint64_t t = turn_take(e);
     while (!turn_wait(e, t, 100))
         if (sink(ctx, 0, NULL, 0)) {
             turn_leave(e, t);
+            if (adm) adm_put(e);
             arena_reset(&a);
             free(c);
             return OK;
         }
     Err err = handle(e, &a, c, &h, bs, FMT_OPENAI, &w);
     turn_done(e);
+    if (adm) adm_put(e);
     Err ret = OK;
     if (err) {
         dbg("request failed: %s\n", err);
@@ -3200,7 +3520,8 @@ Err server_engine_ahead(Engine *e, Str body, const char *session, const char *pa
     // (the active one only: activating another would trim the active one's checkpoints, taking from
     // a conversation the read does not serve)
     size_t ci = e->active;
-    if (!(ci < e->n_conv && !strcmp(e->owner[ci], session) && e->owner_gen[ci] == e->conv_gen[ci] && e->conv_lora[ci] == -1)) {
+    if (!(ci < e->n_conv && !e->busy[ci] && !strcmp(e->owner[ci], session) && e->owner_gen[ci] == e->conv_gen[ci] &&
+          e->conv_lora[ci] == -1)) {
         why = "the conversation in use is not this session's, or was used since";
         goto done;
     }

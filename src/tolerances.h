@@ -38,6 +38,21 @@
 #define TOL_F16_DECODE_ARGMAX_MAX_TOKENS 2048
 #define TOL_PREFILL_FAST_LAYER_REL 0.2f // f32
 
+// Batched decode (model_step_batch) against model_step, max |error| of a logits row relative to its
+// largest |logit|, with the greedy argmax equal on every row (src/test/batch.c, which prints the
+// basis below in each run). The batch rows run the kernels of a verification chunk, whose rows the
+// speculative path already accepts in place of decode's. Measured on Qwen4-35B-A3B, 2026-12-05, 4
+// conversations of 23 to 3,100 tokens, 128 greedy steps each: most rows differ by about 1e-5, but at
+// some steps a 1e-5 difference in the recurrent state or KV grows to percents (and the state carries
+// it on): verification chunks of 4 and 8 against model_step reached 0.0675 (accelerated path; 11 of
+// 512 rows past 1e-3) and 0.149 (SAETTA_NO_ACCEL=1, whose prompt state differs; 140 rows past 1e-3);
+// model_step continuing from a state the batch advanced 64 steps reached 0.144 against model_step
+// throughout, with the same kernels. The batch: 0.0675 at most (B = 1 from the prompt's state:
+// 3.7e-5), 0.149 with SAETTA_NO_ACCEL=1, argmax equal on all 1,792 rows in both. The bound is about
+// 1.7x the verification chunks' largest; argmax equality is the sharp check (a lane reading another
+// lane's rows changes the text at once).
+#define TOL_BATCH_LOGITS_REL 0.25 // f64
+
 // Run-time LoRA (src/kernels/lora.metal: down t = A x, up y += scale * B t, f16 weights, f32
 // accumulation), GPU against the scalar f64 reference, max error relative to the largest output.
 // Measured 2026-11-20 on random f16 weights in [-1, 1): down 2.2e-7 (T <= 8, tree sum) and

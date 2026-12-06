@@ -5,6 +5,12 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+## [0.41.1] - 2026-12-06
+
+### Changed
+
+- README and site: the performance section no longer compares with a published run on other hardware. No change to the program.
+
 ## [0.41.0] - 2026-12-05
 
 ### Added

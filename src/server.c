@@ -21,6 +21,7 @@
 #include "anthropic.h"
 #include "chat.h"
 #include "download.h"
+#include "repeat.h"
 #include "gpu.h"
 #include "fit.h"
 #include "http.h"
@@ -1792,6 +1793,7 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
     size_t passes = 0;
     uint32_t *gen_ids = ARENA_ARRAY(a, uint32_t, max_tokens + 1);
     size_t n_gen_ids = 0;
+    const bool loop_stop = repeat_on();
     // speculation counters of this request (the "spec:" log line): passes, drafted, accepted
     size_t lk_p = 0, lk_d = 0, lk_a = 0, mtp_p = 0, mtp_d = 0, mtp_a = 0, fed_p = 0;
     // plain steps by cause: lookup paused by the gate (no MTP head), MTP depth 0, MTP gave no draft, nothing to draft from
@@ -1827,6 +1829,14 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
             DTRY(out_keep_alive(out, 5000));
         }
         if (n_gen >= max_tokens) break;
+        // a reply caught in a loop ends as if at max_tokens (repeat.h; SAETTA_LOOP_STOP=0: off)
+        if (n_gen_ids % REPEAT_EVERY == 0 && loop_stop) {
+            size_t period = repeat_period(gen_ids, n_gen_ids);
+            if (period) {
+                dbg("saetta: the reply repeats a %zu-token block word for word; ended at %zu tokens\n", period, n_gen);
+                break;
+            }
+        }
         if (n_gen % GONE_EVERY == 0 && (serve_stop || (!out && conn_peer_gone(c)))) DTRY("ClientGone");
         lookup_push(lk, t);
         if (qi < qn) {

@@ -23,6 +23,7 @@
 | `SAETTA_PORT` | 8080 | the port `saetta start` uses |
 | `SAETTA_CONVERSATIONS` | 4 | conversations the server keeps between turns |
 | `SAETTA_BATCH` | on for Qwen4-35B-A3B | requests that arrive together decode in one batch, up to 4 (or `SAETTA_CONVERSATIONS` when lower); `0` answers them one after another; `1` turns it on for Qwen3.8-Flash-Next too (untested there) |
+| `SAETTA_LOOP_STOP` | on | a reply whose newest 1,024 tokens or more are one block written 4 times or more, word for word, ends there (finish reason `length`); `0` lets it run to `max_tokens` |
 | `SAETTA_SERVE_SERIAL` | unset | `1`: `saetta serve` answers its connections one after another on one thread, as before 0.41 |
 | `SAETTA_SPEC` / `SAETTA_MTP` | 1 / 1 | `0` turns speculative decoding / the MTP head (Inkling: the DSpark drafter) off |
 | `SAETTA_DSPARK` | unset | Inkling 2 Mini: `1` loads the downloaded DSpark drafter (or a path to its `mtp.safetensors`); off by default |

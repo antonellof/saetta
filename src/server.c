@@ -158,6 +158,11 @@ typedef struct Engine {
     // SAETTA_ROOM_GB (an experiment): the GPU memory conversations may take beyond what the engine
     // held when it came up (room_alloc0), as on a Mac with less memory; 0: the machine's own limits
     uint64_t room_cap, room_alloc0;
+    // The most GPU memory the engine may hold (allocated, less the n-gram table's clean pages,
+    // mem_paged): this Mac's RAM less FIT_KV_RESERVE_GB, the rule the context was fitted by at load.
+    // A conversation does not grow past it (ensure): the context is full there, as at SAETTA_CTX.
+    // 0: no limit (SAETTA_IGNORE_MEMORY).
+    uint64_t mem_cap, mem_paged;
     // LoRA adapter (model_lora_find index, -1: none) whose state each conversation holds: its
     // KV cache, restore and prefix points depend on it, so reuse stays within one adapter
     int conv_lora[MAX_CONV];
@@ -362,6 +367,13 @@ static bool conv_empty(Engine *e, size_t i) {
     return ck[0].tokens.len == 0 && ck[1].tokens.len == 0;
 }
 
+// Whether the engine may allocate bytes more without passing this Mac's memory (Engine.mem_cap).
+static bool mem_holds(Engine *e, uint64_t bytes) {
+    if (!e->mem_cap) return true;
+    const uint64_t al = sx_device_allocated_size(e->g->dev), used = al > e->mem_paged ? al - e->mem_paged : al;
+    return used + bytes <= e->mem_cap;
+}
+
 // GPU bytes free under the working-set limit.
 static uint64_t free_bytes(Engine *e) {
     uint64_t ws = sx_device_recommended_working_set(e->g->dev), al = sx_device_allocated_size(e->g->dev);
@@ -373,6 +385,7 @@ static uint64_t free_bytes(Engine *e) {
 // working-set limit, while RAM has room; inactive pages are not counted, they hold the
 // mapped weights).
 static bool room_for(Engine *e, uint64_t bytes, uint64_t gpu_margin) {
+    if (!mem_holds(e, bytes)) return false;
     if (e->room_cap) {
         const uint64_t al = sx_device_allocated_size(e->g->dev), used = al > e->room_alloc0 ? al - e->room_alloc0 : 0;
         if (used + bytes > e->room_cap) return false;
@@ -611,16 +624,27 @@ static bool evict_one(Engine *e) {
 }
 
 // Grows the active conversation to hold need tokens (in steps of CAP_STEP, at most
-// SAETTA_CTX), emptying other conversations first when GPU memory is short. The active
-// conversation always gets its SAETTA_CTX, as when it was preallocated: the working-set
-// limit only decides whether the others keep their memory (with the full pack, the
-// weights alone already pass it).
+// SAETTA_CTX), emptying other conversations first when GPU memory is short. The working-set
+// limit only decides whether the others keep their memory (with the full pack, the weights
+// alone already pass it); the active conversation gets its SAETTA_CTX unless the growth would
+// take the engine past this Mac's memory (Engine.mem_cap: the new buffers are allocated before
+// the old ones are freed) once the other conversations are emptied, which the context fitted at
+// load never reaches: then the context is full ("PromptTooLong", which clients answer by
+// compacting), and the Mac does not swap.
 static Err ensure(Engine *e, size_t need) {
     if (need <= e->s->cap) return OK;
     size_t cap = MIN(e->s->max_cap, ALIGN_UP(need, CAP_STEP));
+    const uint64_t bytes = session_kv_bytes(e->s, cap);
     // inactive conversations' checkpoints go first, then whole conversations
-    while (!room_for(e, session_kv_bytes(e->s, cap), 2ull << 30))
+    while (!room_for(e, bytes, 2ull << 30))
         if (!drop_held_points(e) && !evict_one(e)) break;
+    if (!mem_holds(e, bytes)) {
+        const uint64_t al = sx_device_allocated_size(e->g->dev), used = al > e->mem_paged ? al - e->mem_paged : al;
+        dbg("saetta: the context cannot grow to %zu tokens: %s GB in use and %s GB more would pass this Mac's %s GB\n", cap,
+            fx((double)used / (double)(1 << 30), 1), fx((double)bytes / (double)(1 << 30), 1),
+            fx((double)e->mem_cap / (double)(1 << 30), 1));
+        return "PromptTooLong";
+    }
     return session_grow(e->s, e->g, cap);
 }
 
@@ -1233,7 +1257,12 @@ void server_error_json(Buf *o, bool anthropic, int status, Str msg) {
         buf_printf(o, ",\"type\":\"%s\"}}", type);
     }
 }
-static void error_json(Buf *o, Fmt fmt, int status, Str msg) { server_error_json(o, fmt == FMT_ANTHROPIC, status, msg); }
+static void error_json(Buf *o, Fmt fmt, int status, Str msg) {
+    // a full context, in the words clients look for to compact and retry ("prompt is too long":
+    // pi's and Saetta Code's overflow patterns, Claude Code's)
+    if (str_eqz(msg, "PromptTooLong")) msg = S("PromptTooLong: the prompt is too long for this context");
+    server_error_json(o, fmt == FMT_ANTHROPIC, status, msg);
+}
 
 static Err respond_error(Conn *c, Req *h, int status, Fmt fmt, Err err) {
     Buf msg = {0};
@@ -2778,7 +2807,9 @@ static Err handle(Engine *e, Arena *a, Conn *c, Req *h, Str body, Fmt fmt, Work 
     e->turn_open = false;
     TRY(route(e, w->ids.ptr, n, lora, c->sink != NULL));
     reply_id = lora >= 0 ? model_lora_name(e->m, (size_t)lora) : base_id;
-    TRY(ensure(e, n + max_tokens + CAP_SLACK));
+    Err ee = ensure(e, n + max_tokens + CAP_SLACK);
+    if (ee && !strcmp(ee, "PromptTooLong")) w->status = 400; // the context is full: a client error, as above
+    TRY(ee);
     if (e->store && lora < 0) state_restore(e, w->ids.ptr, n);
     Start start = plan(e, w->ids.ptr, n, true);
     stats_begin(e->st, fmt == FMT_ANTHROPIC, n, start.n, max_tokens);
@@ -3231,6 +3262,8 @@ static Err engine_open(Arena *arena, const char *dir, const char *const *loras, 
                        paged = fit_pack_paged_bytes(pack), used = alloc > paged ? alloc - paged : alloc;
         const char *ig = getenv("SAETTA_IGNORE_MEMORY");
         if (ram && !(ig && strcmp(ig, "0") != 0)) {
+            e->mem_cap = ram > (uint64_t)FIT_KV_RESERVE_GB * gib ? ram - (uint64_t)FIT_KV_RESERVE_GB * gib : 1;
+            e->mem_paged = paged;
             const uint64_t budget = ram > used + (uint64_t)FIT_KV_RESERVE_GB * gib ? ram - used - (uint64_t)FIT_KV_RESERVE_GB * gib : 0;
             const size_t c0 = MIN(CAP0, max_cap), have = session_conv_bytes(e->s, c0);
             // growing a conversation allocates the new buffers before it frees the old ones

@@ -11,6 +11,7 @@
 #define SAETTA_SERVER_H
 
 #include "base.h"
+#include "chat.h"
 #include "json.h"
 #include "qgen.h"
 #include "spec.h"
@@ -152,17 +153,27 @@ typedef struct {
 // an integer from 1 to SESSION_CTX_MAX), temperature (1; 0 to 1e6), top_p (0.95; 0 to 1),
 // top_k (20; below 1 means 256, the most kept), seed (any integer an i64 holds),
 // thinking_token_budget (none; an integer from 0 to SESSION_CTX_MAX: the reasoning tokens the reply
-// may write before the engine closes it with "\n</think>\n\n"). Errors: "BadMaxTokens",
-// "BadTemperature", "BadTopP", "BadTopK", "BadSeed", "BadThinkingBudget".
+// may write before the engine closes it with "\n</think>\n\n"), presence_penalty and
+// frequency_penalty (0; -2 to 2, src/penalty.h). set_* say which sampling fields the request gave
+// (the model's defaults fill the rest, server_mode_sampling). Errors: "BadMaxTokens",
+// "BadTemperature", "BadTopP", "BadTopK", "BadSeed", "BadThinkingBudget", "BadPenalty".
 typedef struct {
     size_t max_tokens;
     Sampling sp;
+    float presence, frequency;
+    bool set_temperature, set_top_p, set_top_k, set_presence;
     bool has_seed;
     uint64_t seed;
     bool has_budget;
     size_t think_budget;
 } ReqNumbers;
 Err server_request_numbers(const JValue *r, ReqNumbers *out);
+
+// The sampling a model's card recommends for the fields a request leaves out. Qwen4-35B-A3B
+// (Qwen/Qwen4-35B-A3B model card, as Strata applies it for qwen4exp): thinking temperature 1.0,
+// top_p 0.95, top_k 20; thinking off temperature 0.7, top_p 0.8, top_k 20, presence_penalty 1.5.
+// A greedy request (temperature 0) takes no default penalty. Other chat formats: unchanged.
+void server_mode_sampling(ReqNumbers *rn, ChatFormat chat, bool thinking);
 
 // The k largest of logits[0..n) into cand[0..k), largest first (ties: earlier index first);
 // returns how many (min(k, n)).

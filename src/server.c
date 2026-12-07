@@ -21,6 +21,7 @@
 #include "anthropic.h"
 #include "chat.h"
 #include "download.h"
+#include "penalty.h"
 #include "repeat.h"
 #include "gpu.h"
 #include "fit.h"
@@ -1185,6 +1186,22 @@ static uint32_t argmax_pick(void *ctx, const float *row, bool has_draft, uint32_
     return model_argmax(row, *(const size_t *)ctx);
 }
 
+// A token rule under the reply's penalty (src/penalty.h): the inner rule reads the penalized row,
+// and the token it returns counts as written (a round picks its rows in order and every pick is
+// emitted, up to the first one that differs from the draft).
+typedef struct {
+    SpecPick pick;
+    void *ctx;
+    Penalty *pen;
+} PenPick;
+
+static uint32_t pen_pick(void *ctx, const float *row, bool has_draft, uint32_t d) {
+    PenPick *p = ctx;
+    uint32_t t = p->pick(p->ctx, penalty_row(p->pen, row), has_draft, d);
+    penalty_note(p->pen, t);
+    return t;
+}
+
 // The token rule of a speculation round with a budget and no grammar: the budget's token when it
 // writes one, else the rule of the round without it (argmax, or SampleChooser's).
 typedef struct {
@@ -1789,7 +1806,12 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
             goto dec_end;                                                                                                         \
         }                                                                                                                         \
     } while (0)
-    uint32_t next = gr ? gram_sample(rng, gr, &gs, logits, vocab, sp, cand, &g_masked, &glog) : sample(rng, logits, vocab, sp, cand);
+    // presence and frequency penalties over the reply's tokens (src/penalty.h); none under
+    // SAETTA_BENCH_GREEDY, which repeats a session token for token
+    Penalty *pen = fixed ? NULL : penalty_new(a, vocab, rn->presence, rn->frequency);
+#define PR(row) penalty_row(pen, (row))
+    uint32_t next = gr ? gram_sample(rng, gr, &gs, PR(logits), vocab, sp, cand, &g_masked, &glog) : sample(rng, PR(logits), vocab, sp, cand);
+    penalty_note(pen, next);
     size_t passes = 0;
     uint32_t *gen_ids = ARENA_ARRAY(a, uint32_t, max_tokens + 1);
     size_t n_gen_ids = 0;
@@ -1867,7 +1889,8 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
             if (gnd == 0) {
                 pl_none++;
                 if (budget_forcing(&bud)) next = bud.close[bud.fi];
-                else next = gr ? gram_sample(rng, gr, &gs, row, vocab, sp, cand, &g_masked, &glog) : sample(rng, row, vocab, sp, cand);
+                else next = gr ? gram_sample(rng, gr, &gs, PR(row), vocab, sp, cand, &g_masked, &glog) : sample(rng, PR(row), vocab, sp, cand);
+                penalty_note(pen, next);
                 continue;
             }
             // the MTP draft verified in the pass: accepted by the solo round's rules (its own sampler,
@@ -1876,20 +1899,16 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
             SpecResult sr;
             Budget bc = bud; // the round's copy
             bool bud_open = bud.on && !bud.done;
-            if (gr) {
-                GramPick gp = {gr, gs, rng, sp, cand, vocab, 0, &glog, 0, bud_open ? &bc : NULL};
-                DTRY(model_spec_batch_pick(e->m, ln, row, gram_pick, &gp, &sr));
-                g_masked += gp.masked;
-            } else if (bud_open) {
-                BudPick bp = {bc, {rng, sp, cand, vocab}, greedy};
-                DTRY(model_spec_batch_pick(e->m, ln, row, bud_pick, &bp, &sr));
-            } else if (greedy) {
-                size_t v = vocab;
-                DTRY(model_spec_batch_pick(e->m, ln, row, argmax_pick, &v, &sr));
-            } else {
-                SampleChooser ch = {rng, sp, cand, vocab};
-                DTRY(model_spec_batch_pick(e->m, ln, row, server_sample_pick, &ch, &sr));
-            }
+            GramPick gp = {gr, gs, rng, sp, cand, vocab, 0, &glog, 0, bud_open ? &bc : NULL};
+            BudPick bp = {bc, {rng, sp, cand, vocab}, greedy};
+            size_t v = vocab;
+            SampleChooser ch = {rng, sp, cand, vocab};
+            SpecPick pk = gr ? gram_pick : bud_open ? bud_pick : greedy ? argmax_pick : server_sample_pick;
+            void *pc = gr ? (void *)&gp : bud_open ? (void *)&bp : greedy ? (void *)&v : (void *)&ch;
+            PenPick pp = {pk, pc, pen};
+            if (pen) pk = pen_pick, pc = &pp;
+            DTRY(model_spec_batch_pick(e->m, ln, row, pk, pc, &sr));
+            if (gr) g_masked += gp.masked;
             g_mtp_p++, g_mtp_d += gnd, g_mtp_a += sr.accepted;
             queue[0] = gdraft;
             queue[sr.accepted] = sr.next;
@@ -1940,17 +1959,18 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
             SpecResult sr;
             Budget bc = bud; // the round's copy
             bool bud_open = bud.on && !bud.done;
-            if (gr) {
-                GramPick gp = {gr, gs, rng, sp, cand, vocab, 0, &glog, 0, bud_open ? &bc : NULL};
-                DTRY(model_spec_verify(e->m, e->s, t, drafts, nd, gram_pick, &gp, &sr));
-                g_masked += gp.masked;
-            } else if (bud_open) {
-                BudPick bp = {bc, {rng, sp, cand, vocab}, greedy};
-                DTRY(model_spec_verify(e->m, e->s, t, drafts, nd, bud_pick, &bp, &sr));
-            } else if (greedy) DTRY(model_spec_greedy(e->m, e->s, t, drafts, nd, &sr));
+            if (greedy && !gr && !bud_open && !pen) DTRY(model_spec_greedy(e->m, e->s, t, drafts, nd, &sr));
             else {
-                SampleChooser ch = {rng, sp, cand, model_info(e->m)->vocab};
-                DTRY(model_spec_verify(e->m, e->s, t, drafts, nd, server_sample_pick, &ch, &sr));
+                GramPick gp = {gr, gs, rng, sp, cand, vocab, 0, &glog, 0, bud_open ? &bc : NULL};
+                BudPick bp = {bc, {rng, sp, cand, vocab}, greedy};
+                size_t v = vocab;
+                SampleChooser ch = {rng, sp, cand, vocab};
+                SpecPick pk = gr ? gram_pick : bud_open ? bud_pick : greedy ? argmax_pick : server_sample_pick;
+                void *pc = gr ? (void *)&gp : bud_open ? (void *)&bp : greedy ? (void *)&v : (void *)&ch;
+                PenPick pp = {pk, pc, pen};
+                if (pen) pk = pen_pick, pc = &pp;
+                DTRY(model_spec_verify(e->m, e->s, t, drafts, nd, pk, pc, &sr));
+                if (gr) g_masked += gp.masked;
             }
             if (from_mtp) depth_record(depth, nd, sr.accepted, depth_ms(depth, nd, tr0, fixed));
             else if (has_mtp) gate_record(gate, nd, sr.accepted, match, fixed ? gate->ms[MIN(nd + 1, (size_t)GATE_TMAX)] : round_ms(tr0));
@@ -1969,12 +1989,14 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
             else if (why == 3) pl_nomtp++;
             else pl_none++;
             if (budget_forcing(&bud)) next = bud.close[bud.fi];
-            else next = gr ? gram_sample(rng, gr, &gs, logits, vocab, sp, cand, &g_masked, &glog) : sample(rng, logits, vocab, sp, cand);
+            else next = gr ? gram_sample(rng, gr, &gs, PR(logits), vocab, sp, cand, &g_masked, &glog) : sample(rng, PR(logits), vocab, sp, cand);
+            penalty_note(pen, next);
             if (has_mtp) depth_record(depth, 0, 0, depth_ms(depth, 0, tr0, fixed));
         }
     }
 dec_end:
 #undef DTRY
+#undef PR
     // a group member takes the turn again with its conversation back in the session: the end of the
     // reply below (its restore point, the response) and the caller's turn_done run in that turn
     if (grp) group_leave(e, slot, ci);
@@ -2214,19 +2236,35 @@ Err server_request_numbers(const JValue *r, ReqNumbers *out) {
         out->max_tokens = (size_t)v;
     }
     out->sp.temperature = 1.0f;
-    if (num(field(r, "temperature"), &v)) {
+    out->set_temperature = num(field(r, "temperature"), &v);
+    if (out->set_temperature) {
         if (!(v >= 0 && v <= 1e6)) return "BadTemperature";
         out->sp.temperature = (float)v;
     }
     out->sp.top_p = 0.95f;
-    if (num(field(r, "top_p"), &v)) {
+    out->set_top_p = num(field(r, "top_p"), &v);
+    if (out->set_top_p) {
         if (!(v >= 0 && v <= 1)) return "BadTopP";
         out->sp.top_p = (float)v;
     }
     // top_k below 1 (0 conventionally means no limit) samples from the 256 kept candidates
-    double tk = num(field(r, "top_k"), &v) ? v : 20;
+    out->set_top_k = num(field(r, "top_k"), &v);
+    double tk = out->set_top_k ? v : 20;
     if (isnan(tk)) return "BadTopK";
     out->sp.top_k = tk < 1 ? 256 : (size_t)fmin(256, tk);
+    out->presence = out->frequency = 0;
+    out->set_presence = num(field(r, "presence_penalty"), &v);
+    if (out->set_presence) {
+        if (!(v >= -2 && v <= 2)) return "BadPenalty";
+        out->presence = (float)v;
+    }
+    if (num(field(r, "frequency_penalty"), &v)) {
+        if (!(v >= -2 && v <= 2)) return "BadPenalty";
+        out->frequency = (float)v;
+    }
+    // a penalty field that is not a number (null is absent)
+    const JValue *pf = field(r, "presence_penalty"), *ff = field(r, "frequency_penalty");
+    if ((pf && pf->kind != J_NULL && !out->set_presence) || (ff && ff->kind != J_NULL && !num(ff, &v))) return "BadPenalty";
     out->has_seed = num(field(r, "seed"), &v);
     out->seed = 0;
     if (out->has_seed) {
@@ -2244,6 +2282,14 @@ Err server_request_numbers(const JValue *r, ReqNumbers *out) {
         out->think_budget = (size_t)v;
     }
     return OK;
+}
+
+void server_mode_sampling(ReqNumbers *rn, ChatFormat chat, bool thinking) {
+    if (chat != CHAT_QWEN4) return;
+    if (!rn->set_temperature) rn->sp.temperature = thinking ? 1.0f : 0.7f;
+    if (!rn->set_top_p) rn->sp.top_p = thinking ? 0.95f : 0.8f;
+    if (!rn->set_top_k) rn->sp.top_k = 20;
+    if (!rn->set_presence && !thinking && rn->sp.temperature > 0) rn->presence = 1.5f;
 }
 
 // ---- conversation state on the SSD (src/state_store.h) ------------------------------------------
@@ -2778,6 +2824,7 @@ static Err handle(Engine *e, Arena *a, Conn *c, Req *h, Str body, Fmt fmt, Work 
     bool thinking = forced.len == 0 && (dsv41 ? str_ends(prompt, S("<think>")) && !str_ends(prompt, S("</think>"))
                                               : str_ends(prompt, str(chat_qwen_think_open(cf))));
     size_t asked = rn.max_tokens;
+    server_mode_sampling(&rn, cf, thinking);
     Sampling sp = rn.sp;
     // SAETTA_BENCH_GREEDY=1, for benchmarks only (tools/code/session_bench.py): greedy decoding
     // whatever the request asks, and the MTP depth controller fed no measured times (depth_ms), so a

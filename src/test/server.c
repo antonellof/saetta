@@ -115,6 +115,36 @@ static Err numbers(const char *body, ReqNumbers *rn) {
     return e;
 }
 
+// presence_penalty and frequency_penalty: OpenAI's range, -2 to 2; Qwen4's card defaults fill
+// only the fields a request leaves out, by thinking mode.
+TEST(server_penalties_and_qwen4_mode_defaults) {
+    ReqNumbers rn;
+    EXPECT_OK(numbers("{\"presence_penalty\":1.5,\"frequency_penalty\":-0.5}", &rn));
+    EXPECT(rn.presence == 1.5f && rn.frequency == -0.5f && rn.set_presence);
+    EXPECT_ERR(numbers("{\"presence_penalty\":3}", &rn), "BadPenalty");
+    EXPECT_ERR(numbers("{\"frequency_penalty\":\"x\"}", &rn), "BadPenalty");
+    EXPECT_OK(numbers("{\"presence_penalty\":null}", &rn));
+    EXPECT(rn.presence == 0 && !rn.set_presence);
+
+    EXPECT_OK(numbers("{}", &rn));
+    server_mode_sampling(&rn, CHAT_QWEN4, false);
+    EXPECT(rn.sp.temperature == 0.7f && rn.sp.top_p == 0.8f && rn.sp.top_k == 20 && rn.presence == 1.5f);
+    EXPECT_OK(numbers("{}", &rn));
+    server_mode_sampling(&rn, CHAT_QWEN4, true);
+    EXPECT(rn.sp.temperature == 1.0f && rn.sp.top_p == 0.95f && rn.presence == 0);
+    // what the request sets wins; greedy takes no default penalty
+    EXPECT_OK(numbers("{\"temperature\":1,\"presence_penalty\":0}", &rn));
+    server_mode_sampling(&rn, CHAT_QWEN4, false);
+    EXPECT(rn.sp.temperature == 1.0f && rn.sp.top_p == 0.8f && rn.presence == 0);
+    EXPECT_OK(numbers("{\"temperature\":0}", &rn));
+    server_mode_sampling(&rn, CHAT_QWEN4, false);
+    EXPECT(rn.sp.temperature == 0 && rn.presence == 0);
+    // another model's defaults are unchanged
+    EXPECT_OK(numbers("{}", &rn));
+    server_mode_sampling(&rn, CHAT_QWEN35, false);
+    EXPECT(rn.sp.temperature == 1.0f && rn.sp.top_p == 0.95f && rn.presence == 0);
+}
+
 // max_tokens and seed are checked before their integer conversion (negative, huge, NaN or
 // fractional values are 400s, not undefined casts).
 TEST(server_request_numbers_are_validated) {

@@ -128,12 +128,20 @@ sx_buffer *sx_buffer_wrap(sx_device *d, const void *ptr, size_t len) {
     return b ? (__bridge_retained sx_buffer *)b : NULL;
 }
 
+// Metal autoreleases what its getters and factories return (a buffer's contents and length
+// autorelease the buffer; a new command buffer and its encoder are autoreleased). The engine calls
+// them from threads with no autorelease pool (Saetta Code's agent, the HTTP connections), where an
+// autoreleased object is never released: every buffer ever touched stayed allocated, among them
+// each KV cache a growing context replaced (186 GB at 458K tokens). Each function that calls them
+// drains its own pool.
 sx_buffer *sx_buffer_new(sx_device *d, size_t len) {
-    id<MTLDevice> dev = (__bridge id<MTLDevice>)d->dev;
-    id<MTLBuffer> b = [dev newBufferWithLength:len options:MTLResourceStorageModeShared];
-    if (!b) return NULL;
-    memset(b.contents, 0, len);
-    return (__bridge_retained sx_buffer *)b;
+    @autoreleasepool {
+        id<MTLDevice> dev = (__bridge id<MTLDevice>)d->dev;
+        id<MTLBuffer> b = [dev newBufferWithLength:len options:MTLResourceStorageModeShared];
+        if (!b) return NULL;
+        memset(b.contents, 0, len);
+        return (__bridge_retained sx_buffer *)b;
+    }
 }
 
 void sx_buffer_release(sx_buffer *b) { if (b) (void)(__bridge_transfer id)(void *)b; }
@@ -143,9 +151,17 @@ sx_buffer *sx_buffer_retain(sx_buffer *b) {
     return b;
 }
 
-void *sx_buffer_contents(sx_buffer *b) { return ((__bridge id<MTLBuffer>)(void *)b).contents; }
+void *sx_buffer_contents(sx_buffer *b) {
+    @autoreleasepool {
+        return ((__bridge id<MTLBuffer>)(void *)b).contents;
+    }
+}
 
-size_t sx_buffer_length(const sx_buffer *b) { return ((__bridge id<MTLBuffer>)(void *)b).length; }
+size_t sx_buffer_length(const sx_buffer *b) {
+    @autoreleasepool {
+        return ((__bridge id<MTLBuffer>)(void *)b).length;
+    }
+}
 
 sx_pipeline *sx_pipeline_from_source(sx_device *d, const char *source, const char *name, char *err, size_t err_cap) {
     return sx_pipeline_from_source_fc(d, source, name, NULL, 0, err, err_cap);
@@ -153,41 +169,43 @@ sx_pipeline *sx_pipeline_from_source(sx_device *d, const char *source, const cha
 
 sx_pipeline *sx_pipeline_from_source_fc(sx_device *d, const char *source, const char *name, const uint32_t *fc,
                                         size_t nfc, char *err, size_t err_cap) {
-    id<MTLDevice> dev = (__bridge id<MTLDevice>)d->dev;
-    MTLCompileOptions *o = [MTLCompileOptions new];
-    o.languageVersion = MTLLanguageVersion4_0;
-    // Metal's default is MTLMathModeFast with the metal::fast functions (checked on macOS
-    // 27.2). SAETTA_METAL_MATH=safe|relaxed|fast picks the mode, for the precision A/B.
-    const char *mm = getenv("SAETTA_METAL_MATH");
-    if (mm && strcmp(mm, "safe") == 0) {
-        o.mathMode = MTLMathModeSafe;
-        o.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
-    } else if (mm && strcmp(mm, "relaxed") == 0) {
-        o.mathMode = MTLMathModeRelaxed;
+    @autoreleasepool {
+        id<MTLDevice> dev = (__bridge id<MTLDevice>)d->dev;
+        MTLCompileOptions *o = [MTLCompileOptions new];
+        o.languageVersion = MTLLanguageVersion4_0;
+        // Metal's default is MTLMathModeFast with the metal::fast functions (checked on macOS
+        // 27.2). SAETTA_METAL_MATH=safe|relaxed|fast picks the mode, for the precision A/B.
+        const char *mm = getenv("SAETTA_METAL_MATH");
+        if (mm && strcmp(mm, "safe") == 0) {
+            o.mathMode = MTLMathModeSafe;
+            o.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
+        } else if (mm && strcmp(mm, "relaxed") == 0) {
+            o.mathMode = MTLMathModeRelaxed;
+        }
+        NSError *e = nil;
+        id<MTLLibrary> lib = [dev newLibraryWithSource:[NSString stringWithUTF8String:source] options:o error:&e];
+        if (!lib) { copy_err(err, err_cap, e.localizedDescription); return NULL; }
+        id<MTLFunction> fn;
+        if (nfc == 0) {
+            fn = [lib newFunctionWithName:[NSString stringWithUTF8String:name]];
+        } else {
+            MTLFunctionConstantValues *cv = [MTLFunctionConstantValues new];
+            for (size_t i = 0; i < nfc; i++) [cv setConstantValue:&fc[i] type:MTLDataTypeUInt atIndex:i];
+            fn = [lib newFunctionWithName:[NSString stringWithUTF8String:name] constantValues:cv error:&e];
+            if (!fn && e) { copy_err(err, err_cap, e.localizedDescription); return NULL; }
+        }
+        if (!fn) { copy_err(err, err_cap, [NSString stringWithFormat:@"no function %s", name]); return NULL; }
+        // labelled with the function name, so a dispatch that does not fit can name its kernel
+        MTLComputePipelineDescriptor *pd = [MTLComputePipelineDescriptor new];
+        pd.computeFunction = fn;
+        pd.label = [NSString stringWithUTF8String:name];
+        id<MTLComputePipelineState> p = [dev newComputePipelineStateWithDescriptor:pd
+                                                                           options:MTLPipelineOptionNone
+                                                                        reflection:nil
+                                                                             error:&e];
+        if (!p) { copy_err(err, err_cap, e.localizedDescription); return NULL; }
+        return (__bridge_retained sx_pipeline *)p;
     }
-    NSError *e = nil;
-    id<MTLLibrary> lib = [dev newLibraryWithSource:[NSString stringWithUTF8String:source] options:o error:&e];
-    if (!lib) { copy_err(err, err_cap, e.localizedDescription); return NULL; }
-    id<MTLFunction> fn;
-    if (nfc == 0) {
-        fn = [lib newFunctionWithName:[NSString stringWithUTF8String:name]];
-    } else {
-        MTLFunctionConstantValues *cv = [MTLFunctionConstantValues new];
-        for (size_t i = 0; i < nfc; i++) [cv setConstantValue:&fc[i] type:MTLDataTypeUInt atIndex:i];
-        fn = [lib newFunctionWithName:[NSString stringWithUTF8String:name] constantValues:cv error:&e];
-        if (!fn && e) { copy_err(err, err_cap, e.localizedDescription); return NULL; }
-    }
-    if (!fn) { copy_err(err, err_cap, [NSString stringWithFormat:@"no function %s", name]); return NULL; }
-    // labelled with the function name, so a dispatch that does not fit can name its kernel
-    MTLComputePipelineDescriptor *pd = [MTLComputePipelineDescriptor new];
-    pd.computeFunction = fn;
-    pd.label = [NSString stringWithUTF8String:name];
-    id<MTLComputePipelineState> p = [dev newComputePipelineStateWithDescriptor:pd
-                                                                       options:MTLPipelineOptionNone
-                                                                    reflection:nil
-                                                                         error:&e];
-    if (!p) { copy_err(err, err_cap, e.localizedDescription); return NULL; }
-    return (__bridge_retained sx_pipeline *)p;
 }
 
 // SAETTA_METAL_MAX_THREADS_CAP=N: every pipeline reports at most N (read once; a test hook).
@@ -239,22 +257,24 @@ uint32_t sx_pipeline_thread_width(const sx_pipeline *p) {
 int sx_dispatch_sync(sx_device *d, sx_pipeline *p, const sx_arg *args, size_t nargs,
                      size_t groups, size_t threads, char *err, size_t err_cap) {
     if (check_fit(p, threads, err, err_cap)) return 1;
-    id<MTLCommandQueue> q = (__bridge id<MTLCommandQueue>)d->queue;
-    id<MTLCommandBuffer> cb = [q commandBuffer];
-    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-    [enc setComputePipelineState:(__bridge id<MTLComputePipelineState>)(void *)p];
-    for (size_t i = 0; i < nargs; i++) {
-        if (args[i].buffer)
-            [enc setBuffer:(__bridge id<MTLBuffer>)(void *)args[i].buffer offset:args[i].offset atIndex:i];
-        else
-            [enc setBytes:args[i].bytes length:args[i].bytes_len atIndex:i];
+    @autoreleasepool {
+        id<MTLCommandQueue> q = (__bridge id<MTLCommandQueue>)d->queue;
+        id<MTLCommandBuffer> cb = [q commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setComputePipelineState:(__bridge id<MTLComputePipelineState>)(void *)p];
+        for (size_t i = 0; i < nargs; i++) {
+            if (args[i].buffer)
+                [enc setBuffer:(__bridge id<MTLBuffer>)(void *)args[i].buffer offset:args[i].offset atIndex:i];
+            else
+                [enc setBytes:args[i].bytes length:args[i].bytes_len atIndex:i];
+        }
+        [enc dispatchThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
+        [enc endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        if (cb.error) { copy_err(err, err_cap, cb.error.localizedDescription); return 1; }
+        return 0;
     }
-    [enc dispatchThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
-    [enc endEncoding];
-    [cb commit];
-    [cb waitUntilCompleted];
-    if (cb.error) { copy_err(err, err_cap, cb.error.localizedDescription); return 1; }
-    return 0;
 }
 
 struct sx_cmd {
@@ -290,24 +310,28 @@ static int cmd_unfit_err(const sx_cmd *c, char *err, size_t err_cap) {
 }
 
 sx_cmd *sx_cmd_begin(sx_device *d) {
-    id<MTLCommandQueue> q = (__bridge id<MTLCommandQueue>)d->queue;
-    id<MTLCommandBuffer> cb = [q commandBufferWithUnretainedReferences];
-    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeSerial];
-    sx_cmd *c = calloc(1, sizeof *c);
-    c->cb = (void *)CFBridgingRetain(cb);
-    c->enc = (void *)CFBridgingRetain(enc);
-    return c;
+    @autoreleasepool {
+        id<MTLCommandQueue> q = (__bridge id<MTLCommandQueue>)d->queue;
+        id<MTLCommandBuffer> cb = [q commandBufferWithUnretainedReferences];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeSerial];
+        sx_cmd *c = calloc(1, sizeof *c);
+        c->cb = (void *)CFBridgingRetain(cb);
+        c->enc = (void *)CFBridgingRetain(enc);
+        return c;
+    }
 }
 
 sx_cmd *sx_cmd_begin_par(sx_device *d) {
-    id<MTLCommandQueue> q = (__bridge id<MTLCommandQueue>)d->queue;
-    id<MTLCommandBuffer> cb = [q commandBufferWithUnretainedReferences];
-    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
-    sx_cmd *c = calloc(1, sizeof *c);
-    c->cb = (void *)CFBridgingRetain(cb);
-    c->enc = (void *)CFBridgingRetain(enc);
-    c->conc = 1;
-    return c;
+    @autoreleasepool {
+        id<MTLCommandQueue> q = (__bridge id<MTLCommandQueue>)d->queue;
+        id<MTLCommandBuffer> cb = [q commandBufferWithUnretainedReferences];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
+        sx_cmd *c = calloc(1, sizeof *c);
+        c->cb = (void *)CFBridgingRetain(cb);
+        c->enc = (void *)CFBridgingRetain(enc);
+        c->conc = 1;
+        return c;
+    }
 }
 
 void sx_cmd_par_begin(sx_cmd *c) {
@@ -519,10 +543,12 @@ static void cmd_end_encoder(sx_cmd *c) {
 }
 
 static void cmd_open_encoder(sx_cmd *c) {
-    id<MTLCommandBuffer> cb = (__bridge id<MTLCommandBuffer>)c->cb;
-    id<MTLComputeCommandEncoder> enc =
-        [cb computeCommandEncoderWithDispatchType:c->conc ? MTLDispatchTypeConcurrent : MTLDispatchTypeSerial];
-    c->enc = (void *)CFBridgingRetain(enc);
+    @autoreleasepool {
+        id<MTLCommandBuffer> cb = (__bridge id<MTLCommandBuffer>)c->cb;
+        id<MTLComputeCommandEncoder> enc =
+            [cb computeCommandEncoderWithDispatchType:c->conc ? MTLDispatchTypeConcurrent : MTLDispatchTypeSerial];
+        c->enc = (void *)CFBridgingRetain(enc);
+    }
     c->ndisp = 0; // a new encoder starts after the old one's work
 }
 

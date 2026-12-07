@@ -36,6 +36,11 @@ JValue *code_oai_js_parse(Arena *a, Str text, char **err);
 // JSON.stringify of a tree from code_oai_js_parse or json_parse.
 void code_oai_js_write(Buf *out, const JValue *v);
 
+// The repetition guard's signature of an assistant message (src/code_main.c, code_main's turn
+// loop): the tool calls' name and arguments in order, or the text, as one string into out. Two
+// messages with the same signature emitted the same thing. Tested in src/test/code_main.c.
+void turn_signature(const JValue *msg, Buf *out);
+
 // pi's StreamingJsonParser for tool-call arguments, fed one delta at a time; the value is the
 // partial arguments object ({} until there is one), valid until the next feed.
 typedef struct CodeArgsParser CodeArgsParser;

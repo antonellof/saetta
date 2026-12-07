@@ -5,7 +5,11 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
-## [0.41.4] - 2026-12-07
+## [0.41.5] - 2026-12-07
+
+### Added
+
+- Saetta Code stops a reply that repeats itself across turns. The existing loop stop (`SAETTA_LOOP_STOP`) only catches a runaway **within one reply** (a long block written several times in a row). A small model can instead emit the same short answer: one identical tool call, or the same text, **every turn**, feeding the identical output back into the next request until the session ran hundreds of turns without progress (a Saetta Code session on Qwen4-35B-A3B re-emitted one `sed` command 111 times in a row). Saetta Code now compares each answer to the previous one; if the model emits the same tool calls (or the same text) for `SAETTA_REPEAT_LIMIT` turns in a row (default 2), the run ends and each tool call is reported unexecuted with a note to change course, instead of the same fixed point being fed back in. `SAETTA_REPEAT_LIMIT=0` turns the guard off, and a larger value tolerates more identical turns before stopping.
 
 ### Fixed
 

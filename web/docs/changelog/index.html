@@ -46,7 +46,7 @@
     <div class="wrap">
       <a class="brand" href="/">
         <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><path d="M18.5 3 7 18h7.5L12 29l13-16h-7.8z" fill="currentColor"/></svg>
-        Saetta <span class="ver">v0.41.4</span>
+        Saetta <span class="ver">v0.41.5</span>
       </a>
       <nav class="links">
         <button class="icon-btn nav-menu" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav-pages">
@@ -90,12 +90,16 @@
 <p>All notable changes to saetta and Saetta Code (<code>saetta code</code>), newest first. The format follows
 <a href="https://keepachangelog.com/en/1.1.0/" rel="noopener">Keep a Changelog</a>; versions are saetta&#39;s.</p>
 <h2 id="unreleased"><a class="anchor" href="#unreleased" aria-hidden="true" tabindex="-1">#</a>[Unreleased]</h2>
-<h2 id="0414---2026-12-07"><a class="anchor" href="#0414---2026-12-07" aria-hidden="true" tabindex="-1">#</a>[0.41.4] - 2026-12-07</h2>
+<h2 id="0415---2026-12-07"><a class="anchor" href="#0415---2026-12-07" aria-hidden="true" tabindex="-1">#</a>[0.41.5] - 2026-12-07</h2>
+<h3 id="added"><a class="anchor" href="#added" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<ul>
+<li>Saetta Code stops a reply that repeats itself across turns. The existing loop stop (<code>SAETTA_LOOP_STOP</code>) only catches a runaway <strong>within one reply</strong> (a long block written several times in a row). A small model can instead emit the same short answer: one identical tool call, or the same text, <strong>every turn</strong>, feeding the identical output back into the next request until the session ran hundreds of turns without progress (a Saetta Code session on Qwen4-35B-A3B re-emitted one <code>sed</code> command 111 times in a row). Saetta Code now compares each answer to the previous one; if the model emits the same tool calls (or the same text) for <code>SAETTA_REPEAT_LIMIT</code> turns in a row (default 2), the run ends and each tool call is reported unexecuted with a note to change course, instead of the same fixed point being fed back in. <code>SAETTA_REPEAT_LIMIT=0</code> turns the guard off, and a larger value tolerates more identical turns before stopping.</li>
+</ul>
 <h3 id="fixed"><a class="anchor" href="#fixed" aria-hidden="true" tabindex="-1">#</a>Fixed</h3>
 <ul>
 <li>Qwen4-35B-A3B no longer repeats itself in long agent sessions. Its model card sets, with thinking off, temperature 0.7, top_p 0.8, top_k 20 and <code>presence_penalty</code> 1.5, there &quot;to reduce endless repetition&quot;; saetta used the thinking settings in every mode and applied no penalty, so a long reply looped. Now every decode path lowers the logit of a token the reply has already written n times by <code>presence + frequency * n</code> before the token rule sees it (OpenAI&#39;s <code>presence_penalty</code> and <code>frequency_penalty</code>, -2 to 2, counted over the reply&#39;s own tokens, as in vLLM and Strata), and Qwen4 takes its card&#39;s values for the sampling fields a request leaves out, by thinking mode. A greedy request (temperature 0) gets no default penalty; other models are unchanged. The 0.41.3 word-for-word loop stop stays for a runaway reply.</li>
 </ul>
-<h3 id="added"><a class="anchor" href="#added" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-1"><a class="anchor" href="#added-1" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li>A reply caught in a loop ends: when its newest 1,024 tokens or more are one block written 4 times or more, word for word, the engine stops it there (finish reason <code>length</code>) instead of running to <code>max_tokens</code>. A Saetta Code session at 778K tokens of Qwen4-35B-A3B wrote the same 740-token block 35 times, 32,768 tokens in 5.6 minutes; it now ends at 9,152 tokens. No other long reply in the saved sessions trips it. <code>SAETTA_LOOP_STOP=0</code> turns it off.</li>
 </ul>
@@ -114,7 +118,7 @@
 <li>README and site: the performance section no longer compares with a published run on other hardware. No change to the program.</li>
 </ul>
 <h2 id="0410---2026-12-05"><a class="anchor" href="#0410---2026-12-05" aria-hidden="true" tabindex="-1">#</a>[0.41.0] - 2026-12-05</h2>
-<h3 id="added-1"><a class="anchor" href="#added-1" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-2"><a class="anchor" href="#added-2" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li>Batched decode: with Qwen4-35B-A3B, requests that arrive together decode in one pass on the GPU, up to 4 (or <code>SAETTA_CONVERSATIONS</code> when lower), each with its own sampling, stop strings, grammar and stream, and each drafting a token with the MTP head; a request decoding alone keeps the full speculative decoding. 4 requests at once over HTTP answer at 213 tokens/s together on an M5 Max, where 0.40 answered them one after another at 152, and the fourth&#39;s first token comes at 1.3 s instead of 5.6 s. Greedy output is the same as answered alone, except where two tokens are nearly tied. <code>SAETTA_BATCH=0</code> turns it off; <code>SAETTA_BATCH=1</code> turns it on for Qwen3.8-Flash-Next too, not yet checked there. In-process callers (Saetta Code sessions sharing a model, subagents) go through the same engine path.</li>
 </ul>
@@ -127,7 +131,7 @@
 <li>Loading a model a second time in the same process no longer crashes (the requantization buffer of the first load was reused).</li>
 </ul>
 <h2 id="0400---2026-12-05"><a class="anchor" href="#0400---2026-12-05" aria-hidden="true" tabindex="-1">#</a>[0.40.0] - 2026-12-05</h2>
-<h3 id="added-2"><a class="anchor" href="#added-2" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-3"><a class="anchor" href="#added-3" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li>Saetta Code: <code>/goal &lt;condition&gt;</code> keeps the agent working until the condition is met. After each run the model checks the conversation in a separate request (met, not met yet, impossible) and a &quot;not met&quot; starts another run with the reason; the goal&#39;s runs may use subagents, at the agent&#39;s choice. <code>/goal</code> shows it, <code>/goal clear</code> stops it.</li>
 <li>Saetta Code: plan mode. <code>/plan</code> (or <code>/plan &lt;prompt&gt;</code>) limits a run to read-only tools and a <code>submit_plan</code> tool; the plan is shown, saved in <code>~/.saetta/plans/</code>, and you approve it (the agent implements it) or keep planning.</li>
@@ -138,7 +142,7 @@
 <li>Inkling 2 Mini and DeepSeek-V4.1-Flash ask for their full 1M-token context by default too, as Qwen4-35B-A3B does; the server lowers it to what this Mac&#39;s memory holds.</li>
 </ul>
 <h2 id="0390---2026-12-04"><a class="anchor" href="#0390---2026-12-04" aria-hidden="true" tabindex="-1">#</a>[0.39.0] - 2026-12-04</h2>
-<h3 id="added-3"><a class="anchor" href="#added-3" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-4"><a class="anchor" href="#added-4" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li>Qwen4-35B-A3B answers with a draft head. <code>saetta download qwen4-35b</code> now also fetches its MTP head (0.5 GB: only the <code>mtp.*</code> tensors of mlx-community&#39;s Qwen4-35B-A3B-oQ4e-mtp conversion, read by HTTP range and checked by SHA-256) into <code>mtp.safetensors</code> in the pack folder, and the engine drafts with it. Run <code>saetta download qwen4-35b</code> again to add it to a pack downloaded with 0.38.0. Greedy output is unchanged; <code>SAETTA_MTP=0</code> turns the head off.</li>
 </ul>
@@ -148,7 +152,7 @@
 <li>With Qwen4-35B-A3B, <code>saetta start</code> and Saetta Code ask for a 1M-token context (1,048,576) unless <code>--ctx</code> or <code>SAETTA_CTX</code> sets one; the server lowers it to what this Mac&#39;s memory holds, and Claude Code, pi and opencode are told the context served. Other packs keep 204,800.</li>
 </ul>
 <h2 id="0380---2026-12-04"><a class="anchor" href="#0380---2026-12-04" aria-hidden="true" tabindex="-1">#</a>[0.38.0] - 2026-12-04</h2>
-<h3 id="added-4"><a class="anchor" href="#added-4" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-5"><a class="anchor" href="#added-5" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li>Qwen4-35B-A3B (Qwen, Apache-2.0): a mixture of 256 experts with 8 active per token (about 3B), the architecture of Qwen3.8-Flash-Next at a smaller size. <code>saetta download qwen4-35b</code> fetches mlx-community&#39;s 4-bit text-only pack (31 GB; Macs with 48 GB or more), then <code>saetta start code --pack qwen4-35b</code>. Context up to 1M tokens where memory allows. Its chat format: reasoning effort <code>xhigh</code>, <code>high</code> (default), <code>low</code> or <code>off</code>, tool results in their own turn. First version: prompt lookup speeds up answers; this pack has no draft head, and its 4-bit layout (groups of 64) does not use the kernels tuned for the Coder pack yet.</li>
 <li>Experiment switches, off by default: <code>SAETTA_POINTS=generic</code> (the server keeps only the checkpoints a server blind to the conversation&#39;s structure would), <code>SAETTA_ROOM_GB</code> (caps the GPU memory conversations may take, so evictions follow memory as on a smaller Mac) and <code>SAETTA_FORK_POINT_HTTP=1</code> (Saetta Code sends the subagent fork point to a saetta server over plain HTTP too).</li>
@@ -158,12 +162,12 @@
 <li>Claude Code requests with thinking disabled no longer carry a reasoning effort to the chat template.</li>
 </ul>
 <h2 id="0370---2026-12-03"><a class="anchor" href="#0370---2026-12-03" aria-hidden="true" tabindex="-1">#</a>[0.37.0] - 2026-12-03</h2>
-<h3 id="added-5"><a class="anchor" href="#added-5" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-6"><a class="anchor" href="#added-6" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li>The server keeps the start that new sessions share. After a session&#39;s first request, <code>saetta serve</code> (and <code>saetta start</code> for Claude Code, pi and opencode) saves the first message, when it is the system prompt with the tool definitions, as a state of its own in <code>~/.saetta/state</code>. A new session of the same agent on a server that has not read it yet restores it instead of reading it: Claude Code&#39;s first request on a new server reads about 2,200 of its 19,500 tokens instead of all of them: its prompt took 2.6 s instead of 8.5 s on the Coder pack (median of 3). pi&#39;s and Saetta Code&#39;s starts (about 1,250 tokens) are too short to be saved.</li>
 </ul>
 <h2 id="0360---2026-12-02"><a class="anchor" href="#0360---2026-12-02" aria-hidden="true" tabindex="-1">#</a>[0.36.0] - 2026-12-02</h2>
-<h3 id="added-6"><a class="anchor" href="#added-6" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-7"><a class="anchor" href="#added-7" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li>The server keeps its conversations across restarts. <code>saetta serve</code> (and <code>saetta start</code> for Claude Code, pi and opencode) saves a conversation&#39;s state to <code>~/.saetta/state</code>, as Saetta Code does: when a reply ends without a tool call, 30 s after a reply that ended in one if nothing else came (<code>SAETTA_STATE_IDLE</code>), and when the server is stopped. A server started again, or an agent resumed on a new server, continues from the saved state and reads only the new messages. Saetta Code and the server read each other&#39;s states; <code>SAETTA_STATE=0</code> turns it off.</li>
 <li><code>saetta state</code> lists the conversations saved on disk by model, with their size and last use; <code>saetta state clear [&lt;pack&gt;]</code> removes them.</li>
@@ -177,12 +181,12 @@
 <li>Pasting into the inputs of <code>/model</code>&#39;s &quot;Add an OpenAI-compatible model&quot; and edit steps (provider name, base URL, API key, model ids) and into the selectors&#39; search fields: the paste was dropped. Line breaks in a paste are removed and a tab becomes four spaces, as in pi.</li>
 </ul>
 <h2 id="0350---2026-12-02"><a class="anchor" href="#0350---2026-12-02" aria-hidden="true" tabindex="-1">#</a>[0.35.0] - 2026-12-02</h2>
-<h3 id="added-7"><a class="anchor" href="#added-7" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-8"><a class="anchor" href="#added-8" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li><code>/context</code> in Saetta Code: what fills the context window, as a bar and a table. The system prompt, context files (AGENTS.md, CLAUDE.md), skills and tool definitions, then the conversation by kind: your messages, replies, thinking, files read, code written, commands and their output, other tools and summaries, each with its tokens and share of the window, then the free space and where auto-compaction starts. Once a reply has reported its usage, the total is the one the footer shows; the split, and the total before that, are estimated at about 4 characters a token.</li>
 </ul>
 <h2 id="0340---2026-12-02"><a class="anchor" href="#0340---2026-12-02" aria-hidden="true" tabindex="-1">#</a>[0.34.0] - 2026-12-02</h2>
-<h3 id="added-8"><a class="anchor" href="#added-8" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-9"><a class="anchor" href="#added-9" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li>Saetta Code installs pi packages: <code>saetta code install | remove | update | list</code> with npm, git and local sources, into the folders pi uses, so pi and Saetta Code share them. Packages bring skills, prompt templates and themes; pi&#39;s TypeScript extensions are listed but not run. A package&#39;s <code>saetta-plugin.json</code> can also declare MCP servers, which run from the package&#39;s folder; <code>/mcp</code> saves changes to them as overrides in <code>mcp.json</code>.</li>
 <li>Prompt templates as in pi: <code>/name args</code> expands a Markdown file from <code>prompts/</code>, <code>.pi/prompts/</code>, settings or a package, with <code>$1</code>, <code>$@</code> and <code>${N:-default}</code>; <code>--prompt-template</code> and <code>--no-prompt-templates</code>.</li>
@@ -193,7 +197,7 @@
 <li>The model list shows a LoRA adapter after the pack it runs on, not at the end.</li>
 </ul>
 <h2 id="0330---2026-12-01"><a class="anchor" href="#0330---2026-12-01" aria-hidden="true" tabindex="-1">#</a>[0.33.0] - 2026-12-01</h2>
-<h3 id="added-9"><a class="anchor" href="#added-9" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-10"><a class="anchor" href="#added-10" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li>Ternary Bonsai 2.5 27B, prism-ml&#39;s Qwen3.8-27B trained to ternary weights (Apache-2.0): <code>saetta download bonsai-27b</code> (8.6 GB, for Macs with 32 GB or more), then <code>saetta serve</code>, <code>saetta start</code> or Saetta Code as for the other packs, with its own model id (<code>ternary-bonsai-2.5-27b</code>). The pack is read in place: 2-bit weights with f16 scales, each linear&#39;s input turned by the signed block Hadamard transform the model was trained with, fused into the norms, SwiGLU and the GDN gated norm that produce it. The stock Qwen3.8 chat template (reasoning effort xhigh by default, medium, low) and tool calls; prompt lookup drafts. Checked layer by layer against a float64 reference of the pack&#39;s own function, with and without the M5&#39;s neural accelerators; greedy output with prompt-lookup drafting is the same token for token as without it. The pack&#39;s MTP draft head (a separate file) is not read yet. Scores are prism-ml&#39;s own: SWE-bench Verified 75.6 and Terminal-Bench 2.1 60.1, against 80.6 and 70.8 for Qwen3.8-27B in FP16.</li>
 <li><code>saetta</code> reads a pack whose weights are one <code>model.safetensors</code> without an index file.</li>
@@ -208,7 +212,7 @@
 <li>Ternary Bonsai 2.5 27B on an M5 Max (greedy, 3 runs): a 4,122-token prompt in 4.5 s (910 tokens/s), then 40.0 tokens/s; the 15-turn agent session over HTTP to <code>saetta serve</code> in 336.7 s. Details in docs/performance.md.</li>
 </ul>
 <h2 id="0320---2026-12-01"><a class="anchor" href="#0320---2026-12-01" aria-hidden="true" tabindex="-1">#</a>[0.32.0] - 2026-12-01</h2>
-<h3 id="added-10"><a class="anchor" href="#added-10" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-11"><a class="anchor" href="#added-11" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li>DeepSeek-V4.1-Flash as ISTA-DASLab&#39;s GSQ-RCO Coder pack (a 763B mixture of experts at about 2 bits, 192 of 384 experts kept for code; 72 GB of weights in memory, 96 GB Macs and up, plus a 111 GB Engram table read from the SSD by row): <code>saetta download deepseek-v41-coder</code> (190 GB of disk), then <code>saetta serve</code>, <code>saetta start</code> or Saetta Code as for the other packs. The GGUF is read in place; tool calls in DeepSeek&#39;s DSML format become OpenAI and Anthropic tool calls; reasoning effort defaults to 50 (the pack builder&#39;s setting). On an M5 Max: a 4K-token prompt in 5.2 s, a 16K one in 21.2 s, then about 36 tokens per second.</li>
 <li>DeepSeek-V4.1-Flash Coder in the setup: the setup wizard offers it on Macs with 96 GB or more, and <code>saetta start</code> serves it with its own model id and a context of up to 1M tokens.</li>
@@ -235,7 +239,7 @@
 <li><code>saetta serve</code> with a pack that fills most of memory (the full Flash-Next pack on 128 GB): conversations get checkpoints again, inside the memory the context fit sets aside for them. The free-memory check they used never passed there, so a fork or a retry read its whole prompt again.</li>
 </ul>
 <h2 id="0310---2026-11-29"><a class="anchor" href="#0310---2026-11-29" aria-hidden="true" tabindex="-1">#</a>[0.31.0] - 2026-11-29</h2>
-<h3 id="added-11"><a class="anchor" href="#added-11" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-12"><a class="anchor" href="#added-12" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li>Saetta Code&#39;s MCP client opens a Streamable HTTP server&#39;s GET stream after initialize, as pi 1.5.2 does: the server&#39;s requests on it (<code>ping</code>, <code>roots/list</code>) are answered and its notifications (progress, log messages, <code>tools/list_changed</code>) handled. A 405 means the server has no stream; a stream that drops is reopened with <code>Last-Event-ID</code> after the server&#39;s <code>retry</code> delay or a backoff (1 s doubling to 30 s, 5 attempts in a row); an error not worth retrying (401, an expired session, another media type) leaves it closed. A POST&#39;s response stream that ends or breaks before the answer is resumed the same way when the server gave its events ids.</li>
 <li>Tools an MCP server adds or removes during a prompt (<code>tools/list_changed</code>) are declared to the model before its next request, with a system message in the session, as pi does, instead of from the next prompt on.</li>
@@ -256,7 +260,7 @@
 <li>Long prompts on the models with Gated DeltaNet layers: the layers&#39; state decay is applied without rounding exp(g) to 32 bits, which, for the heads that keep their state over hundreds of thousands of tokens, pushed the state the same way at every token. On a 5,214-token prompt with Ornith-1.5-35B-A3B, the largest layer error against the reference fell from 1.6e-4 to 7.5e-6 while decoding and from 1.5e-4 to 1.3e-5 while reading the prompt. The kernel is the same for Qwen3.8-Flash-Next and Qwen3.8-27B, whose checks pass as before; their long prompts were not measured.</li>
 <li>Numbers in tool-call arguments of earlier turns are written into the prompt the way the chat template writes them (<code>1e3</code> as <code>1000.0</code>, as a server that parses the arguments does), not as the client spelled them.</li>
 </ul>
-<h3 id="added-12"><a class="anchor" href="#added-12" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-13"><a class="anchor" href="#added-13" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li>Ornith-1.5-35B-A3B (ornith-ai, MIT; a 35B mixture of experts on Qwen3.5, about 3B active), first version: <code>saetta download ornith-35b</code> (20 GB, from 32 GB of memory), served with its chat template (the Qwen3.5 one) and Qwen&#39;s XML tool calls. Ornith-1.5-122B: <code>saetta download ornith-122b</code> (70 GB, from 96 GB of memory), with its own template&#39;s spelling of tool arguments. Both checked layer by layer against a numpy reference built from the same weights, on a 24-token and a 5,214-token prompt each. Saetta Code&#39;s per-turn effort (<code>thinking_token_budget</code>) works on both. Not yet: the MTP head (these packs do not carry it), prompt attention on the M5&#39;s neural accelerators, and the message-boundary checkpoints, tool-call grammar, file feed and read-ahead of the Qwen3.8 models.</li>
 </ul>
@@ -268,19 +272,19 @@
 <li>Inkling 2 Mini reads prompts faster: experts in 128, 64, 32 and 16-row tiles on exact grids, embeddings on the GPU, the dense projections kept in f16 (1.29 GB more memory; <code>SAETTA_INK_F16=0</code> turns it off) and projections that share an input stacked into one multiply. A 4K prompt reads at 2,707 tokens/s instead of 2,362 (median of 5); Strata reads the same prompt at 2,602 with its correct 1,024-token chunks.</li>
 </ul>
 <h2 id="0270---2026-11-28"><a class="anchor" href="#0270---2026-11-28" aria-hidden="true" tabindex="-1">#</a>[0.27.0] - 2026-11-28</h2>
-<h3 id="added-13"><a class="anchor" href="#added-13" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-14"><a class="anchor" href="#added-14" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li><code>SAETTA_EDIT_MATCH=1</code> (off by default) holds Saetta Code&#39;s edits to the files it knows: with the model in process (or another Saetta Code&#39;s), each request sends the files the session read, edited or wrote, as they are on disk (up to 256 KB each, 1 MB in all), and while the model writes an edit call for one of them, its <code>oldText</code> can only be text that occurs exactly once in that file, so the edit always finds its match. It runs on the tool-call grammar (<code>SAETTA_GRAMMAR</code>), which it turns on for those requests; the model&#39;s own token is kept whenever it is valid. Files the session has not touched are left free. On ten exact-edit tasks (blocks repeated word for word, trailing spaces, tab-aligned columns, CRLF, typographic quotes, a file past the first page of a read), the Coder pack made no failed edit with or without it, so there it changes nothing measurable (greedy; the seconds of those runs are not comparable, see the project&#39;s notes).</li>
 <li>The engine takes <code>thinking_token_budget</code> on chat requests (Qwen3.8 models): the reply may reason that many tokens, then the engine closes the reasoning and the model answers; 0 starts the answer with the reasoning closed, as a reply without reasoning reads in the history, so the next request reuses the cache.</li>
 <li>Per-turn effort, on by default (<code>SAETTA_EFFORT=off</code> turns it off): Saetta Code chooses the reasoning per turn, with the model in process: a turn that follows tool results which all succeeded answers without reasoning (<code>SAETTA_EFFORT_BUDGET</code> sets a budget instead), while the turn the user starts and every turn after a failed tool call reason in full. On 30 small coding tasks with the Coder pack the agent took 489.6 s instead of 818.6 greedy (the same 29 of 30 passed) and 414.9 s instead of 858.6 and 882.2 sampled, writing about half the tokens; the sampled run lost one task (29 of 30 against 30 of 30 in both baseline runs).</li>
 </ul>
 <h2 id="0260---2026-11-27"><a class="anchor" href="#0260---2026-11-27" aria-hidden="true" tabindex="-1">#</a>[0.26.0] - 2026-11-27</h2>
-<h3 id="added-14"><a class="anchor" href="#added-14" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-15"><a class="anchor" href="#added-15" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li><code>SAETTA_GRAMMAR=1</code> (off by default) decodes tool calls under a grammar built from the request&#39;s tools, for Qwen3.8 models, in process and over HTTP: a call cannot open inside the reasoning, names one of the request&#39;s tools, gives every required argument, writes a typed argument as JSON of its type and holds nothing the parser would split; after the last call only another call or the end may follow. The model&#39;s own token is kept whenever the grammar allows it, so a greedy answer whose calls are already well formed comes out the same. On 30 small coding tasks with the Coder pack (Saetta Code and pi, greedy and sampled, 180 runs, measured on an earlier revision of the switch), it took the malformed calls from 17 to none and the tasks lost to them from 3 to none, at no measurable cost per token; the released revision, run again greedy, also gave no malformed call. It stays off by default because the seconds per task did not fall.</li>
 </ul>
 <h2 id="0250---2026-11-27"><a class="anchor" href="#0250---2026-11-27" aria-hidden="true" tabindex="-1">#</a>[0.25.0] - 2026-11-27</h2>
-<h3 id="added-15"><a class="anchor" href="#added-15" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-16"><a class="anchor" href="#added-16" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li>Subagents start where their parent&#39;s prompt leaves off. With <code>--subagents</code>, each of the agent&#39;s requests that reads 1,024 tokens or more keeps a checkpoint just before its answer, and a subagent (the parent&#39;s messages, then its task) copies the state there and reads only its task, even right after the parent read a long tool result. On a five-turn Coder session that hands out seven reads to subagents in three turns (greedy), the turns take 93.4 s instead of 107.6; in the turn whose three subagents follow a 5,000-token read, their first tokens come at 0.5, 2.1 and 3.8 s instead of 2.1, 5.4 and 8.7. Each such checkpoint costs the agent&#39;s request about 0.14 s; <code>SAETTA_FORK_POINT=0</code> stops asking for it.</li>
 <li>Sessions that share the model share their system prompt: when a request leaves another conversation&#39;s tokens 1,024 tokens or more past its start, the engine keeps a checkpoint there, so the third and later sessions with the same system prompt and tools (and subagents of one parent) start from it. Four Saetta Code sessions over HTTP: the third and fourth read their first request in 0.28 s instead of 0.85; the second pays 0.18 s more.</li>
@@ -290,7 +294,7 @@
 <li>A request now starts from the longest checkpoint it matches, its own conversation&#39;s or another&#39;s: a second batch of subagents, given their earlier conversations back, read again from the first batch&#39;s start.</li>
 </ul>
 <h2 id="0240---2026-11-27"><a class="anchor" href="#0240---2026-11-27" aria-hidden="true" tabindex="-1">#</a>[0.24.0] - 2026-11-27</h2>
-<h3 id="added-16"><a class="anchor" href="#added-16" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-17"><a class="anchor" href="#added-17" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li>Saetta Code feeds the files it reads, edits and writes to the engine&#39;s speculation (in process, Qwen3.8-Flash-Next and Qwen3.8-27B). An edit&#39;s old and new text are written inside the tool call as JSON strings, where a file&#39;s lines are joined by <code>\n</code> escapes, so drafting from the conversation alone broke at every line of a copied block; drafting from the file&#39;s escaped text follows whole runs. On a six-turn Coder session of edits (greedy), answers come at 87.6 tokens/s instead of 81.7 (2.50 tokens per step instead of 2.12; the two edit turns that replace a whole function 3.3 and 3.0 instead of 2.6 and 2.2), and the turns take 79.2 s instead of 81.4 while writing 5% more. Drafts are checked by the model as before. <code>SAETTA_FEED=0</code> turns it off. Not yet for Inkling 2 Mini or over the HTTP API.</li>
 </ul>
@@ -299,12 +303,12 @@
 <li>Docs: greedy output with speculation was said to equal output without it. Each token is checked by the model, but the batched check rounds slightly differently, so a near tie can resolve the other way; the performance and HTTP API pages now say so.</li>
 </ul>
 <h2 id="0230---2026-11-27"><a class="anchor" href="#0230---2026-11-27" aria-hidden="true" tabindex="-1">#</a>[0.23.0] - 2026-11-27</h2>
-<h3 id="added-17"><a class="anchor" href="#added-17" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-18"><a class="anchor" href="#added-18" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li>Saetta Code reads a running command&#39;s output into the conversation while the command runs (in process, Qwen3.8-Flash-Next and Qwen3.8-27B): when it ends, the next request finds most of the result already read and only reads the rest. The request still decides: what was read ahead and does not match is read again from the last point that does, and the answer is the same token for token. On a five-turn Coder session whose commands stream for 1 to 3 s, the turns take 38.6 s instead of 47.8, and the first token after the tool results comes 8.5 s sooner in all. A request from another session or agent goes first. <code>SAETTA_AHEAD=0</code> turns it off. Not yet for Inkling 2 Mini or over the HTTP API.</li>
 </ul>
 <h2 id="0220---2026-11-27"><a class="anchor" href="#0220---2026-11-27" aria-hidden="true" tabindex="-1">#</a>[0.22.0] - 2026-11-27</h2>
-<h3 id="added-18"><a class="anchor" href="#added-18" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-19"><a class="anchor" href="#added-19" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li>Inkling 2 Mini reads prompts on the M5&#39;s tensor ops: routed experts, dense projections, prompt attention and the loop&#39;s message gates run with half-precision activations and f32 sums, in 2048-token chunks. A 4K prompt reads at 2,396 tokens/s (473 in 0.21), 32K at 1,984 (424). Answering is unchanged. M1 to M4, <code>SAETTA_NO_ACCEL=1</code> and <code>SAETTA_PREFILL_F32=1</code> keep the f32 kernels; <code>make verify</code> checks the half path by KL against the reference.</li>
 <li>Checkpoints at message boundaries: the engine keeps restart points inside a conversation (at message starts at least 1024 tokens apart, and at each request&#39;s start), so a fork, an edit or a retry of an earlier message reads only from the nearest one. On the Coder session benchmark a fork at turn 13 takes 1.96 s instead of 7.77 s, and a retry&#39;s first token comes in 0.73 s instead of 1.29 s. Checkpoints stay inside the memory fit; HTTP clients each get their own conversation.</li>
@@ -314,24 +318,24 @@
 <li>Flash-Next: prompt lookup&#39;s n-gram history could be read while the next chunk was being prepared.</li>
 </ul>
 <h2 id="0210---2026-11-26"><a class="anchor" href="#0210---2026-11-26" aria-hidden="true" tabindex="-1">#</a>[0.21.0] - 2026-11-26</h2>
-<h3 id="added-19"><a class="anchor" href="#added-19" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-20"><a class="anchor" href="#added-20" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li>Durable runs (issue #2, stage A): Saetta Code keeps a journal beside each session while a turn runs, so a run cut off by a crash, a kill or a closed terminal is offered for resuming at the next start. Finished tool calls keep their result, read-only tools run again, and a command, an edit, an MCP tool or a subagent that was running is never run again without asking. Queued messages survive too.</li>
 </ul>
 <h2 id="0200---2026-11-26"><a class="anchor" href="#0200---2026-11-26" aria-hidden="true" tabindex="-1">#</a>[0.20.0] - 2026-11-26</h2>
-<h3 id="added-20"><a class="anchor" href="#added-20" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-21"><a class="anchor" href="#added-21" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li>Saetta Code saves the engine&#39;s state with the session on the SSD and restores it on resume (<code>saetta code -c</code>, <code>/resume</code>): a resumed session reads only its new message instead of the whole conversation. Checked against the uninterrupted run (exact, or recomputed when anything differs: pack, build, chip, switches); <code>SAETTA_STATE=0</code> turns it off. Not yet for Inkling 2 Mini.</li>
 <li>Inkling 2 Mini: context up to 1M tokens where memory allows (half-precision cache for its global layers), and Thinking Machines&#39; DSpark drafter, opt-in with <code>saetta download inkling-dspark</code> and <code>SAETTA_DSPARK=1</code> (prompt lookup alone is faster at 4K and stays the default). Speculative answers are checked bit for bit against plain decoding.</li>
 <li>README, docs and site: &quot;Model families&quot; and an &quot;All packs&quot; table with each pack&#39;s options.</li>
 </ul>
 <h2 id="0191---2026-11-26"><a class="anchor" href="#0191---2026-11-26" aria-hidden="true" tabindex="-1">#</a>[0.19.1] - 2026-11-26</h2>
-<h3 id="added-21"><a class="anchor" href="#added-21" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-22"><a class="anchor" href="#added-22" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li>Saetta Code&#39;s footer shows the last turn&#39;s generation speed after the context size (<code>· 17.9 tok/s</code>), and <code>/session</code> shows generation and prompt reading speed for the model in process.</li>
 </ul>
 <h2 id="0190---2026-11-26"><a class="anchor" href="#0190---2026-11-26" aria-hidden="true" tabindex="-1">#</a>[0.19.0] - 2026-11-26</h2>
-<h3 id="added-22"><a class="anchor" href="#added-22" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-23"><a class="anchor" href="#added-23" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li><code>saetta download 27b-qwopus</code>: Jackrong&#39;s Qwopus3.8-27B Coder-Flash, a coding fine-tune of Qwen3.8-27B distilled from Qwen3.8-Flash-Max (mlx-community&#39;s 4-bit, 16 GB, Macs with 32 GB or more). <code>27b-qwopus-8bit</code>: 29 GB, 48 GB. Same architecture and quantization as <code>27b-4bit</code> and <code>27b-8bit</code>, no MTP draft head.</li>
 <li>LoRA adapters in Saetta Code without a server: <code>saetta start code 27b-8bit --lora-modules qwen3.8-pi=27b-pi</code> (and <code>saetta code --pack P --lora-modules ...</code>) loads them into the engine in process, as <code>saetta serve</code> does, with <code>--default-chat-template-kwargs</code>; <code>--lora name=path</code> stays as a shorter form. The session runs on the first adapter, <code>--model NAME</code> picks another or the base model.</li>
@@ -349,7 +353,7 @@
 <li>The README and site lead with Saetta Code and its models; a new ASCII-art banner.</li>
 </ul>
 <h2 id="0180---2026-11-23"><a class="anchor" href="#0180---2026-11-23" aria-hidden="true" tabindex="-1">#</a>[0.18.0] - 2026-11-23</h2>
-<h3 id="added-23"><a class="anchor" href="#added-23" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-24"><a class="anchor" href="#added-24" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li>Inkling 2 Mini (Thinking Machines, 26B mixture of experts, 3.4B active), first version: <code>saetta download inkling</code> (17 GB, from 32 GB of memory), served with its chat template and JSON tool calls. Checked layer by layer against a numpy reference built from the same weights. Not yet: speculative decoding, the M5&#39;s neural accelerators, reuse of a conversation that does not simply extend the last one.</li>
 <li>M1 to M4: prompt reading with half-precision kernels of their own (simdgroup matrices, from MLX&#39;s and llama.cpp&#39;s designs) and prompt attention that shares each key and value block across tokens (from sushi&#39;s). Measured on an M5 Max forced onto that path: the 27B reads prompts 68% faster, the Coder 52%; not yet measured on an M1 to M4.</li>
@@ -364,7 +368,7 @@
 <li>M1 to M4: replies were garbage. The prompt kernels written for the M5&#39;s neural accelerators now run only on GPUs that have them; M1 to M4 take the plain GPU kernels automatically (<code>SAETTA_NO_ACCEL=1</code> is no longer needed). <code>SAETTA_ACCEL=1</code> forces the accelerator kernels for testing.</li>
 </ul>
 <h2 id="0170---2026-11-23"><a class="anchor" href="#0170---2026-11-23" aria-hidden="true" tabindex="-1">#</a>[0.17.0] - 2026-11-23</h2>
-<h3 id="added-24"><a class="anchor" href="#added-24" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-25"><a class="anchor" href="#added-25" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li>Parallel agents: several Saetta Code sessions share one model. A <code>saetta start code</code> in another terminal uses the model the first one loaded, each session in its own conversation, over a private Unix socket. <code>--subagents</code> gives the model a tool that hands self-contained tasks to up to 3 child agents running at once.</li>
 <li>RPC mode (<code>saetta code --mode rpc</code>): pi&#39;s JSON protocol on stdin and stdout, every command of pi&#39;s rpc client, compared with pi on 12 recorded scenarios.</li>
@@ -380,7 +384,7 @@
 <li>Requests, session files and output match pi&#39;s byte for byte on 63 recorded print and JSON scenarios; the interactive screens on 75.</li>
 </ul>
 <h2 id="0160---2026-11-22"><a class="anchor" href="#0160---2026-11-22" aria-hidden="true" tabindex="-1">#</a>[0.16.0] - 2026-11-22</h2>
-<h3 id="added-25"><a class="anchor" href="#added-25" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-26"><a class="anchor" href="#added-26" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li>Saetta Code has pi&#39;s full terminal UI, ported to C: the editor with &quot;/&quot; commands and &quot;@&quot; file completion, markdown with code highlighting, tool views with diffs and live bash output, selectors, scrolling and mouse selection, pi&#39;s keys (kill ring, undo, character jump, Ctrl+X copy, Ctrl+V paste). Its screens match pi&#39;s on 69 recorded scenarios.</li>
 <li>Saetta Code&#39;s own look: a theme with macOS&#39;s system colors (chosen at the first start, <code>/theme</code> to change it; pi&#39;s themes stay available), a footer with the folder, git branch, time per turn and the model&#39;s full name and quantization, and a 3D lightning loader while the model loads.</li>
@@ -401,7 +405,7 @@
 <li>Not yet: OAuth sign-in for MCP servers, pi&#39;s TypeScript extensions and packages, RPC and SDK modes, image input.</li>
 </ul>
 <h2 id="0150---2026-11-22"><a class="anchor" href="#0150---2026-11-22" aria-hidden="true" tabindex="-1">#</a>[0.15.0] - 2026-11-22</h2>
-<h3 id="added-26"><a class="anchor" href="#added-26" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-27"><a class="anchor" href="#added-27" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li>Saetta Code, a minimal coding agent built into <code>saetta</code>, in C: a port of pi 1.5.2 that behaves as pi does (the same tools, system prompt, AGENTS.md / CLAUDE.md files, skills and session files, so pi and Saetta Code continue each other&#39;s sessions).</li>
 <li><code>saetta start code</code> runs the model inside Saetta Code, with no server and no HTTP in between (or joins a running Saetta server). <code>saetta code --pack coder</code> does the same by hand.</li>
@@ -415,7 +419,7 @@
 <li>pi&#39;s TypeScript extensions are not supported.</li>
 </ul>
 <h2 id="0140---2026-11-22"><a class="anchor" href="#0140---2026-11-22" aria-hidden="true" tabindex="-1">#</a>[0.14.0] - 2026-11-22</h2>
-<h3 id="added-27"><a class="anchor" href="#added-27" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-28"><a class="anchor" href="#added-28" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li><code>saetta download 27b-coder390</code>: nerkyor&#39;s Coder390 EfficientThink fine-tune of Qwen3.8-27B (SFT and RL on code), converted from its GGUF file with its MTP draft head, 23 GB, Macs with 48 GB or more. <code>27b-coder390-8bit</code>: 31 GB, 48 GB.</li>
 <li><code>saetta download 27b-fable5</code>: khazarai&#39;s Fable-5 Coding Distilled fine-tune of Qwen3.8-27B (mradermacher&#39;s imatrix Q4_K_M), with its MTP draft head, 20 GB, Macs with 36 GB or more. <code>27b-fable5-8bit</code>: 31 GB, 48 GB.</li>
@@ -437,7 +441,7 @@
 <li>The guided start (<code>saetta</code>, <code>saetta auto</code>) in a terminal narrower than a model row: rows are cut to the terminal&#39;s width, the list scrolls inside a short terminal, and each model&#39;s status (downloaded, recommended, or why it does not fit) has its own column.</li>
 </ul>
 <h2 id="0130---2026-11-21"><a class="anchor" href="#0130---2026-11-21" aria-hidden="true" tabindex="-1">#</a>[0.13.0] - 2026-11-21</h2>
-<h3 id="added-28"><a class="anchor" href="#added-28" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-29"><a class="anchor" href="#added-29" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li><code>saetta</code> (or <code>saetta auto</code>) in a terminal is a guided start: it shows this Mac&#39;s chip, memory and free disk, lists the models best first, downloads the one you pick, finds Claude Code, pi and opencode, offers the official installer for a missing one, and starts it.</li>
 </ul>
@@ -447,7 +451,7 @@
 <li>The KV cache keeps a small tail so the attention kernel never reads past it.</li>
 </ul>
 <h2 id="0120---2026-11-21"><a class="anchor" href="#0120---2026-11-21" aria-hidden="true" tabindex="-1">#</a>[0.12.0] - 2026-11-21</h2>
-<h3 id="added-29"><a class="anchor" href="#added-29" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-30"><a class="anchor" href="#added-30" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li>Runs on any Apple Silicon Mac (M1 or later) with 32 GB of memory or more. Tuned and measured on an M5 Max; M1 to M4 run the same kernels on their GPU cores and are not yet tested on those chips.</li>
 <li><code>saetta download</code> with no name picks the model that fits this Mac: <code>coder</code> with 96 GB or more, <code>27b-turbo</code> with 36 GB, <code>27b-4bit</code> with 32 GB.</li>
@@ -460,7 +464,7 @@
 <li>The binary is built for every Apple Silicon CPU (<code>-mcpu=apple-m1</code>).</li>
 </ul>
 <h2 id="0110---2026-11-21"><a class="anchor" href="#0110---2026-11-21" aria-hidden="true" tabindex="-1">#</a>[0.11.0] - 2026-11-21</h2>
-<h3 id="added-30"><a class="anchor" href="#added-30" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-31"><a class="anchor" href="#added-31" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li><code>saetta help</code> lists every command.</li>
 </ul>
@@ -475,7 +479,7 @@
 <li>Deeply nested JSON, out-of-range numbers, oversized or malformed requests and slow clients get an error instead of crashing or blocking the server; errors after a stream has started end it with an SSE error event; a client that disconnects from a non-streamed request stops it; replies are always valid UTF-8; streamed output no longer leaks the start of a stop string; a <code>count_tokens</code> request whose body arrives after its headers is answered.</li>
 </ul>
 <h2 id="090---2026-11-20"><a class="anchor" href="#090---2026-11-20" aria-hidden="true" tabindex="-1">#</a>[0.9.0] - 2026-11-20</h2>
-<h3 id="added-31"><a class="anchor" href="#added-31" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-32"><a class="anchor" href="#added-32" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li>DeepSeek-V4-Flash-0731 (preview), from its official checkpoint read in place, with <code>saetta info</code>, <code>saetta generate</code> and the checks (<code>make verify-dsv4</code>).</li>
 <li>Streamed experts: a model whose routed experts do not fit in memory keeps the hot ones in a GPU-visible cache and reads the rest from the SSD on demand (<code>SAETTA_EXPERT_CACHE_GB</code> for Flash-Next, as an experiment).</li>
@@ -485,7 +489,7 @@
 <li>Flash-Next and Qwen3.8-27B behave exactly as in 0.8.1.</li>
 </ul>
 <h2 id="081---2026-11-20"><a class="anchor" href="#081---2026-11-20" aria-hidden="true" tabindex="-1">#</a>[0.8.1] - 2026-11-20</h2>
-<h3 id="added-32"><a class="anchor" href="#added-32" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-33"><a class="anchor" href="#added-33" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li>Packs and adapters by name: <code>saetta serve coder</code>, <code>saetta serve 27b-8bit --lora-modules qwen3.8-pi=27b-pi</code>, <code>saetta start pi --pack 27b-8bit --lora qwen3.8-pi=27b-pi</code>. Names resolve under your models folder (<code>~/Models</code>, or <code>SAETTA_MODELS</code>).</li>
 </ul>
@@ -494,7 +498,7 @@
 <li>The curl installer stops when Homebrew already has saetta and names any other copy on the PATH; <code>saetta update</code> leaves a Homebrew install to <code>brew upgrade saetta</code>.</li>
 </ul>
 <h2 id="080---2026-11-20"><a class="anchor" href="#080---2026-11-20" aria-hidden="true" tabindex="-1">#</a>[0.8.0] - 2026-11-20</h2>
-<h3 id="added-33"><a class="anchor" href="#added-33" aria-hidden="true" tabindex="-1">#</a>Added</h3>
+<h3 id="added-34"><a class="anchor" href="#added-34" aria-hidden="true" tabindex="-1">#</a>Added</h3>
 <ul>
 <li>Qwen3.8-27B (dense) in the same <code>saetta</code> binary: <code>saetta download 27b-8bit</code> or <code>27b-4bit</code>.</li>
 <li>LoRA adapters at run time, with vLLM&#39;s flags (<code>--lora-modules</code>, <code>--default-chat-template-kwargs</code>); prompt caches are kept per adapter.</li>
@@ -504,7 +508,7 @@
       <p class="doc-edit"><a href="https://github.com/antonellof/saetta/blob/main/CHANGELOG.md" rel="noopener">Edit this page on GitHub</a></p>
       <nav class="doc-pager" aria-label="Previous and next"><a class="prev" href="/docs/faq/"><span>Previous</span>FAQ</a><span></span></nav>
     </main>
-    <nav class="doc-toc" aria-label="On this page"><p class="ds-title">On this page</p><ul><li class="d2"><a href="#unreleased">[Unreleased]</a></li><li class="d2"><a href="#0414---2026-12-07">[0.41.4] - 2026-12-07</a></li><li class="d3"><a href="#fixed">Fixed</a></li><li class="d3"><a href="#added">Added</a></li><li class="d2"><a href="#0412---2026-12-07">[0.41.2] - 2026-12-07</a></li><li class="d3"><a href="#fixed-1">Fixed</a></li><li class="d3"><a href="#changed">Changed</a></li><li class="d2"><a href="#0411---2026-12-06">[0.41.1] - 2026-12-06</a></li><li class="d3"><a href="#changed-1">Changed</a></li><li class="d2"><a href="#0410---2026-12-05">[0.41.0] - 2026-12-05</a></li><li class="d3"><a href="#added-1">Added</a></li><li class="d3"><a href="#changed-2">Changed</a></li><li class="d3"><a href="#fixed-2">Fixed</a></li><li class="d2"><a href="#0400---2026-12-05">[0.40.0] - 2026-12-05</a></li><li class="d3"><a href="#added-2">Added</a></li><li class="d3"><a href="#changed-3">Changed</a></li><li class="d2"><a href="#0390---2026-12-04">[0.39.0] - 2026-12-04</a></li><li class="d3"><a href="#added-3">Added</a></li><li class="d3"><a href="#changed-4">Changed</a></li><li class="d2"><a href="#0380---2026-12-04">[0.38.0] - 2026-12-04</a></li><li class="d3"><a href="#added-4">Added</a></li><li class="d3"><a href="#fixed-3">Fixed</a></li><li class="d2"><a href="#0370---2026-12-03">[0.37.0] - 2026-12-03</a></li><li class="d3"><a href="#added-5">Added</a></li><li class="d2"><a href="#0360---2026-12-02">[0.36.0] - 2026-12-02</a></li><li class="d3"><a href="#added-6">Added</a></li><li class="d3"><a href="#changed-5">Changed</a></li><li class="d3"><a href="#fixed-4">Fixed</a></li><li class="d2"><a href="#0350---2026-12-02">[0.35.0] - 2026-12-02</a></li><li class="d3"><a href="#added-7">Added</a></li><li class="d2"><a href="#0340---2026-12-02">[0.34.0] - 2026-12-02</a></li><li class="d3"><a href="#added-8">Added</a></li><li class="d3"><a href="#fixed-5">Fixed</a></li><li class="d2"><a href="#0330---2026-12-01">[0.33.0] - 2026-12-01</a></li><li class="d3"><a href="#added-9">Added</a></li><li class="d3"><a href="#changed-6">Changed</a></li><li class="d3"><a href="#measured">Measured</a></li><li class="d2"><a href="#0320---2026-12-01">[0.32.0] - 2026-12-01</a></li><li class="d3"><a href="#added-10">Added</a></li><li class="d3"><a href="#measured-1">Measured</a></li><li class="d3"><a href="#changed-7">Changed</a></li><li class="d3"><a href="#fixed-6">Fixed</a></li><li class="d2"><a href="#0310---2026-11-29">[0.31.0] - 2026-11-29</a></li><li class="d3"><a href="#added-11">Added</a></li><li class="d3"><a href="#fixed-7">Fixed</a></li><li class="d2"><a href="#0300---2026-11-28">[0.30.0] - 2026-11-28</a></li><li class="d3"><a href="#changed-8">Changed</a></li><li class="d2"><a href="#0290---2026-11-28">[0.29.0] - 2026-11-28</a></li><li class="d3"><a href="#fixed-8">Fixed</a></li><li class="d3"><a href="#added-12">Added</a></li><li class="d2"><a href="#0280---2026-11-28">[0.28.0] - 2026-11-28</a></li><li class="d3"><a href="#changed-9">Changed</a></li><li class="d2"><a href="#0270---2026-11-28">[0.27.0] - 2026-11-28</a></li><li class="d3"><a href="#added-13">Added</a></li><li class="d2"><a href="#0260---2026-11-27">[0.26.0] - 2026-11-27</a></li><li class="d3"><a href="#added-14">Added</a></li><li class="d2"><a href="#0250---2026-11-27">[0.25.0] - 2026-11-27</a></li><li class="d3"><a href="#added-15">Added</a></li><li class="d3"><a href="#fixed-9">Fixed</a></li><li class="d2"><a href="#0240---2026-11-27">[0.24.0] - 2026-11-27</a></li><li class="d3"><a href="#added-16">Added</a></li><li class="d3"><a href="#fixed-10">Fixed</a></li><li class="d2"><a href="#0230---2026-11-27">[0.23.0] - 2026-11-27</a></li><li class="d3"><a href="#added-17">Added</a></li><li class="d2"><a href="#0220---2026-11-27">[0.22.0] - 2026-11-27</a></li><li class="d3"><a href="#added-18">Added</a></li><li class="d3"><a href="#fixed-11">Fixed</a></li><li class="d2"><a href="#0210---2026-11-26">[0.21.0] - 2026-11-26</a></li><li class="d3"><a href="#added-19">Added</a></li><li class="d2"><a href="#0200---2026-11-26">[0.20.0] - 2026-11-26</a></li><li class="d3"><a href="#added-20">Added</a></li><li class="d2"><a href="#0191---2026-11-26">[0.19.1] - 2026-11-26</a></li><li class="d3"><a href="#added-21">Added</a></li><li class="d2"><a href="#0190---2026-11-26">[0.19.0] - 2026-11-26</a></li><li class="d3"><a href="#added-22">Added</a></li><li class="d3"><a href="#changed-10">Changed</a></li><li class="d3"><a href="#fixed-12">Fixed</a></li><li class="d2"><a href="#0180---2026-11-23">[0.18.0] - 2026-11-23</a></li><li class="d3"><a href="#added-23">Added</a></li><li class="d3"><a href="#fixed-13">Fixed</a></li><li class="d2"><a href="#0171---2026-11-23">[0.17.1] - 2026-11-23</a></li><li class="d3"><a href="#fixed-14">Fixed</a></li><li class="d2"><a href="#0170---2026-11-23">[0.17.0] - 2026-11-23</a></li><li class="d3"><a href="#added-24">Added</a></li><li class="d3"><a href="#changed-11">Changed</a></li><li class="d3"><a href="#notes">Notes</a></li><li class="d2"><a href="#0160---2026-11-22">[0.16.0] - 2026-11-22</a></li><li class="d3"><a href="#added-25">Added</a></li><li class="d3"><a href="#changed-12">Changed</a></li><li class="d3"><a href="#notes-1">Notes</a></li><li class="d2"><a href="#0150---2026-11-22">[0.15.0] - 2026-11-22</a></li><li class="d3"><a href="#added-26">Added</a></li><li class="d3"><a href="#notes-2">Notes</a></li><li class="d2"><a href="#0140---2026-11-22">[0.14.0] - 2026-11-22</a></li><li class="d3"><a href="#added-27">Added</a></li><li class="d2"><a href="#0132---2026-11-21">[0.13.2] - 2026-11-21</a></li><li class="d3"><a href="#fixed-15">Fixed</a></li><li class="d3"><a href="#changed-13">Changed</a></li><li class="d2"><a href="#0131---2026-11-21">[0.13.1] - 2026-11-21</a></li><li class="d3"><a href="#fixed-16">Fixed</a></li><li class="d2"><a href="#0130---2026-11-21">[0.13.0] - 2026-11-21</a></li><li class="d3"><a href="#added-28">Added</a></li><li class="d3"><a href="#changed-14">Changed</a></li><li class="d2"><a href="#0120---2026-11-21">[0.12.0] - 2026-11-21</a></li><li class="d3"><a href="#added-29">Added</a></li><li class="d3"><a href="#changed-15">Changed</a></li><li class="d2"><a href="#0110---2026-11-21">[0.11.0] - 2026-11-21</a></li><li class="d3"><a href="#added-30">Added</a></li><li class="d3"><a href="#changed-16">Changed</a></li><li class="d3"><a href="#fixed-17">Fixed</a></li><li class="d2"><a href="#090---2026-11-20">[0.9.0] - 2026-11-20</a></li><li class="d3"><a href="#added-31">Added</a></li><li class="d3"><a href="#changed-17">Changed</a></li><li class="d2"><a href="#081---2026-11-20">[0.8.1] - 2026-11-20</a></li><li class="d3"><a href="#added-32">Added</a></li><li class="d3"><a href="#changed-18">Changed</a></li><li class="d2"><a href="#080---2026-11-20">[0.8.0] - 2026-11-20</a></li><li class="d3"><a href="#added-33">Added</a></li></ul></nav>
+    <nav class="doc-toc" aria-label="On this page"><p class="ds-title">On this page</p><ul><li class="d2"><a href="#unreleased">[Unreleased]</a></li><li class="d2"><a href="#0415---2026-12-07">[0.41.5] - 2026-12-07</a></li><li class="d3"><a href="#added">Added</a></li><li class="d3"><a href="#fixed">Fixed</a></li><li class="d3"><a href="#added-1">Added</a></li><li class="d2"><a href="#0412---2026-12-07">[0.41.2] - 2026-12-07</a></li><li class="d3"><a href="#fixed-1">Fixed</a></li><li class="d3"><a href="#changed">Changed</a></li><li class="d2"><a href="#0411---2026-12-06">[0.41.1] - 2026-12-06</a></li><li class="d3"><a href="#changed-1">Changed</a></li><li class="d2"><a href="#0410---2026-12-05">[0.41.0] - 2026-12-05</a></li><li class="d3"><a href="#added-2">Added</a></li><li class="d3"><a href="#changed-2">Changed</a></li><li class="d3"><a href="#fixed-2">Fixed</a></li><li class="d2"><a href="#0400---2026-12-05">[0.40.0] - 2026-12-05</a></li><li class="d3"><a href="#added-3">Added</a></li><li class="d3"><a href="#changed-3">Changed</a></li><li class="d2"><a href="#0390---2026-12-04">[0.39.0] - 2026-12-04</a></li><li class="d3"><a href="#added-4">Added</a></li><li class="d3"><a href="#changed-4">Changed</a></li><li class="d2"><a href="#0380---2026-12-04">[0.38.0] - 2026-12-04</a></li><li class="d3"><a href="#added-5">Added</a></li><li class="d3"><a href="#fixed-3">Fixed</a></li><li class="d2"><a href="#0370---2026-12-03">[0.37.0] - 2026-12-03</a></li><li class="d3"><a href="#added-6">Added</a></li><li class="d2"><a href="#0360---2026-12-02">[0.36.0] - 2026-12-02</a></li><li class="d3"><a href="#added-7">Added</a></li><li class="d3"><a href="#changed-5">Changed</a></li><li class="d3"><a href="#fixed-4">Fixed</a></li><li class="d2"><a href="#0350---2026-12-02">[0.35.0] - 2026-12-02</a></li><li class="d3"><a href="#added-8">Added</a></li><li class="d2"><a href="#0340---2026-12-02">[0.34.0] - 2026-12-02</a></li><li class="d3"><a href="#added-9">Added</a></li><li class="d3"><a href="#fixed-5">Fixed</a></li><li class="d2"><a href="#0330---2026-12-01">[0.33.0] - 2026-12-01</a></li><li class="d3"><a href="#added-10">Added</a></li><li class="d3"><a href="#changed-6">Changed</a></li><li class="d3"><a href="#measured">Measured</a></li><li class="d2"><a href="#0320---2026-12-01">[0.32.0] - 2026-12-01</a></li><li class="d3"><a href="#added-11">Added</a></li><li class="d3"><a href="#measured-1">Measured</a></li><li class="d3"><a href="#changed-7">Changed</a></li><li class="d3"><a href="#fixed-6">Fixed</a></li><li class="d2"><a href="#0310---2026-11-29">[0.31.0] - 2026-11-29</a></li><li class="d3"><a href="#added-12">Added</a></li><li class="d3"><a href="#fixed-7">Fixed</a></li><li class="d2"><a href="#0300---2026-11-28">[0.30.0] - 2026-11-28</a></li><li class="d3"><a href="#changed-8">Changed</a></li><li class="d2"><a href="#0290---2026-11-28">[0.29.0] - 2026-11-28</a></li><li class="d3"><a href="#fixed-8">Fixed</a></li><li class="d3"><a href="#added-13">Added</a></li><li class="d2"><a href="#0280---2026-11-28">[0.28.0] - 2026-11-28</a></li><li class="d3"><a href="#changed-9">Changed</a></li><li class="d2"><a href="#0270---2026-11-28">[0.27.0] - 2026-11-28</a></li><li class="d3"><a href="#added-14">Added</a></li><li class="d2"><a href="#0260---2026-11-27">[0.26.0] - 2026-11-27</a></li><li class="d3"><a href="#added-15">Added</a></li><li class="d2"><a href="#0250---2026-11-27">[0.25.0] - 2026-11-27</a></li><li class="d3"><a href="#added-16">Added</a></li><li class="d3"><a href="#fixed-9">Fixed</a></li><li class="d2"><a href="#0240---2026-11-27">[0.24.0] - 2026-11-27</a></li><li class="d3"><a href="#added-17">Added</a></li><li class="d3"><a href="#fixed-10">Fixed</a></li><li class="d2"><a href="#0230---2026-11-27">[0.23.0] - 2026-11-27</a></li><li class="d3"><a href="#added-18">Added</a></li><li class="d2"><a href="#0220---2026-11-27">[0.22.0] - 2026-11-27</a></li><li class="d3"><a href="#added-19">Added</a></li><li class="d3"><a href="#fixed-11">Fixed</a></li><li class="d2"><a href="#0210---2026-11-26">[0.21.0] - 2026-11-26</a></li><li class="d3"><a href="#added-20">Added</a></li><li class="d2"><a href="#0200---2026-11-26">[0.20.0] - 2026-11-26</a></li><li class="d3"><a href="#added-21">Added</a></li><li class="d2"><a href="#0191---2026-11-26">[0.19.1] - 2026-11-26</a></li><li class="d3"><a href="#added-22">Added</a></li><li class="d2"><a href="#0190---2026-11-26">[0.19.0] - 2026-11-26</a></li><li class="d3"><a href="#added-23">Added</a></li><li class="d3"><a href="#changed-10">Changed</a></li><li class="d3"><a href="#fixed-12">Fixed</a></li><li class="d2"><a href="#0180---2026-11-23">[0.18.0] - 2026-11-23</a></li><li class="d3"><a href="#added-24">Added</a></li><li class="d3"><a href="#fixed-13">Fixed</a></li><li class="d2"><a href="#0171---2026-11-23">[0.17.1] - 2026-11-23</a></li><li class="d3"><a href="#fixed-14">Fixed</a></li><li class="d2"><a href="#0170---2026-11-23">[0.17.0] - 2026-11-23</a></li><li class="d3"><a href="#added-25">Added</a></li><li class="d3"><a href="#changed-11">Changed</a></li><li class="d3"><a href="#notes">Notes</a></li><li class="d2"><a href="#0160---2026-11-22">[0.16.0] - 2026-11-22</a></li><li class="d3"><a href="#added-26">Added</a></li><li class="d3"><a href="#changed-12">Changed</a></li><li class="d3"><a href="#notes-1">Notes</a></li><li class="d2"><a href="#0150---2026-11-22">[0.15.0] - 2026-11-22</a></li><li class="d3"><a href="#added-27">Added</a></li><li class="d3"><a href="#notes-2">Notes</a></li><li class="d2"><a href="#0140---2026-11-22">[0.14.0] - 2026-11-22</a></li><li class="d3"><a href="#added-28">Added</a></li><li class="d2"><a href="#0132---2026-11-21">[0.13.2] - 2026-11-21</a></li><li class="d3"><a href="#fixed-15">Fixed</a></li><li class="d3"><a href="#changed-13">Changed</a></li><li class="d2"><a href="#0131---2026-11-21">[0.13.1] - 2026-11-21</a></li><li class="d3"><a href="#fixed-16">Fixed</a></li><li class="d2"><a href="#0130---2026-11-21">[0.13.0] - 2026-11-21</a></li><li class="d3"><a href="#added-29">Added</a></li><li class="d3"><a href="#changed-14">Changed</a></li><li class="d2"><a href="#0120---2026-11-21">[0.12.0] - 2026-11-21</a></li><li class="d3"><a href="#added-30">Added</a></li><li class="d3"><a href="#changed-15">Changed</a></li><li class="d2"><a href="#0110---2026-11-21">[0.11.0] - 2026-11-21</a></li><li class="d3"><a href="#added-31">Added</a></li><li class="d3"><a href="#changed-16">Changed</a></li><li class="d3"><a href="#fixed-17">Fixed</a></li><li class="d2"><a href="#090---2026-11-20">[0.9.0] - 2026-11-20</a></li><li class="d3"><a href="#added-32">Added</a></li><li class="d3"><a href="#changed-17">Changed</a></li><li class="d2"><a href="#081---2026-11-20">[0.8.1] - 2026-11-20</a></li><li class="d3"><a href="#added-33">Added</a></li><li class="d3"><a href="#changed-18">Changed</a></li><li class="d2"><a href="#080---2026-11-20">[0.8.0] - 2026-11-20</a></li><li class="d3"><a href="#added-34">Added</a></li></ul></nav>
   </div>
   <div class="ds-scrim" hidden></div>
 

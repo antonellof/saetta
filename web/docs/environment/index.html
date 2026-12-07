@@ -46,7 +46,7 @@
     <div class="wrap">
       <a class="brand" href="/">
         <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><path d="M18.5 3 7 18h7.5L12 29l13-16h-7.8z" fill="currentColor"/></svg>
-        Saetta <span class="ver">v0.41.4</span>
+        Saetta <span class="ver">v0.41.5</span>
       </a>
       <nav class="links">
         <button class="icon-btn nav-menu" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav-pages">
@@ -100,6 +100,7 @@
 <tr><td><code>SAETTA_CONVERSATIONS</code></td><td>4</td><td>conversations the server keeps between turns</td></tr>
 <tr><td><code>SAETTA_BATCH</code></td><td>on for Qwen4-35B-A3B</td><td>requests that arrive together decode in one batch, up to 4 (or <code>SAETTA_CONVERSATIONS</code> when lower); <code>0</code> answers them one after another; <code>1</code> turns it on for Qwen3.8-Flash-Next too (untested there)</td></tr>
 <tr><td><code>SAETTA_LOOP_STOP</code></td><td>on</td><td>a reply whose newest 1,024 tokens or more are one block written 4 times or more, word for word, ends there (finish reason <code>length</code>); <code>0</code> lets it run to <code>max_tokens</code></td></tr>
+<tr><td><code>SAETTA_REPEAT_LIMIT</code></td><td>2</td><td>Saetta Code&#39;s repetition guard: if the model emits the same answer (same tool calls, or the same text) this many turns in a row, the run ends and the tool calls are reported unexecuted with a note to change course. Catches the per-turn repetition that <code>SAETTA_LOOP_STOP</code> cannot (a short reply repeated across turns, not a long one within a single reply). <code>0</code> turns the guard off</td></tr>
 <tr><td><code>SAETTA_SERVE_SERIAL</code></td><td>unset</td><td><code>1</code>: <code>saetta serve</code> answers its connections one after another on one thread, as before 0.41</td></tr>
 <tr><td><code>SAETTA_SPEC</code> / <code>SAETTA_MTP</code></td><td>1 / 1</td><td><code>0</code> turns speculative decoding / the MTP head (Inkling: the DSpark drafter) off</td></tr>
 <tr><td><code>SAETTA_DSPARK</code></td><td>unset</td><td>Inkling 2 Mini: <code>1</code> loads the downloaded DSpark drafter (or a path to its <code>mtp.safetensors</code>); off by default</td></tr>

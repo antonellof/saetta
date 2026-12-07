@@ -93,6 +93,12 @@ typedef struct {
     // its output last handed on
     JValue *const *round_done;
     size_t round_ndone, ahead_len;
+    // repetition guard (repeat_guard): the previous turn's assistant signature and how many turns
+    // in a row it has repeated. A degenerate model (a small MoE on a long, self-similar context)
+    // can fall into a fixed point and re-emit the same tool call forever; the guard stops the run
+    // at the cap rather than feeding the identical output back in.
+    Buf repeat_sig;
+    int repeat_count;
     char *restart_provider, *restart_id; // set by the interactive mode: start again on this model
     CodeAutoCompact ac;   // automatic compaction (code_autocompact.c)
     bool deliver_queued;  // the run continues to deliver queued messages (agent.continue())
@@ -1109,6 +1115,33 @@ static Err fail_truncated(Run *r, const JValue *assistant, JValue *results) {
     return OK;
 }
 
+// failRepeatingMessage: the repetition guard stopped a degenerate turn. None of its calls run;
+// each gets an error telling the model to change course, so a continued run has a signal instead
+// of the same fixed point waiting for it.
+static Err fail_repeating(Run *r, const JValue *assistant, JValue *results) {
+    Arena *a = r->a;
+    const JValue *content = json_get(assistant, "content");
+    for (size_t i = 0; content && i < content->arr.len; i++) {
+        const JValue *call = content->arr.items[i];
+        if (!str_eqz(json_strs(json_get(call, "type")), "toolCall")) continue;
+        emit_tool_start(r, call);
+        Str name = json_strs(json_get(call, "name"));
+        JValue *msg, *raw;
+        error_result(a, call,
+                     arena_printf(a,
+                                  "Tool call \"%.*s\" was not executed: the model had emitted this same "
+                                  "response %d times in a row, so the run was stopped to break a "
+                                  "repetition loop. Do not repeat it \u2014 take a different action or "
+                                  "read a different file.",
+                                  (int)name.len, name.ptr, r->repeat_count),
+                     &msg, &raw);
+        emit_tool_end(r, call, msg, raw);
+        TRY(add_message(r, msg));
+        json_push(a, results, msg);
+    }
+    return OK;
+}
+
 // The run's tool set (pi looks a call up in context.tools: a call to any other is "Tool <name>
 // not found", whatever the tools module knows or an older part of the transcript declared).
 static bool declared(const Run *r, Str name) {
@@ -1905,9 +1938,70 @@ static void ui_requests(Run *r) {
     }
 }
 
+// The repetition guard's cap: how many turns in a row an identical assistant message may repeat
+// before the run is stopped (env SAETTA_REPEAT_LIMIT, default 2). A small model on a long,
+// self-similar context can fall into a fixed point and re-emit the same tool call forever; the
+// guard breaks the loop rather than feeding the identical output back into the prompt.
+static int repeat_limit(void) {
+    const char *v = getenv("SAETTA_REPEAT_LIMIT");
+    int n = v ? atoi(v) : 0;
+    return n > 0 ? n : 2;
+}
+
+// The assistant message's signature for the repetition guard: the tool calls' name and arguments
+// joined in order, or the text when there is none. Two turns with the same signature emitted the
+// same thing; a run that repeats one several times over is degenerate, not progressing.
+void turn_signature(const JValue *msg, Buf *out) {
+    const JValue *content = json_get(msg, "content");
+    bool any = content && content->arr.len > 0;
+    for (size_t i = 0; any && i < content->arr.len; i++) {
+        const JValue *b = content->arr.items[i];
+        Str type = json_strs(json_get(b, "type"));
+        if (str_eqz(type, "toolCall")) {
+            Str nm = json_strs(json_get(b, "name"));
+            buf_adds(out, "call:");
+            buf_addstr(out, nm);
+            buf_addc(out, '=');
+            const JValue *args = json_get(b, "arguments");
+            if (args) {
+                Buf js = {0};
+                code_oai_js_write(&js, args); // stable JSON of the arguments
+                buf_addstr(out, buf_str(&js));
+                buf_free(&js);
+            }
+            buf_addc(out, ';');
+        } else if (str_eqz(type, "text")) {
+            Str t = json_strs(json_get(b, "text"));
+            buf_printf(out, "text:%.*s;", (int)t.len, t.ptr);
+        } else if (str_eqz(type, "thinking")) {
+            buf_adds(out, "thinking");
+        }
+    }
+    if (!any) buf_adds(out, "(empty)");
+}
+
+// The repetition guard's verdict for this turn's message: advance or reset the repeat count and
+// whether the run has hit its cap. The signature is copied into r->repeat_sig (owned by the run's
+// arena) for the next comparison; reset when it differs so a healthy turn clears the count.
+static bool repeat_guard_step(Run *r, const JValue *msg) {
+    Buf sig = {0};
+    turn_signature(msg, &sig);
+    Str s = buf_str(&sig), rs = buf_str(&r->repeat_sig);
+    bool same = s.len > 0 && rs.len > 0 && s.len == rs.len && memcmp(s.ptr, rs.ptr, s.len) == 0;
+    buf_free(&r->repeat_sig);
+    if (same) r->repeat_count++;
+    else {
+        r->repeat_count = 0;
+        r->repeat_sig = sig;
+    }
+    return r->repeat_count >= repeat_limit();
+}
+
 static Err run_turns(Run *r, JValue **last_out, const char **last_id) {
     Arena *a = r->a;
     bool turn_started = false;
+    r->repeat_count = 0; // a fresh run (or one after the guard stopped the last) starts clean
+    buf_free(&r->repeat_sig);
     for (bool first = true;; first = false) {
         if (!first && !turn_started) emit(r, ev_new(a, "turn_start"));
         turn_started = false;
@@ -1926,17 +2020,36 @@ static Err run_turns(Run *r, JValue **last_out, const char **last_id) {
         Str stop = json_strs(json_get(msg, "stopReason"));
         JValue *results = json_new(a, J_ARRAY);
         bool more = false;
+        bool capped = false;
         if (!str_eqz(stop, "error") && !str_eqz(stop, "aborted")) {
             const JValue *c = json_get(msg, "content");
             for (size_t i = 0; c && i < c->arr.len; i++) more |= str_eqz(json_strs(json_get(c->arr.items[i], "type")), "toolCall");
-            if (more && str_eqz(stop, "length")) TRY(fail_truncated(r, msg, results));
+            // the repetition guard: an identical answer repeated several turns in a row is a
+            // degenerate model (a fixed point on a self-similar context), not progress. Stop it
+            // before the same tool call and its identical result are fed back into the prompt.
+            capped = more && repeat_guard_step(r, msg);
+            if (capped) {
+                JValue *ev = ev_new(a, "ui_error");
+                json_put(a, ev, S("message"), json_string(
+                   a, str(arena_printf(
+                   a, "Stopped: the model repeated the same response %d times in a row (a repetition "
+                      "loop). The run ended; start a new turn to steer it in a different direction.",
+                   r->repeat_count))));
+                emit(r, ev);
+                TRY(fail_repeating(r, msg, results));
+                more = false;
+            } else if (more && str_eqz(stop, "length")) TRY(fail_truncated(r, msg, results));
             else if (more) TRY(run_tools(r, msg, results));
+        } else {
+            // a non-repeating turn clears the guard's stored signature
+            r->repeat_count = 0;
+            buf_free(&r->repeat_sig);
         }
         JValue *te = ev_new(a, "turn_end");
         json_put(a, te, S("message"), msg);
         json_put(a, te, S("toolResults"), results);
         emit(r, te);
-        if (g_abort || str_eqz(stop, "error") || str_eqz(stop, "aborted")) break;
+        if (g_abort || str_eqz(stop, "error") || str_eqz(stop, "aborted") || capped) break;
         if (r->plan_done) break; // submit_plan: the user decides next
         // the interactive mode's queues (runLoop's getSteeringMessages, then getFollowUpMessages
         // when the run would end): the message joins the run before its next turn

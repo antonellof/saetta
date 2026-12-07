@@ -5,6 +5,16 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+## [0.41.2] - 2026-12-07
+
+### Fixed
+
+- Saetta Code no longer leaks GPU memory as the context grows. Each time a conversation's KV cache grew, the old one stayed allocated: with Qwen4-35B-A3B and a 1M context, a long task reached 186 GB at 458K tokens, froze the Mac and was killed by macOS. The same task now reaches 831K tokens at 38 GB. HTTP clients on a kept-alive connection were exposed too.
+
+### Changed
+
+- A conversation never grows past this Mac's memory (RAM less 8 GB, the rule the context is sized by at load). Where it would, idle conversations are emptied first, and else the request reports a full context ("the prompt is too long", HTTP 400), which Saetta Code, pi and Claude Code answer by compacting and retrying.
+
 ## [0.41.1] - 2026-12-06
 
 ### Changed

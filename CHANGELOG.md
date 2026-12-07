@@ -5,7 +5,11 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
-## [0.41.3] - 2026-12-07
+## [0.41.4] - 2026-12-07
+
+### Fixed
+
+- Qwen4-35B-A3B no longer repeats itself in long agent sessions. Its model card sets, with thinking off, temperature 0.7, top_p 0.8, top_k 20 and `presence_penalty` 1.5, there "to reduce endless repetition"; saetta used the thinking settings in every mode and applied no penalty, so a long reply looped. Now every decode path lowers the logit of a token the reply has already written n times by `presence + frequency * n` before the token rule sees it (OpenAI's `presence_penalty` and `frequency_penalty`, -2 to 2, counted over the reply's own tokens, as in vLLM and Strata), and Qwen4 takes its card's values for the sampling fields a request leaves out, by thinking mode. A greedy request (temperature 0) gets no default penalty; other models are unchanged. The 0.41.3 word-for-word loop stop stays for a runaway reply.
 
 ### Added
 

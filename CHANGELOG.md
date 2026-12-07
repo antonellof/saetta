@@ -5,6 +5,12 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+## [0.41.3] - 2026-12-07
+
+### Added
+
+- A reply caught in a loop ends: when its newest 1,024 tokens or more are one block written 4 times or more, word for word, the engine stops it there (finish reason `length`) instead of running to `max_tokens`. A Saetta Code session at 778K tokens of Qwen4-35B-A3B wrote the same 740-token block 35 times, 32,768 tokens in 5.6 minutes; it now ends at 9,152 tokens. No other long reply in the saved sessions trips it. `SAETTA_LOOP_STOP=0` turns it off.
+
 ## [0.41.2] - 2026-12-07
 
 ### Fixed

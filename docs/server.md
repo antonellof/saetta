@@ -11,7 +11,7 @@ saetta state [clear [<pack>]]            # conversations saved on disk
 
 `saetta monitor` shows the server live, full screen. The top row holds decode and prefill speed, each a large figure over its last two minutes, and the Mac (GPU load, GPU memory, RAM, swap, thermal state). Below are four tabs: recent requests (with tokens per request, the last request, the best speeds and the totals), the conversations the server keeps, hardware (GPU load over time, memory, prompt cache, context, speculation, sessions) and the server log. The last line says what the model is doing.
 
-![saetta monitor: model state, speed, GPU load, memory, prompt cache, speculation, sessions and recent requests](../web/assets/monitor.png)
+![saetta monitor while Claude Code works: decode and prefill speed over their history, the GPU and memory, and the recent requests with the last, best and total figures](../web/assets/monitor.png)
 
 | key | effect |
 |---|---|

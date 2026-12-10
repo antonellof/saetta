@@ -177,7 +177,7 @@ saetta code install git:github.com/u/r  # a pi package: skills, prompt templates
 - **Parallel agents** share one loaded model ([Parallel agents](docs/parallel-agents.md)); **MCP** servers over stdio or HTTP with OAuth ([MCP](docs/mcp.md)).
 - **The terminal UI** is pi's, in C, with a footer showing the branch, the last turn's time and tok/s, and the model; `/monitor` shows the engine live. All commands: [Commands](docs/commands.md).
 
-<p align="center"><img src="docs/assets/monitor.png" width="900" alt="/monitor: speed, GPU load, GPU memory, system RAM, prompt cache reuse, speculation, context and sessions, with the recent requests"></p>
+<p align="center"><img src="docs/assets/monitor.png" width="900" alt="saetta monitor: decode and prefill speed over their history, GPU load, GPU and system memory, and tabs for the recent requests, conversations, hardware and log"></p>
 
 Coming next: commands confined to the project by macOS's Seatbelt.
 

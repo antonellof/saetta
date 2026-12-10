@@ -2,7 +2,7 @@
 
 `/monitor` shows the engine's live statistics inside Saetta Code, over the whole screen and refreshed twice a second: decode and prefill speed over the last two minutes, the Mac's GPU load and memory, and tabs for recent requests, conversations, hardware and the server log. It is the same view as [`saetta monitor`](server.md), without leaving the agent.
 
-![saetta monitor: model state, speed, GPU load, memory, prompt cache, speculation, sessions and recent requests](../web/assets/code/monitor.png)
+![/monitor inside Saetta Code while it works: decode and prefill speed over their history, the GPU and memory, and the recent requests with the last, best and total figures](../web/assets/code/monitor.png)
 
 | key | effect |
 |---|---|

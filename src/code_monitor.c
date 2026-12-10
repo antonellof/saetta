@@ -127,6 +127,8 @@ bool code_monitor_key(const Key *k) {
     else if (k->kind == K_CHAR && k->ch == 'r') M.view = MONITOR_REQUESTS;
     else if (k->kind == K_CHAR && k->ch == 'c') M.view = MONITOR_CONVERSATIONS;
     else if (k->kind == K_CHAR && k->ch == 'l') M.view = MONITOR_LOG;
+    else if (k->kind == K_CHAR && k->ch == 'h') M.view = MONITOR_HARDWARE;
+    else if (k->kind == K_TAB || k->kind == K_SHIFT_TAB) M.view = monitor_next_view(M.view, k->kind == K_SHIFT_TAB);
     return true;
 }
 
@@ -146,7 +148,7 @@ bool code_monitor_tick(void) {
     return true;
 }
 
-static const char KEYS[] = "r requests  ·  c conversations  ·  l log  ·  space freeze  ·  esc close";
+static const char KEYS[] = "tab next  ·  r requests  ·  c conversations  ·  h hardware  ·  l log  ·  space freeze  ·  esc close";
 
 void code_monitor_render(int width, int height, Lines *out) {
     Arena a = {0};

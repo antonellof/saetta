@@ -20,7 +20,7 @@ void code_monitor_set_model(struct Engine *engine, const char *provider, const c
 // /monitor: opens the view (UI thread, as the calls below).
 void code_monitor_open(void);
 bool code_monitor_is_open(void);
-// A key while the view is open: Esc, Ctrl+C or q close it, r / c / l switch the panel, space
+// A key while the view is open: Esc, Ctrl+C or q close it, r / c / h / l and Tab switch the tab, space
 // freezes it. Returns false (the key not taken) when the view is closed.
 bool code_monitor_key(const Key *k);
 // Milliseconds until the next sample, -1 when closed (the UI's poll timeout).

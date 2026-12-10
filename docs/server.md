@@ -9,19 +9,21 @@ saetta state [clear [<pack>]]            # conversations saved on disk
 
 ## saetta monitor
 
-`saetta monitor` shows the server live, full screen: model state, speed, GPU load, memory, prompt cache, speculation, sessions and recent requests.
+`saetta monitor` shows the server live, full screen. The top row holds decode and prefill speed, each a large figure over its last two minutes, and the Mac (GPU load, GPU memory, RAM, swap, thermal state). Below are four tabs: recent requests (with tokens per request, the last request, the best speeds and the totals), the conversations the server keeps, hardware (GPU load over time, memory, prompt cache, context, speculation, sessions) and the server log. The last line says what the model is doing.
 
 ![saetta monitor: model state, speed, GPU load, memory, prompt cache, speculation, sessions and recent requests](../web/assets/monitor.png)
 
 | key | effect |
 |---|---|
+| Tab | the next tab |
 | `r` | recent requests |
 | `c` | conversations |
+| `h` | hardware |
 | `l` | the server log |
 | space | freeze or resume the view |
 | `q`, Esc, Ctrl+C | quit |
 
-`saetta monitor --once` prints one frame and exits, with `--conversations` or `--log` for those panels. Inside Saetta Code the same view is [/monitor](monitor.md).
+`saetta monitor --once` prints one frame and exits, with `--conversations`, `--hardware` or `--log` for those tabs. Inside Saetta Code the same view is [/monitor](monitor.md).
 
 ## saetta status
 

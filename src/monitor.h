@@ -13,8 +13,9 @@
 #include "instance.h"
 #include "json.h"
 
-// What the panel under the cards shows: r requests, c conversations, l server log.
-typedef enum { MONITOR_REQUESTS, MONITOR_CONVERSATIONS, MONITOR_LOG } MonitorView;
+// The tab under the speed panels: r requests, c conversations, h hardware, l server log; Tab
+// goes to the next one.
+typedef enum { MONITOR_REQUESTS, MONITOR_CONVERSATIONS, MONITOR_HARDWARE, MONITOR_LOG, MONITOR_VIEWS } MonitorView;
 
 // The Mac under the server.
 typedef struct {
@@ -24,14 +25,15 @@ typedef struct {
     int thermal;
 } MonitorSys;
 
-// Recent values for the sparklines, oldest first.
+// Recent values for the charts (two a column), oldest first: two minutes at two a second.
 typedef struct {
-    double v[64];
+    double v[256];
     size_t n;
 } MonitorHist;
 
 typedef struct {
-    MonitorHist tok, gpu;
+    MonitorHist tok, pre, gpu; // decode and prefill tokens a second, GPU load
+    double seen_requests;      // the server's request count at the last sample
 } MonitorHists;
 
 // What one frame shows.
@@ -55,8 +57,11 @@ typedef struct {
 MonitorSys monitor_sample(void);
 // The snapshot at path (metrics.json) when the server that wrote it still runs, else NULL.
 JValue *monitor_read_snapshot(Arena *a, const char *path);
-// One sample more in the sparklines: the server's speed (0 with no server) and the GPU load.
+// One sample more in the charts: decode and prefill speed (a request that ended since the last
+// sample counts with its own speeds; 0 with no server) and the GPU load.
 void monitor_push(MonitorHists *h, const JValue *m, const MonitorSys *sys);
+// The tab after v (before it with back), wrapping.
+MonitorView monitor_next_view(MonitorView v, bool back);
 // The frame's text: lines ending in '\n', with ANSI colors, about f->w columns wide.
 void monitor_frame(Arena *a, Buf *o, const MonitorFrame *f);
 

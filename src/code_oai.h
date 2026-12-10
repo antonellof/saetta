@@ -40,6 +40,18 @@ void code_oai_js_write(Buf *out, const JValue *v);
 // loop): the tool calls' name and arguments in order, or the text, as one string into out. Two
 // messages with the same signature emitted the same thing. Tested in src/test/code_main.c.
 void turn_signature(const JValue *msg, Buf *out);
+// One turn of the guard: *store holds the last differing signature, *count how many turns in a row
+// repeated it; true when *count reaches limit (0: never).
+bool turn_repeat_step(Buf *store, int *count, const JValue *msg, int limit);
+// SAETTA_REPEAT_LIMIT: unset 2, 0 off (the guard and the repeated-call note).
+int code_repeat_limit(void);
+// Whether the toolCall block call repeats, same name and arguments, a call of an assistant message
+// in conv[0 .. at) after the last user message (with result: one whose result had the same text);
+// and the note such a call's result gets.
+bool code_call_repeats(const JValue *conv, size_t at, const JValue *call, const JValue *result);
+void code_repeat_note(Arena *a, JValue *result);
+// Whether per-turn effort (SAETTA_EFFORT) is on by default for the served model id.
+bool code_effort_default(const char *model_id);
 
 // pi's StreamingJsonParser for tool-call arguments, fed one delta at a time; the value is the
 // partial arguments object ({} until there is one), valid until the next feed.

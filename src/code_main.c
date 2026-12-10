@@ -746,38 +746,107 @@ static void call_key(Buf *b, const JValue *call) {
     if (args) json_write(b, args);
 }
 
-// true when a tool call of the assistant message conv[at] occurs, same name and arguments, in an
-// earlier assistant message after the last user message
-static bool repeats_call(const JValue *conv, size_t at) {
-    const JValue *calls = json_get(conv->arr.items[at], "content");
-    if (!json_is(calls, J_ARRAY)) return false;
-    Buf k = {0}, o = {0};
+// The text parts of a message's content, joined (a tool result's output).
+static void result_text(const JValue *msg, Buf *out) {
+    out->len = 0;
+    const JValue *c = json_get(msg, "content");
+    for (size_t i = 0; json_is(c, J_ARRAY) && i < c->arr.len; i++)
+        if (str_eqz(json_strs(json_get(c->arr.items[i], "type")), "text")) buf_addstr(out, json_strs(json_get(c->arr.items[i], "text")));
+}
+
+// true when the tool call call (same name and arguments) occurs in an assistant message of
+// conv[0 .. at) after the last user message, one that did not end in an error or an abort (those
+// never reach the prompt). With result, only when that earlier call's result had the same text:
+// the call ran before and gave the same output, nothing in between changed it.
+bool code_call_repeats(const JValue *conv, size_t at, const JValue *call, const JValue *result) {
+    if (!json_is(conv, J_ARRAY) || at > conv->arr.len) return false;
+    Buf k = {0}, o = {0}, now = {0}, then = {0};
+    call_key(&k, call);
+    if (result) result_text(result, &now);
     bool rep = false;
-    for (size_t i = 0; i < calls->arr.len && !rep; i++) {
-        const JValue *c = calls->arr.items[i];
-        if (!str_eqz(json_strs(json_get(c, "type")), "toolCall")) continue;
-        call_key(&k, c);
-        for (size_t j = at; j > 0 && !rep; j--) {
-            const JValue *m = conv->arr.items[j - 1];
-            Str role = json_strs(json_get(m, "role"));
-            if (str_eqz(role, "user")) break;
-            const JValue *mc = json_get(m, "content");
-            if (!str_eqz(role, "assistant") || !json_is(mc, J_ARRAY)) continue;
-            for (size_t q = 0; q < mc->arr.len && !rep; q++) {
-                if (!str_eqz(json_strs(json_get(mc->arr.items[q], "type")), "toolCall")) continue;
-                call_key(&o, mc->arr.items[q]);
-                rep = o.len == k.len && memcmp(o.ptr, k.ptr, k.len) == 0;
+    for (size_t j = at; j > 0 && !rep; j--) {
+        const JValue *m = conv->arr.items[j - 1];
+        Str role = json_strs(json_get(m, "role"));
+        if (str_eqz(role, "user")) break;
+        const JValue *mc = json_get(m, "content");
+        if (!str_eqz(role, "assistant") || !json_is(mc, J_ARRAY)) continue;
+        Str stop = json_strs(json_get(m, "stopReason"));
+        if (str_eqz(stop, "error") || str_eqz(stop, "aborted")) continue;
+        for (size_t q = 0; q < mc->arr.len && !rep; q++) {
+            const JValue *tc = mc->arr.items[q];
+            if (!str_eqz(json_strs(json_get(tc, "type")), "toolCall")) continue;
+            call_key(&o, tc);
+            if (!(o.len == k.len && memcmp(o.ptr, k.ptr, k.len) == 0)) continue;
+            if (!result) {
+                rep = true;
+                break;
+            }
+            // its result: the toolResult naming its id, between it and conv[at]
+            Str id = json_strs(json_get(tc, "id"));
+            for (size_t x = j; x < at && !rep; x++) {
+                const JValue *r = conv->arr.items[x];
+                if (!str_eqz(json_strs(json_get(r, "role")), "toolResult") || !str_eq(json_strs(json_get(r, "toolCallId")), id)) continue;
+                if (jbool(json_get(r, "isError"), false)) break;
+                result_text(r, &then);
+                rep = then.len == now.len && memcmp(then.ptr, now.ptr, now.len) == 0;
+                break;
             }
         }
     }
     buf_free(&k);
     buf_free(&o);
+    buf_free(&now);
+    buf_free(&then);
     return rep;
 }
 
-static bool effort_budget(const JValue *conv, size_t *budget) {
+// true when a tool call of the assistant message conv[at] occurs, same name and arguments, in an
+// earlier assistant message after the last user message
+static bool repeats_call(const JValue *conv, size_t at) {
+    const JValue *calls = json_get(conv->arr.items[at], "content");
+    if (!json_is(calls, J_ARRAY)) return false;
+    for (size_t i = 0; i < calls->arr.len; i++)
+        if (str_eqz(json_strs(json_get(calls->arr.items[i], "type")), "toolCall") && code_call_repeats(conv, at, calls->arr.items[i], NULL))
+            return true;
+    return false;
+}
+
+// The note a repeated call's result carries (code_repeat_note). On a Qwen4-35B-A3B session that
+// re-ran one sed command 111 times, the prompt at the third identical call, sampled again, re-ran it
+// 13 times out of 13 without the note (with or without reasoning, presence penalty 0 or 1.5); with
+// the note and the full reasoning effort_budget gives a repeated call, the model reasoned and took a
+// different step 3 times out of 3.
+static const char repeat_note[] = "\n\n[Saetta Code: this exact call already ran earlier in this task and returned this same output. "
+                                  "Running it again will not give new information: take a different step.]";
+
+// Appends the note to a tool result message's text (its last text part, or a new one).
+void code_repeat_note(Arena *a, JValue *result) {
+    JValue *content = (JValue *)json_get(result, "content");
+    if (!json_is(content, J_ARRAY)) return;
+    for (size_t i = content->arr.len; i > 0; i--) {
+        JValue *part = content->arr.items[i - 1];
+        if (!str_eqz(json_strs(json_get(part, "type")), "text")) continue;
+        Str t = json_strs(json_get(part, "text"));
+        json_put(a, part, S("text"), json_string(a, str(arena_printf(a, "%.*s%s", (int)t.len, t.ptr, repeat_note))));
+        return;
+    }
+    JValue *part = json_new(a, J_OBJECT);
+    json_put(a, part, S("type"), json_string(a, S("text")));
+    json_put(a, part, S("text"), json_string(a, str(repeat_note + 2)));
+    json_push(a, content, part);
+}
+
+// The models per-turn effort is on for by default: those it was measured on without a loss
+// (Qwen3.8-Flash-Next Coder, 30 coding tasks). Qwen4-35B-A3B under it stopped reasoning almost
+// altogether in long sessions (1 to 16% of turns), then re-ran one call for good, reasoning allowed
+// or not: other models reason in full unless SAETTA_EFFORT=auto asks.
+bool code_effort_default(const char *model_id) { return model_id && !strcmp(model_id, "qwen3.8-flash-next"); }
+
+static bool effort_budget(const JValue *conv, const char *model_id, size_t *budget) {
     const char *v = getenv("SAETTA_EFFORT");
-    if ((v && (!strcmp(v, "off") || !strcmp(v, "0"))) || !json_is(conv, J_ARRAY) || conv->arr.len == 0) return false;
+    if (v && (!strcmp(v, "off") || !strcmp(v, "0"))) return false;
+    if (!(v && !strcmp(v, "auto")) && !code_effort_default(model_id)) return false;
+    if (!json_is(conv, J_ARRAY) || conv->arr.len == 0) return false;
     size_t k = conv->arr.len;
     if (!str_eqz(json_strs(json_get(conv->arr.items[k - 1], "role")), "toolResult")) return false;
     for (; k > 0 && str_eqz(json_strs(json_get(conv->arr.items[k - 1], "role")), "toolResult"); k--)
@@ -820,7 +889,7 @@ static Err stream_assistant(Run *r, JValue **out) {
         if (spec) json_put(&xa, extra, S("saetta_edit_match"), spec);
     }
     size_t budget;
-    if ((bm.engine || bm.sock) && bm.reasoning && bm.thinking && strcmp(bm.thinking, "off") && effort_budget(conv, &budget))
+    if ((bm.engine || bm.sock) && bm.reasoning && bm.thinking && strcmp(bm.thinking, "off") && effort_budget(conv, bm.id, &budget))
         json_put(&xa, extra, S("thinking_token_budget"), json_int(&xa, (int64_t)budget));
     if (extra->obj.len) bm.extra = extra;
     Err be = code_oai_body(a, &bm, system, conv, tools, &body);
@@ -1131,9 +1200,9 @@ static Err fail_repeating(Run *r, const JValue *assistant, JValue *results) {
                      arena_printf(a,
                                   "Tool call \"%.*s\" was not executed: the model had emitted this same "
                                   "response %d times in a row, so the run was stopped to break a "
-                                  "repetition loop. Do not repeat it \u2014 take a different action or "
+                                  "repetition loop. Do not repeat it: take a different action or "
                                   "read a different file.",
-                                  (int)name.len, name.ptr, r->repeat_count),
+                                  (int)name.len, name.ptr, r->repeat_count + 1),
                      &msg, &raw);
         emit_tool_end(r, call, msg, raw);
         TRY(add_message(r, msg));
@@ -1251,6 +1320,13 @@ static Err run_tools(Run *r, const JValue *assistant, JValue *results) {
     Err err = OK;
     size_t started = 0;
     SubagentBatch *sb = NULL;
+    // a call that repeats one made since the user's last message, word for word, with the same
+    // output gets a note on its result: a model in a fixed point otherwise re-runs it turn after turn
+    // (code_repeat_note). The session's last assistant message is this round's (its results are not
+    // in yet).
+    const JValue *all = code_repeat_limit() > 0 ? code_session_messages(r->session) : NULL;
+    size_t at = all && json_is(all, J_ARRAY) ? all->arr.len : 0;
+    while (at > 0 && !str_eqz(json_strs(json_get(all->arr.items[at - 1], "role")), "assistant")) at--;
     for (size_t i = 0; i < calls.len && !err; i++) {
         // aborted: no further call starts (executeToolCallsParallel breaks out of its loop)
         if (g_abort && i > 0) break;
@@ -1309,6 +1385,8 @@ static Err run_tools(Run *r, const JValue *assistant, JValue *results) {
             if (!err) feed_file(r, calls.ptr[i], msgs[i]);
         }
         r->call = NULL;
+        if (!err && at > 0 && !jbool(json_get(msgs[i], "isError"), false) && code_call_repeats(all, at - 1, calls.ptr[i], msgs[i]))
+            code_repeat_note(r->rpc ? r->io : a, msgs[i]);
         if (!err) code_durable_result(calls.ptr[i], msgs[i]);
         if (!err && !json_get(msgs[i], "durationMs")) emit_tool_end(r, calls.ptr[i], msgs[i], raws[i]);
         // more calls to run: the results so far are read while they do
@@ -1942,10 +2020,11 @@ static void ui_requests(Run *r) {
 // before the run is stopped (env SAETTA_REPEAT_LIMIT, default 2). A small model on a long,
 // self-similar context can fall into a fixed point and re-emit the same tool call forever; the
 // guard breaks the loop rather than feeding the identical output back into the prompt.
-static int repeat_limit(void) {
+// 0: off (the guard and the note on a repeated call's result); unset or not a number: 2.
+int code_repeat_limit(void) {
     const char *v = getenv("SAETTA_REPEAT_LIMIT");
-    int n = v ? atoi(v) : 0;
-    return n > 0 ? n : 2;
+    if (!v || *v < '0' || *v > '9') return 2;
+    return atoi(v);
 }
 
 // The assistant message's signature for the repetition guard: the tool calls' name and arguments
@@ -1980,21 +2059,28 @@ void turn_signature(const JValue *msg, Buf *out) {
     if (!any) buf_adds(out, "(empty)");
 }
 
-// The repetition guard's verdict for this turn's message: advance or reset the repeat count and
-// whether the run has hit its cap. The signature is copied into r->repeat_sig (owned by the run's
-// arena) for the next comparison; reset when it differs so a healthy turn clears the count.
-static bool repeat_guard_step(Run *r, const JValue *msg) {
+// The repetition guard's verdict for this turn's message: advance or reset the repeat count (*count:
+// how many turns in a row repeated the signature in *store) and whether the run has hit limit (0:
+// never). A differing turn stores its signature and clears the count; an identical one keeps the
+// stored signature, so the next turn compares against it again.
+bool turn_repeat_step(Buf *store, int *count, const JValue *msg, int limit) {
     Buf sig = {0};
     turn_signature(msg, &sig);
-    Str s = buf_str(&sig), rs = buf_str(&r->repeat_sig);
+    Str s = buf_str(&sig), rs = buf_str(store);
     bool same = s.len > 0 && rs.len > 0 && s.len == rs.len && memcmp(s.ptr, rs.ptr, s.len) == 0;
-    buf_free(&r->repeat_sig);
-    if (same) r->repeat_count++;
-    else {
-        r->repeat_count = 0;
-        r->repeat_sig = sig;
+    if (same) {
+        buf_free(&sig);
+        (*count)++;
+    } else {
+        buf_free(store);
+        *count = 0;
+        *store = sig;
     }
-    return r->repeat_count >= repeat_limit();
+    return limit > 0 && *count >= limit;
+}
+
+static bool repeat_guard_step(Run *r, const JValue *msg) {
+    return turn_repeat_step(&r->repeat_sig, &r->repeat_count, msg, code_repeat_limit());
 }
 
 static Err run_turns(Run *r, JValue **last_out, const char **last_id) {
@@ -2032,9 +2118,9 @@ static Err run_turns(Run *r, JValue **last_out, const char **last_id) {
                 JValue *ev = ev_new(a, "ui_error");
                 json_put(a, ev, S("message"), json_string(
                    a, str(arena_printf(
-                   a, "Stopped: the model repeated the same response %d times in a row (a repetition "
+                   a, "Stopped: the model gave the same response %d times in a row (a repetition "
                       "loop). The run ended; start a new turn to steer it in a different direction.",
-                   r->repeat_count))));
+                   r->repeat_count + 1))));
                 emit(r, ev);
                 TRY(fail_repeating(r, msg, results));
                 more = false;

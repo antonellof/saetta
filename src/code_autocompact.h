@@ -18,8 +18,14 @@
 typedef struct {
     bool enabled;
     int64_t reserve_tokens, keep_recent_tokens;
+    // compaction.thresholdTokens (also per model in modelOverrides): compact once the context passes
+    // this many tokens, whatever the window (0: the window less reserveTokens only, as pi)
+    int64_t threshold_tokens;
 } CodeCompactionSettings;
 CodeCompactionSettings code_compaction_settings(const JValue *settings, const char *provider, const char *id);
+// The context size auto-compaction starts at: the window less reserveTokens, or thresholdTokens when
+// lower (0 when neither applies).
+double code_compaction_at(const CodeCompactionSettings *s, double window);
 // setCompactionEnabled: settings.json's compaction.enabled written (/settings' Auto-compact).
 void code_compaction_set_enabled(const char *agent_dir, bool enabled);
 

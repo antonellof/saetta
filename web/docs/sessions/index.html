@@ -142,7 +142,7 @@ It was running: bash  npm test
     <span class="hljs-attr">&quot;keepRecentTokens&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-number">20000</span>
   <span class="hljs-punctuation">}</span>
 <span class="hljs-punctuation">}</span></code></pre></div>
-<p><code>reserveTokens</code> is the room kept free for the answer, <code>keepRecentTokens</code> how much recent context stays uncompacted. <code>compaction.modelOverrides</code>, keyed by <code>provider/model</code>, sets either value for one model.</p>
+<p><code>reserveTokens</code> is the room kept free for the answer, <code>keepRecentTokens</code> how much recent context stays uncompacted. Compaction starts when the context passes the model&#39;s window less <code>reserveTokens</code>, or <code>thresholdTokens</code> when that is lower (0: no threshold, the default). <code>compaction.modelOverrides</code>, keyed by <code>provider/model</code>, sets any of these for one model; for example <code>&quot;saetta/qwen4-35b-a3b&quot;: {&quot;thresholdTokens&quot;: 65536}</code> compacts Qwen4-35B-A3B at 64K tokens instead of near its 1M window.</p>
 <h2 id="export-import-and-share"><a class="anchor" href="#export-import-and-share" aria-hidden="true" tabindex="-1">#</a>Export, import and share</h2>
 <div class="code doc-code"><div class="code-head"><span>text</span><button class="copy" type="button">Copy</button></div><pre><code>/export                        pi-session-&lt;id&gt;.html in the current folder
 /export notes/session.html     an HTML page at that path

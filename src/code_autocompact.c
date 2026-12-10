@@ -13,6 +13,7 @@
 #include <regex.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 // ---- helpers -------------------------------------------------------------------------------------
@@ -65,7 +66,7 @@ static int64_t token_setting(const JValue *v) {
 // getCompactionSettings (getCompactionEnabled, getCompactionTokenSetting)
 CodeCompactionSettings code_compaction_settings(const JValue *settings, const char *provider, const char *id) {
     const JValue *c = json_get(settings, "compaction");
-    CodeCompactionSettings s = {true, 16384, 20000};
+    CodeCompactionSettings s = {true, 16384, 20000, 0};
     const JValue *en = json_get(c, "enabled");
     if (json_is(en, J_BOOL)) s.enabled = en->b;
     const JValue *ov = NULL;
@@ -74,13 +75,20 @@ CodeCompactionSettings code_compaction_settings(const JValue *settings, const ch
         ov = json_get(json_get(c, "modelOverrides"), arena_printf(&t, "%s/%s", provider, id));
         arena_reset(&t);
     }
-    static const char *const fields[] = {"reserveTokens", "keepRecentTokens"};
-    for (int k = 0; k < 2; k++) {
+    static const char *const fields[] = {"reserveTokens", "keepRecentTokens", "thresholdTokens"};
+    int64_t *dst[] = {&s.reserve_tokens, &s.keep_recent_tokens, &s.threshold_tokens};
+    for (int k = 0; k < 3; k++) {
         int64_t v = token_setting(json_get(ov, fields[k]));
         if (v < 0) v = token_setting(json_get(c, fields[k]));
-        if (v >= 0) *(k ? &s.keep_recent_tokens : &s.reserve_tokens) = v;
+        if (v >= 0) *dst[k] = v;
     }
     return s;
+}
+
+double code_compaction_at(const CodeCompactionSettings *s, double window) {
+    double at = window > (double)s->reserve_tokens ? window - (double)s->reserve_tokens : 0;
+    if (s->threshold_tokens > 0 && (at == 0 || (double)s->threshold_tokens < at)) at = (double)s->threshold_tokens;
+    return at;
 }
 
 static bool set_enabled(Arena *a, JValue *root, void *ctx) {
@@ -105,7 +113,8 @@ void code_compaction_set_enabled(const char *agent_dir, bool enabled) {
 // shouldCompact
 static bool should_compact(double tokens, uint64_t window, const CodeCompactionSettings *s) {
     if (!s->enabled) return false;
-    return tokens > (double)window - (double)s->reserve_tokens;
+    double at = code_compaction_at(s, (double)window);
+    return at > 0 && tokens > at;
 }
 
 // ---- overflow.ts -------------------------------------------------------------------------------------

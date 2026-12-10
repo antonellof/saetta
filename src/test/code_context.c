@@ -1,4 +1,5 @@
 // Tests for src/code_context_ui.c: /context's split of the context into its parts.
+#include "../code_autocompact.h"
 #include "../code_ui_ext.h"
 #include "../test.h"
 
@@ -67,4 +68,24 @@ TEST(code_context_estimate_empty) {
     code_context_estimate(S("12345678"), NULL, NULL, &u);
     EXPECT_EQ((int64_t)u.tokens[CTX_SYSTEM], 2);
     EXPECT(u.total == 2);
+}
+
+// Compaction's threshold: the window less reserveTokens (pi), or thresholdTokens when lower;
+// off by default for every model (Qwen4-35B-A3B included: near its window, as other harnesses),
+// set for all models or per model in settings.
+TEST(compaction_threshold_tokens) {
+    Arena a = {0};
+    CodeCompactionSettings s = code_compaction_settings(NULL, "saetta", "qwen3.8-flash-next");
+    EXPECT(s.threshold_tokens == 0 && code_compaction_at(&s, 1048576) == 1048576 - 16384);
+    s = code_compaction_settings(NULL, "saetta", "qwen4-35b-a3b");
+    EXPECT(s.threshold_tokens == 0 && code_compaction_at(&s, 1048576) == 1048576 - 16384);
+    JValue *cfg;
+    EXPECT(!json_parse(&a, S("{\"compaction\":{\"modelOverrides\":{\"saetta/qwen4-35b-a3b\":{\"thresholdTokens\":65536}}}}"), false, &cfg));
+    s = code_compaction_settings(cfg, "saetta", "qwen4-35b-a3b");
+    EXPECT(s.threshold_tokens == 65536 && code_compaction_at(&s, 1048576) == 65536);
+    EXPECT(code_compaction_at(&s, 32768) == 32768 - 16384); // a window below the threshold: the window rule
+    EXPECT(!json_parse(&a, S("{\"compaction\":{\"thresholdTokens\":100000}}"), false, &cfg));
+    s = code_compaction_settings(cfg, "openai", "gpt");
+    EXPECT(code_compaction_at(&s, 400000) == 100000);
+    arena_reset(&a);
 }

@@ -263,13 +263,17 @@ void code_context_command(void) {
         fmt_tokens(&t, free_tokens);
         buf_printf(&b, "%7.*s  %5.1f%%\n", (int)t.len, t.ptr, free_tokens / window * 100);
         CodeCompactionSettings cs = code_compaction_settings(uix_cfg()->settings, model->provider, model->id);
-        if (uix_auto_compact() && cs.enabled && window > (double)cs.reserve_tokens) {
+        double at = code_compaction_at(&cs, window);
+        if (uix_auto_compact() && cs.enabled && at > 0) {
             Buf d = {0};
             buf_adds(&d, "\nAuto-compacts at ");
-            fmt_tokens(&d, window - (double)cs.reserve_tokens);
-            buf_adds(&d, " (");
-            fmt_tokens(&d, (double)cs.reserve_tokens);
-            buf_adds(&d, " kept free for the reply and the summary)");
+            fmt_tokens(&d, at);
+            if (at < window - (double)cs.reserve_tokens) buf_adds(&d, " (this model's threshold, below its window)");
+            else {
+                buf_adds(&d, " (");
+                fmt_tokens(&d, (double)cs.reserve_tokens);
+                buf_adds(&d, " kept free for the reply and the summary)");
+            }
             th_fg(&b, T_DIM, buf_str(&d));
             buf_addc(&b, '\n');
             buf_free(&d);

@@ -94,7 +94,7 @@ Automatic compaction is on by default and is toggled in `/settings` (Auto-compac
 }
 ```
 
-`reserveTokens` is the room kept free for the answer, `keepRecentTokens` how much recent context stays uncompacted. `compaction.modelOverrides`, keyed by `provider/model`, sets either value for one model.
+`reserveTokens` is the room kept free for the answer, `keepRecentTokens` how much recent context stays uncompacted. Compaction starts when the context passes the model's window less `reserveTokens`, or `thresholdTokens` when that is lower (0: no threshold, the default). `compaction.modelOverrides`, keyed by `provider/model`, sets any of these for one model; for example `"saetta/qwen4-35b-a3b": {"thresholdTokens": 65536}` compacts Qwen4-35B-A3B at 64K tokens instead of near its 1M window.
 
 ## Export, import and share
 

@@ -28,7 +28,7 @@ Saetta Code reads pi's `settings.json` from the agent folder (`~/.pi/agent`, or 
 | `enabledModels` | | the models Ctrl+P cycles through (`/scoped-models`) |
 | `theme` | asked at first start | `saetta`, `system`, `dark` or `light` |
 | `hideThinkingBlock` | `false` | hide thinking blocks (Ctrl+T toggles) |
-| `compaction` | `enabled` true, `reserveTokens` 16384, `keepRecentTokens` 20000 | automatic compaction ([Sessions](sessions.md#compaction)) |
+| `compaction` | `enabled` true, `reserveTokens` 16384, `keepRecentTokens` 20000, `thresholdTokens` 0 | automatic compaction ([Sessions](sessions.md#compaction)) |
 | `retry` | `enabled` true, `maxRetries` 3, `baseDelayMs` 2000, `maxAgentDelayMs` 60000 | retries of failed model requests |
 | `skills` | | extra skill paths and patterns ([Context and skills](context-and-skills.md#skills)) |
 | `enableSkillCommands` | `true` | register `/skill:name` commands |

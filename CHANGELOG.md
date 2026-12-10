@@ -5,6 +5,13 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+## [0.41.6] - 2026-12-10
+
+### Fixed
+
+- Saetta Code's repetition guard from 0.41.5 never fired: it dropped the stored answer on an identical turn, so the count of identical turns never passed 1 (a session on Qwen4-35B-A3B still ran 3 and 4 identical calls in a row). It now stops the run at `SAETTA_REPEAT_LIMIT` identical turns as documented, and `SAETTA_REPEAT_LIMIT=0` turns it off (0 was read as 2).
+- Qwen4-35B-A3B no longer falls into a loop of one tool call in long Saetta Code sessions. Saetta Code skipped the reasoning after successful tool results on every model; on Qwen4 the history then held hundreds of replies without reasoning, the model stopped reasoning even when allowed to, and from about 100K tokens it re-ran one command for good (111 times in one session). Replayed on a fresh server, the same prompt re-ran it 13 times out of 13, whatever the sampling: the loop is in the conversation, not in the engine or its 1M context. Two changes: the shorter reasoning (`SAETTA_EFFORT=auto`) is now on by default only for Qwen3.8-Flash-Next, where it was measured, and every other model reasons on every turn (`SAETTA_EFFORT=auto` still asks for it); and a tool call that repeats, word for word and with the same output, one made since your last message gets a note on its result that it already ran, with full reasoning on the next turn. On the replayed prompt the model then reasoned and took a different step 3 times out of 3.
+
 ## [0.41.5] - 2026-12-07
 
 ### Added

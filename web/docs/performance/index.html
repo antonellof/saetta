@@ -46,7 +46,7 @@
     <div class="wrap">
       <a class="brand" href="/">
         <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><path d="M18.5 3 7 18h7.5L12 29l13-16h-7.8z" fill="currentColor"/></svg>
-        Saetta <span class="ver">v0.41.5</span>
+        Saetta <span class="ver">v0.41.6</span>
       </a>
       <nav class="links">
         <button class="icon-btn nav-menu" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav-pages">
@@ -99,7 +99,7 @@
 <tr><td>median per task</td><td style="text-align:right">11.1 s</td><td style="text-align:right">20.0 s</td></tr>
 <tr><td>requests</td><td style="text-align:right">214</td><td style="text-align:right">236</td></tr>
 <tr><td>generated tokens</td><td style="text-align:right">29,773</td><td style="text-align:right">57,180</td></tr></tbody></table></div>
-<p>Saetta Code reasons in full only on the turn you start, after a failed tool call and after a tool call it repeats word for word (<code>SAETTA_EFFORT=off</code> turns it off); it writes about half the tokens.</p>
+<p>On Qwen3.8-Flash-Next, Saetta Code reasons in full only on the turn you start, after a failed tool call and after a tool call it repeats word for word (<code>SAETTA_EFFORT=off</code> turns it off); it writes about half the tokens. Other models reason on every turn (<code>SAETTA_EFFORT=auto</code> asks for the shorter mode).</p>
 <p>Running the model in the agent&#39;s own process pays on restarts, forks and retries: a 15-turn Coder session takes 89.8 s in process, 166.0 s for the same agent over HTTP to a running <code>saetta serve</code> and 255.3 s to a restarted one (0.26). Since 0.36 the server keeps its conversations on the SSD, and a restarted one takes 86.8 to 90.4 s (pi: 116.0 s), against 191.0 to 200.2 s on 0.35 (single runs). Against other engines on the same session: Qwen3.8-27B 279.0 s against 289.9 s for pi on mlx-lm (same weights), Inkling 617.2 s against 789.8 s for pi on llama.cpp, Flash-Next full 118.1 s against 130.3 s for pi on Strata; Strata is faster on a single edit (68.5 against 86.4 s). Every condition and its caveats: <a href="/docs/integration-eval/">Integration evaluation</a>.</p>
 <h2 id="flash-next-on-an-m5-max"><a class="anchor" href="#flash-next-on-an-m5-max" aria-hidden="true" tabindex="-1">#</a>Flash-Next on an M5 Max</h2>
 <p>A six-request coding-agent workload through the HTTP API, Saetta 0.30, seconds (first token / total, mean of 2 runs):</p>

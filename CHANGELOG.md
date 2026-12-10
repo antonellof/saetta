@@ -5,6 +5,8 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+## [0.41.7] - 2026-12-10
+
 ### Added
 
 - Saetta Code's `compaction.thresholdTokens` setting starts automatic compaction at a fixed context size when that is below the window less `reserveTokens` (0, the default: off, compaction near the window as before). `compaction.modelOverrides` sets it per model, for example `"saetta/qwen4-35b-a3b": {"thresholdTokens": 65536}` to compact Qwen4-35B-A3B at 64K tokens instead of near its 1M window. `/context` shows where compaction starts.

@@ -5,6 +5,17 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+## [0.41.8] - 2026-12-10
+
+### Fixed
+
+- A reply whose reasoning falls into a word-for-word loop no longer ends there: the engine closes the reasoning, as at a thinking budget, and the model goes on to its answer and tool calls. Qwen4-35B-A3B could loop on lines like "OK. Let me go. Making the calls." until the loop stop ended the reply with no call.
+- Saetta Code no longer compacts after a reply the loop stop ended. The engine marks such a reply and Saetta Code shows it as an error ("The model repeated the same block of text word for word"). Before, it read the stop as a truncated reply and compacted, at any context size, which threw away the files the model had just read.
+
+### Changed
+
+- `saetta monitor` and `/monitor` have a new layout: decode and prefill speed as large figures over their last two minutes, the Mac's GPU load and memory beside them, and tabs for recent requests (tokens per request, the last request, the best speeds, the totals), conversations, hardware and the server log, with a status line at the bottom. Tab goes to the next tab, `h` opens hardware, and `saetta monitor --once --hardware` prints that tab. The layout follows Basalt's web UI (github.com/jesdga95/basalt).
+
 ## [0.41.7] - 2026-12-10
 
 ### Added

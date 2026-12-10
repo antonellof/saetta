@@ -2255,6 +2255,13 @@ static void on_chunk(CodeOaiStream *s, const JValue *chunk) {
     const JValue *fin = json_get(choice, "finish_reason");
     if (truthy(fin)) map_stop(s, fin);
     const JValue *delta = json_get(choice, "delta");
+    // saetta's loop stop ended the reply: an error, not a truncation (a compaction would not help;
+    // the message names no context, so it reads as no overflow)
+    if (truthy(fin) && str_eqz(json_strs(json_get(delta, "saetta_stop")), "repeat")) {
+        set_field(s, "stopReason", jlit(a, "error"));
+        set_field(s, "errorMessage", jstrs(a, S("The model repeated the same block of text word for word, so saetta stopped the reply. "
+                                                "Send a message to continue, or try another approach.")));
+    }
     if (!truthy(delta)) return;
     if (gen_chunk(delta)) {
         if (!s->t_first) s->t_first = now_ns();

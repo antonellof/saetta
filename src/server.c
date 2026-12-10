@@ -1816,6 +1816,8 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
     uint32_t *gen_ids = ARENA_ARRAY(a, uint32_t, max_tokens + 1);
     size_t n_gen_ids = 0;
     const bool loop_stop = repeat_on();
+    bool loop_think = false; // a loop in the reasoning: the engine closes it (below)
+    bool looped = false;     // the loop stop ended the reply (its last chunk says so: Saetta Code)
     // speculation counters of this request (the "spec:" log line): passes, drafted, accepted
     size_t lk_p = 0, lk_d = 0, lk_a = 0, mtp_p = 0, mtp_d = 0, mtp_a = 0, fed_p = 0;
     // plain steps by cause: lookup paused by the gate (no MTP head), MTP depth 0, MTP gave no draft, nothing to draft from
@@ -1851,13 +1853,36 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
             DTRY(out_keep_alive(out, 5000));
         }
         if (n_gen >= max_tokens) break;
-        // a reply caught in a loop ends as if at max_tokens (repeat.h; SAETTA_LOOP_STOP=0: off)
-        if (n_gen_ids % REPEAT_EVERY == 0 && loop_stop) {
+        // a reply caught in a loop ends as if at max_tokens (repeat.h; SAETTA_LOOP_STOP=0: off); caught
+        // in its reasoning, the engine closes the reasoning instead, as at a thinking budget, and the
+        // answer goes on (Qwen4-35B-A3B, 2026-12-10: "OK. Let me go. Making the calls." until the stop,
+        // twice in one session, each ending its turn with no call)
+        if (n_gen_ids % REPEAT_EVERY == 0 && loop_stop && !loop_think) {
             size_t period = repeat_period(gen_ids, n_gen_ids);
             if (period) {
-                dbg("saetta: the reply repeats a %zu-token block word for word; ended at %zu tokens\n", period, n_gen);
-                break;
+                Str close = think_close_text(model_info(e->m)->chat);
+                bool open = thinking && close.len > 0 && (bud.on ? !bud.done : !memmem(spl->text.ptr, spl->text.len, "</think>", 8));
+                if (!open) {
+                    dbg("saetta: the reply repeats a %zu-token block word for word; ended at %zu tokens\n", period, n_gen);
+                    looped = true;
+                    break;
+                }
+                dbg("saetta: the reasoning repeats a %zu-token block word for word; closed by the engine at %zu tokens\n", period, n_gen);
+                loop_think = true;
             }
+        }
+        // the close waits for the tokens the model already took (a speculation round's queue)
+        if (loop_think && qi >= qn) {
+            loop_think = false;
+            if (!bud.on) {
+                VecU32 cl = {0};
+                if (!tokenizer_encode(e->tok, think_close_text(model_info(e->m)->chat), &cl) && cl.len > 0) {
+                    bud = (Budget){.on = true, .left = 0, .nclose = cl.len, .tok = e->tok};
+                    bud.close = arena_dup(a, cl.ptr, cl.len * sizeof *cl.ptr);
+                }
+                vec_free(&cl);
+            } else bud.left = 0;
+            n_gen_ids = 0; // the answer's own window
         }
         if (n_gen % GONE_EVERY == 0 && (serve_stop || (!out && conn_peer_gone(c)))) DTRY("ClientGone");
         lookup_push(lk, t);
@@ -2120,7 +2145,8 @@ dec_end:
         TRY(out_text(out, BLOCK_THINKING, d.reasoning));
         TRY(out_text(out, BLOCK_TEXT, d.content));
         if (parsed.n_calls > 0) TRY(out_chunk(out, str(arena_printf(a, "{\"tool_calls\":%s}", calls_json)), NULL));
-        TRY(out_chunk(out, S("{}"), finish));
+        // a reply the loop stop ended: "length", and a field Saetta Code reads (it does not compact for it)
+        TRY(out_chunk(out, looped ? S("{\"saetta_stop\":\"repeat\"}") : S("{}"), finish));
         buf_printf(&out->ev,
                    "data: {\"id\":\"%s\",\"object\":\"chat.completion.chunk\",\"created\":%lld,\"model\":\"%s"
                    "\",\"choices\":[],\"usage\":%s}\n\ndata: [DONE]\n\n",

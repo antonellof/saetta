@@ -5,3 +5,4 @@
 models/
 *.safetensors
 build/
+app/.build/

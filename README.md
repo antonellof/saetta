@@ -181,6 +181,10 @@ saetta code install git:github.com/u/r  # a pi package: skills, prompt templates
 
 Coming next: commands confined to the project by macOS's Seatbelt.
 
+## The Mac app
+
+Saetta.app runs the server, downloads and manages models, shows the monitor, and runs Saetta Code, Claude Code and pi in its window, several at once on the one server (opencode opens in your terminal). First version, built from source with `make app` (needs Xcode); a signed download comes with a later release. See [Mac app](docs/mac-app.md).
+
 ## Other agents and clients
 
 The same engine serves Claude Code, pi and opencode over OpenAI- and Anthropic-compatible APIs:

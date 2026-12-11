@@ -6,7 +6,8 @@
         { "slug": "index", "title": "Introduction" },
         { "slug": "install", "title": "Install" },
         { "slug": "quickstart", "title": "Quickstart" },
-        { "slug": "choosing-a-model", "title": "Choosing a model" }
+        { "slug": "choosing-a-model", "title": "Choosing a model" },
+        { "slug": "mac-app", "title": "Mac app" }
       ]
     },
     {

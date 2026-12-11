@@ -39,7 +39,7 @@ TEST_SRCS := $(wildcard src/test/*.c)
 TEST_OBJS := $(TEST_SRCS:src/test/%.c=$(OBJ)/test/%.o)
 LIB_OBJS  := $(filter-out $(OBJ)/main.o,$(OBJS))
 
-.PHONY: all test verify verify-quick verify-dsv4 verify-dsv41 bench clean FORCE
+.PHONY: all test verify verify-quick verify-dsv4 verify-dsv41 bench clean app app-dmg app-test FORCE
 .DELETE_ON_ERROR:
 
 all: $(BIN)
@@ -155,6 +155,16 @@ verify-dsv41: $(BIN)
 
 bench: $(BIN)
 	$(BIN) qgen-bench
+
+# Saetta.app (app/, SwiftUI, needs Xcode): build/Saetta.app; app-dmg adds build/Saetta.dmg.
+app:
+	app/build.sh
+
+app-dmg:
+	app/build.sh --dmg
+
+app-test: $(BIN)
+	cd app && DEVELOPER_DIR=$${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer} SAETTA_BIN=$(abspath $(BIN)) swift test
 
 clean:
 	rm -rf $(BUILD)

@@ -558,7 +558,7 @@ static Err run(Arena *arena, int argc, char **argv) {
         fflush(stdout);
         exit(code);
     }
-    if (argc == 3 && eq(cmd, "download") && eq(argv[2], "--list")) {
+    if (argc >= 3 && argc <= 4 && eq(cmd, "download") && eq(argv[2], "--list") && (argc == 3 || eq(argv[3], "--json"))) {
         Err err = wizard_list_json(out);
         if (err) {
             dbg("saetta download: %s\n", err);

@@ -402,7 +402,11 @@ static void note_last_agent(Arena *a, const char *cmd) {
 // `saetta download --list`: one JSON line with this Mac and every model the guided start lists,
 // in its order (the table's best first, then packs found on disk):
 // {"chip","ram_bytes","models_dir","free_disk_bytes","recommended","last_pack","last_agent",
-//  "models":[{name,title,dir,download,ram_gb,disk_gb,downloaded,fits,room,recommended,last}]}
+//  "models":[{name,title,dir,download,ctx,ram_gb,disk_gb,downloaded,fits,room,recommended,last}]}
+// ctx: the context saetta start asks for with a downloaded pack (download_default_ctx, which reads
+// its config; 0 for one not downloaded); the server lowers it to this Mac's memory. The models
+// come in build order (the guided start's best first, then packs found on disk); the menu's
+// three groups follow from downloaded, fits and room.
 static void jstr_kv(Buf *b, const char *k, const char *v) {
     buf_printf(b, "\"%s\":", k);
     if (v) json_write_string(b, str(v));
@@ -448,6 +452,7 @@ Err wizard_list_json(FILE *out) {
         jstr_kv(&b, "dir", m->dir);
         buf_addc(&b, ',');
         jstr_kv(&b, "download", m->dl ? m->dl->name : NULL);
+        buf_printf(&b, ",\"ctx\":%u", m->have && m->dir ? download_default_ctx(&a, m->dir) : 0);
         buf_printf(&b, ",\"ram_gb\":%u,\"disk_gb\":%u,\"downloaded\":%s,\"fits\":%s,\"room\":%s,\"recommended\":%s,\"last\":%s}",
                    m->ram_gb, m->disk_gb, m->have ? "true" : "false", m->fits ? "true" : "false", m->room ? "true" : "false",
                    rec && m->dl && !strcmp(rec, m->dl->name) ? "true" : "false",

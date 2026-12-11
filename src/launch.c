@@ -1,6 +1,7 @@
 // `saetta start` (see launch.h).
 #include "launch.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -226,6 +227,64 @@ static uint32_t server_context(Arena *a, const char *base) {
             return v > UINT32_MAX ? 0 : (uint32_t)v;
         }
     return 0;
+}
+
+// The pack folder of the running server: "pack" in its metrics file (the folder's last
+// component), matched against the download table's folders, else <models>/<org>/<pack>; NULL
+// when no server runs or it is not found.
+static const char *running_pack_dir(Arena *a) {
+    Server srv;
+    if (!instance_running(&srv)) return NULL;
+    const char *home = getenv("HOME");
+    char *path = path_join(a, path_join(a, path_join(a, home ? home : "", ".saetta"), "run"), "metrics.json");
+    char *text;
+    size_t len;
+    if (read_file(path, 1 << 20, &text, &len)) return NULL;
+    JValue *m = NULL;
+    Str t = str_n(arena_dup(a, text, len + 1), len);
+    free(text);
+    if (json_parse(a, t, true, &m) || !m) return NULL;
+    const JValue *pid = json_get(m, "pid");
+    const char *pack = json_str(json_get(m, "pack"));
+    if (!pid || pid->kind != J_INTEGER || pid->i != srv.pid || !pack || !pack[0]) return NULL;
+    for (size_t i = 0; i < download_npacks(); i++) {
+        char *dir;
+        if (download_pack_dir(a, &download_packs[i], &dir)) continue;
+        const char *sl = strrchr(dir, '/');
+        if (!strcmp(sl ? sl + 1 : dir, pack) && has_config(a, dir)) return dir;
+    }
+    char *md;
+    if (download_models_dir(a, &md)) return NULL;
+    DIR *d = opendir(md);
+    const char *found = NULL;
+    for (struct dirent *e; d && !found && (e = readdir(d));) {
+        if (e->d_name[0] == '.') continue;
+        char *dir = path_join(a, path_join(a, md, e->d_name), pack);
+        if (has_config(a, dir)) found = dir;
+    }
+    if (d) closedir(d);
+    return found;
+}
+
+// The id of the base model a running server serves (the first entry of GET /v1/models), NULL
+// when unknown.
+static const char *server_model_id(Arena *a, const char *base) {
+    char url[256];
+    if ((size_t)snprintf(url, sizeof url, "%s/v1/models", base) >= sizeof url) return NULL;
+    Sink s = {0};
+    int status = 0;
+    char err[256];
+    (void)sx_http("GET", url, NULL, 0, NULL, 0, 10.0, sink_fixed, &s, &status, err, sizeof err);
+    if (status != 200 && !s.overflow) return NULL;
+    const char *k = "\"id\":\"";
+    size_t kl = strlen(k);
+    for (size_t i = 0; i + kl < s.n; i++)
+        if (memcmp(s.b + i, k, kl) == 0) {
+            size_t j = i + kl;
+            while (j < s.n && s.b[j] != '"') j++;
+            return j < s.n && j > i + kl ? arena_strndup(a, (const char *)s.b + i + kl, j - i - kl) : NULL;
+        }
+    return NULL;
 }
 
 // A running server: no timeout, a busy server answers after its current request.
@@ -533,6 +592,11 @@ typedef struct {
 
 // --join: only join a running server (Saetta.app's agent tabs), never start one.
 static bool join_only;
+// The running server's pack folder that run_in took the model id and context from (no --pack):
+// if that server stops before this session joins it, the new one starts on the same pack.
+static const char *joined_dir;
+// --ctx or SAETTA_CTX given: kept, even when joining a server with another context.
+static bool ctx_given;
 
 // The part of run after registering (the Zig `defer` covers it: cleanup runs on every exit).
 static Err session(Arena *a, Session *ss, Agent agent, const char *pack_arg, uint16_t port, bool port_set,
@@ -583,7 +647,8 @@ static Err session(Arena *a, Session *ss, Agent agent, const char *pack_arg, uin
         // model that fits this Mac, downloaded on confirmation), or uses a server of its models.json
         if (agent == AGENT_CODE && !pack_arg && !loras.n && isatty(0) && isatty(1) && !any_pack(a))
             return code_in_process(a, NULL, ctx, extra, n_extra, code);
-        TRY(pack_for(a, pack_arg, &dir));
+        if (!pack_arg && joined_dir) dir = joined_dir;
+        else TRY(pack_for(a, pack_arg, &dir));
         if (!dir) {
             *code = 1;
             return OK;
@@ -652,6 +717,9 @@ static Err session(Arena *a, Session *ss, Agent agent, const char *pack_arg, uin
     if (!served) dbg("saetta: warning: could not read the server's context; the agent is told %u tokens\n", ctx);
     if (served && served < ctx) {
         dbg("saetta: the server's context is %u tokens (this Mac's memory); the agent is told so\n", served);
+        ctx = served;
+    } else if (served && joined && !ctx_given && served != ctx) {
+        // a running server's context, as it was started (larger than this agent's default too)
         ctx = served;
     }
 
@@ -770,6 +838,7 @@ static Err run_in(Arena *a, const char *const *args, size_t n, int *code) {
             break;
         }
     }
+    ctx_given = ctx_set;
     // the model the agent asks for: the adapter's name with --lora, else the pack's base id
     bool is27 = false, inkling = false, dsv41 = false, qwen4 = false;
     const char *moe35_id = NULL, *moe35_name = NULL; // Ornith-1.5, DeepSeek-V4.1, Ternary Bonsai, Qwen4: their own id and name
@@ -778,7 +847,9 @@ static Err run_in(Arena *a, const char *const *args, size_t n, int *code) {
         // context, the limits and the model id follow it
         const char *dir = NULL;
         if (pack_arg) TRY(pack_for(a, pack_arg, &dir));
-        else {
+        else if ((dir = running_pack_dir(a))) {
+            joined_dir = dir; // joining a running server: its model, whatever was used last
+        } else {
             const DownloadPack *pk = download_preferred(a, NULL);
             char *d;
             if (pk && !download_pack_dir(a, pk, &d)) dir = d;
@@ -862,12 +933,20 @@ static Err run_in(Arena *a, const char *const *args, size_t n, int *code) {
     }
     // the server: join the one running on this machine, else start one
     TRY(instance_register(agent_names[agent]));
-    instance_set_keep(keep);
+    // --join leaves the keep flag of the server it joins alone, unless it asks for --keep itself
+    if (!join_only) instance_set_keep(keep);
+    else if (keep && instance_running(NULL)) instance_set_keep(true);
     Server s;
     if (instance_running(&s)) {
         if (s.port != port) dbg("saetta: note: the running server is on port %u, not %u\n", s.port, port);
         port = s.port;
         if (pack_arg) dbg("saetta: note: --pack ignored, the running server keeps its model\n");
+        // the agent asks for the model the server runs (its pack may be one not found above)
+        const char *sid = loras.n ? NULL : server_model_id(a, arena_printf(a, "http://127.0.0.1:%u", s.port));
+        if (sid && strcmp(sid, model_id) != 0) {
+            model_id = sid;
+            model_label = arena_printf(a, "%s (saetta)", sid);
+        }
         if (loras.n) {
             // the agent would ask for an adapter the running server may not have
             dbg("saetta: a server is already running (pid %d); LoRA adapters need a new one: stop it first (saetta stop)\n", s.pid);

@@ -3163,18 +3163,14 @@ static Err open_engine(Arena *a, Run *r, const char *arg, const char *ctx, bool 
         dbg_out = log;
     }
     TRY(check_adapters(a, r, dir));
-    // adapters load with the model: not on one another Saetta Code runs
-    int hpid = 0;
-    if (r->nloras && !code_share_holding() && instance_inproc_running(&hpid) && hpid != getpid()) {
-        if (!(g_share_recovering && interactive))
-            fprintf(stderr, "saetta code: another Saetta Code (pid %d) runs the model in its process; LoRA adapters load with\n"
-                            "the model: close it first.\n", hpid);
-        return "EngineBusy";
-    }
+    // adapters load with the model: a holder that loaded them is joined (its record names them,
+    // and a request under an adapter's name runs with it), one without them refuses this session;
+    // the record this process publishes if it loads the model names them too
+    code_share_set_loras(a, r->lora_names, r->lora_dirs, r->nloras);
     // another Saetta Code runs the engine on this Mac: this one uses it (code_share.c)
     int joined = g_share_recovering ? code_share_join_until(a, dir, &r->model, g_share_deadline, r->env.abort)
                                     : code_share_join(a, dir, &r->model);
-    if (joined) return joined > 0 ? OK : "EngineBusy";
+    if (joined) return joined < 0 ? "EngineBusy" : r->nloras ? pick_adapter(r) : OK;
     Err stub_err;
     if (code_share_stub(a, dir, &r->model, interactive, &stub_err)) { // the tests' stand-in
         if (!stub_err) stub_err = pick_adapter(r);

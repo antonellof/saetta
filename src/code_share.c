@@ -47,6 +47,8 @@ static struct {
     char jtoken[80];
     char jsock[PATH_MAX];  // the joined holder's socket
     char dir[PATH_MAX];    // the pack, for a joined session that takes over
+    const char *const *lora_names, *const *lora_dirs; // code_share_set_loras
+    size_t nloras;
 } S = {.ls = -1, .wake = {-1, -1}, .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER};
 
 static volatile sig_atomic_t g_stop; // Ctrl-C while the holder serves the others at its exit
@@ -106,6 +108,38 @@ static bool same_dir(const char *x, const char *y) {
     return !strcmp(rx, ry);
 }
 
+void code_share_set_loras(Arena *a, const char *const *names, const char *const *dirs, size_t n) {
+    S.lora_names = names;
+    S.lora_dirs = dirs;
+    S.nloras = n;
+    // the record's line: "name=dir" each, tab separated
+    char *list = arena_strdup(a, "");
+    for (size_t i = 0; i < n; i++) list = arena_printf(a, "%s%s%s=%s", list, i ? "\t" : "", names[i], dirs[i]);
+    instance_inproc_set_loras(list);
+}
+
+// The first adapter this session wants that the holder's record does not name with the same name
+// and folder; NULL when it has them all.
+static const char *missing_lora(const Inproc *in) {
+    for (size_t i = 0; i < S.nloras; i++) {
+        bool found = false;
+        for (const char *p = in->loras; *p && !found;) {
+            const char *end = strchr(p, '\t');
+            size_t len = end ? (size_t)(end - p) : strlen(p);
+            const char *eq = memchr(p, '=', len);
+            size_t nl = strlen(S.lora_names[i]);
+            if (eq && (size_t)(eq - p) == nl && !memcmp(p, S.lora_names[i], nl)) {
+                char d[PATH_MAX];
+                snprintf(d, sizeof d, "%.*s", (int)(len - nl - 1), eq + 1);
+                found = same_dir(d, S.lora_dirs[i]);
+            }
+            p = end ? end + 1 : p + len;
+        }
+        if (!found) return S.lora_names[i];
+    }
+    return NULL;
+}
+
 int code_share_join(Arena *a, const char *dir, CodeModel *m) {
     return code_share_join_until(a, dir, m, now_ns() + 600ull * 1000000000ull, NULL);
 }
@@ -136,6 +170,13 @@ int code_share_join_until(Arena *a, const char *dir, CodeModel *m, uint64_t dead
         if (in.dir[0] && !same_dir(in.dir, dir)) {
             say("another Saetta Code (pid %d) runs %s; one model runs at a time.\n"
                 "Run this one with that pack (saetta start code joins it), or close the other first.", in.pid, in.dir);
+            return -1;
+        }
+        const char *miss = in.state == INPROC_SERVING ? missing_lora(&in) : NULL;
+        if (miss) {
+            // adapters load with the model: the holder cannot take one on for this session
+            say("another Saetta Code (pid %d) runs the model without the LoRA adapter %s (its adapters: %s); one model runs at a time.\n"
+                "Run this one with the adapters it has (or none), or close the other first.", in.pid, miss, in.loras[0] ? in.loras : "none");
             return -1;
         }
         if (in.state == INPROC_SERVING && in.sock[0] && instance_inproc_join(&in)) {

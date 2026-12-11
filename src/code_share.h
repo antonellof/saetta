@@ -23,6 +23,10 @@ void code_share_describe(Arena *a, CodeModel *m, const char *id, size_t ctx, con
 // model to itself; the reason printed). Waits while the holder loads.
 int code_share_join(Arena *a, const char *dir, CodeModel *m);
 bool code_share_joined(void);
+// The LoRA adapters this session runs with (--lora-modules: names and their folders, kept by the
+// caller). A holder publishes them in its record; a joining session joins only a holder that
+// loaded every one of them under the same name (refused otherwise, the reason printed).
+void code_share_set_loras(Arena *a, const char *const *names, const char *const *dirs, size_t n);
 // Before each request of a joined session (CodeModel.verify): 1 when the holder joined is still
 // there (its record, alive) and the program on its socket proves it knows the token (an HMAC of a
 // fresh nonce: GET /saetta/whoami, without the token); 0 when it is gone or another program has

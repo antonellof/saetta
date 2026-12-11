@@ -44,7 +44,11 @@ typedef struct {
     InprocState state; // CLOSING: no record (the holder is exiting); RESTARTING: a /model restart
     uint32_t ctx;
     char holder[40], token[65], model[256], dir[1024], sock[1024];
+    char loras[4096]; // the holder's LoRA adapters, "name=dir" each, tab separated (empty: none)
 } Inproc;
+// The adapters loaded with this process's engine, as the record names them (Inproc.loras): set
+// before the record that serves is published.
+void instance_inproc_set_loras(const char *list);
 Err instance_inproc_publish(InprocState st, uint32_t ctx, const char *model, const char *sock);
 const char *instance_inproc_token(void); // this holder's token, NULL when not the holder
 // The holder's record if its holder is alive, as instance_inproc_running decides (false otherwise).

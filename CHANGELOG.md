@@ -5,6 +5,10 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+### Fixed
+
+- A second Saetta Code started with `--lora-modules` (`saetta start code --pack inkling --lora-modules inkling-pi=inkling-pi`) joins a first one that loaded the same adapters, instead of being refused with "one model runs at a time". One that asks for an adapter the first did not load is still refused, and the message now names the adapters the first has.
+
 ## [0.41.10] - 2026-12-11
 
 ### Added

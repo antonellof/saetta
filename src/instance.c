@@ -100,6 +100,9 @@ static struct {
     int lock_fd;
     char id[40], token[65], dir[1024];
 } g_holder = {.lock_fd = -1};
+static char g_loras[4096]; // instance_inproc_set_loras
+
+void instance_inproc_set_loras(const char *list) { snprintf(g_loras, sizeof g_loras, "%s", list ? list : ""); }
 
 static Err inproc_path(Arena *a, char **out) {
     char *d;
@@ -463,9 +466,10 @@ Err instance_inproc_publish(InprocState st, uint32_t ctx, const char *model, con
         arena_reset(&a);
         return e;
     }
-    char rec[4096];
-    int n = snprintf(rec, sizeof rec, "%d %s %u %s %llu\n%s\n%s\n%s\n%s\n", (int)getpid(), state_names[st], ctx, g_holder.id,
-                     (unsigned long long)proc_start_us(getpid()), g_holder.token, model ? model : "", g_holder.dir, sock ? sock : "");
+    char rec[8192];
+    int n = snprintf(rec, sizeof rec, "%d %s %u %s %llu\n%s\n%s\n%s\n%s\n%s\n", (int)getpid(), state_names[st], ctx, g_holder.id,
+                     (unsigned long long)proc_start_us(getpid()), g_holder.token, model ? model : "", g_holder.dir, sock ? sock : "",
+                     g_loras);
     if (n < 0 || (size_t)n >= sizeof rec) {
         arena_reset(&a);
         return "NoSpaceLeft";
@@ -516,9 +520,9 @@ static bool read_record(Inproc *out) {
     char *path, *text = NULL;
     size_t len = 0;
     bool ok = false;
-    if (!rec_path(&a, "inproc.rec", &path) && !read_file(path, 8192, &text, &len)) {
-        Str s = str_n(text, len), line[5] = {0};
-        for (size_t k = 0, i = 0; k < 5 && i <= s.len; k++) {
+    if (!rec_path(&a, "inproc.rec", &path) && !read_file(path, 16384, &text, &len)) {
+        Str s = str_n(text, len), line[6] = {0};
+        for (size_t k = 0, i = 0; k < 6 && i <= s.len; k++) {
             ptrdiff_t nl = str_find_char(s, '\n', i);
             size_t j = nl >= 0 ? (size_t)nl : s.len;
             line[k] = str_sub(s, i, j);
@@ -540,6 +544,7 @@ static bool read_record(Inproc *out) {
             snprintf(out->model, sizeof out->model, "%.*s", (int)line[2].len, line[2].ptr);
             snprintf(out->dir, sizeof out->dir, "%.*s", (int)line[3].len, line[3].ptr);
             snprintf(out->sock, sizeof out->sock, "%.*s", (int)line[4].len, line[4].ptr);
+            snprintf(out->loras, sizeof out->loras, "%.*s", (int)line[5].len, line[5].ptr); // absent in older records: none
             ok = start && proc_start_us(pid) == start;
         }
         free(text);

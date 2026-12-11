@@ -1,8 +1,11 @@
 // `saetta` (no arguments, in a terminal) and `saetta auto`: a guided start. Shows this Mac
-// (chip, memory, free disk), lists the model packs best first with the ones that do not fit
-// greyed out, downloads the chosen one if needed, finds the coding agents installed (Claude
-// Code, pi, opencode) and offers the official installer for a missing one, then runs
-// `saetta start <agent> --pack <name>`. Arrow keys (or j / k) move, Enter selects, q quits.
+// (chip, memory, free disk), lists every model of the download table and every other pack of a
+// model saetta runs found in the models folder, in three sections: on this Mac (the last pack
+// started first), to download (best first), does not fit (greyed out); downloads the chosen one
+// if needed, finds the coding agents installed (Claude Code, pi, opencode) and offers the
+// official installer for a missing one, then runs `saetta start <agent> --pack <name or folder>`.
+// The cursor starts on the last pack and agent started (~/.saetta/last-pack, last-agent).
+// Arrow keys (or j / k) move, Enter selects, q quits.
 #ifndef SAETTA_WIZARD_H
 #define SAETTA_WIZARD_H
 

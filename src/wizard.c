@@ -1,6 +1,7 @@
 // Guided start (see wizard.h).
 #include "wizard.h"
 
+#include <dirent.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -16,6 +17,7 @@
 #include "download.h"
 #include "fit.h"
 #include "launch.h"
+#include "model.h"
 
 // ---- terminal --------------------------------------------------------------------------------
 
@@ -87,7 +89,11 @@ static int read_key(void) {
 typedef struct {
     const char *label, *status, *detail; // status: a short column ("downloaded", "needs 96 GB")
     bool off;                            // shown dimmed, not selectable
+    bool head;                           // a section title (label only), not selectable
 } Item;
+
+// The label and status columns: the longest of the menu shown, plus two spaces (menu sets them).
+static size_t label_w = 16, status_w = 24;
 
 static size_t term_cols(void) {
     struct winsize w;
@@ -95,10 +101,14 @@ static size_t term_cols(void) {
     return 80;
 }
 
-// One row, never wider than the terminal (the redraw counts one row per item): label (16),
-// status (24), then as much of the detail as fits.
+// One row, never wider than the terminal (the redraw counts one row per item): label
+// (label_w), status (status_w), then as much of the detail as fits.
 static void draw_item(const Item *it, bool sel) {
-    const size_t cols = term_cols() - 1, lw = 16, sw = 24;
+    const size_t cols = term_cols() - 1, lw = label_w, sw = status_w;
+    if (it->head) {
+        printf("\r\x1b[2K  \x1b[1;2m%.*s\x1b[0m\n", (int)(cols > 2 ? cols - 2 : 0), it->label);
+        return;
+    }
     char row[512];
     int n = snprintf(row, sizeof row, "%-*s%-*s%s", (int)lw, it->label, (int)sw, it->status, it->detail);
     size_t len = n < 0 ? 0 : (size_t)n < sizeof row ? (size_t)n : sizeof row - 1;
@@ -131,6 +141,14 @@ static void draw_window(const Item *it, size_t n, size_t top, size_t shown, size
 // The index chosen, -1 when the user quit. The list scrolls inside the rows the terminal has, so
 // every redraw moves the cursor up exactly the rows it drew.
 static int menu(const char *title, const Item *it, size_t n, size_t def) {
+    label_w = status_w = 0;
+    for (size_t i = 0; i < n; i++)
+        if (!it[i].head) {
+            if (strlen(it[i].label) > label_w) label_w = strlen(it[i].label);
+            if (strlen(it[i].status) > status_w) status_w = strlen(it[i].status);
+        }
+    label_w = label_w + 2 > 40 ? 40 : label_w + 2;
+    status_w = status_w + 2 > 40 ? 40 : status_w + 2;
     size_t cur = def < n ? def : 0;
     while (cur < n && it[cur].off) cur++;
     if (cur == n) return -1;
@@ -160,6 +178,7 @@ static int menu(const char *title, const Item *it, size_t n, size_t def) {
         cur = nc;
         if (cur < top) top = cur;
         if (cur >= top + shown) top = cur - shown + 1;
+        if (shown > 1 && top > 0 && top == cur && it[top - 1].head) top--; // keep the section title in view
         printf("\x1b[%zuA", shown + 1); // back to the first row drawn
         draw_window(it, n, top, shown, cur);
         fflush(stdout);
@@ -242,15 +261,19 @@ static bool on_path(Arena *a, const char *name) {
 
 // ---- the steps -------------------------------------------------------------------------------
 
-typedef struct {
+// The download table's models (adapters and drafters left out), best first: Qwen4-35B-A3B, the
+// Flash-Next packs, the other MoE models, then the 27B packs with each 8-bit beside its 4-bit.
+// A pack of the table not named here is listed after these, in table order, with its note.
+static const struct {
     const char *name, *what;
-} Choice;
-
-// Best first: Qwen4-35B-A3B where it fits, then Flash-Next, then the 27B packs.
-static const Choice models[] = {
+} models[] = {
     {"qwen4-35b", "Qwen4-35B-A3B, 3B active, 1M context, MTP drafts"},
     {"coder", "Qwen3.8-Flash-Next Coder, fastest for coding agents"},
     {"full", "Qwen3.8-Flash-Next, all 512 experts"},
+    {"ornith-122b", "Ornith-1.5-122B, MoE, 4-bit"},
+    {"ornith-35b", "Ornith-1.5-35B-A3B, 3B active, 4-bit"},
+    {"inkling", "Inkling 2 Mini, 26B MoE, 3.4B active, 1M context"},
+    {"deepseek-v41-coder", "DeepSeek-V4.1-Flash Coder, 192 experts, Engram table read from the SSD"},
     {"27b-turbo", "Qwen3.8-27B TURBO fine-tune, shorter thinking, MTP drafts"},
     {"27b-turbo-8bit", "Qwen3.8-27B TURBO fine-tune, 8-bit"},
     {"27b-coder390", "Qwen3.8-27B Coder390 fine-tune, SFT + RL on code, MTP drafts"},
@@ -259,11 +282,121 @@ static const Choice models[] = {
     {"27b-fable5-8bit", "Qwen3.8-27B Fable-5 coding distill, 8-bit"},
     {"27b-qwopus", "Qwopus3.8-27B Coder-Flash, coding fine-tune distilled from Qwen3.8-Flash-Max"},
     {"27b-qwopus-8bit", "Qwopus3.8-27B Coder-Flash, 8-bit"},
-    {"bonsai-27b", "Ternary Bonsai 2.5 27B, Qwen3.8-27B in ternary weights, the smallest"},
-    {"27b-8bit", "Qwen3.8-27B, 8-bit, takes LoRA adapters"},
     {"27b-4bit", "Qwen3.8-27B, 4-bit"},
-    {"deepseek-v41-coder", "DeepSeek-V4.1-Flash Coder, 192 experts, Engram table read from the SSD"},
+    {"27b-8bit", "Qwen3.8-27B, 8-bit, takes LoRA adapters"},
+    {"bonsai-27b", "Ternary Bonsai 2.5 27B, Qwen3.8-27B in ternary weights, the smallest"},
 };
+
+// One model the menu lists: a pack of the download table, or a folder of the models folder that
+// holds a pack saetta runs (an import, a conversion) and is not one of the table's.
+typedef struct {
+    const char *label, *what, *dir;
+    const DownloadPack *dl; // NULL: a folder found on disk, started with --pack <dir>
+    unsigned ram_gb, disk_gb;
+    bool have, fits, room;
+} Entry;
+
+typedef struct {
+    Entry *v;
+    size_t n, cap;
+} Entries;
+
+static void entries_add(Arena *a, Entries *ms, Entry m) {
+    if (ms->n == ms->cap) {
+        size_t cap = ms->cap ? ms->cap * 2 : 32;
+        Entry *w = ARENA_ARRAY(a, Entry, cap);
+        if (ms->n) memcpy(w, ms->v, ms->n * sizeof *w);
+        ms->v = w;
+        ms->cap = cap;
+    }
+    ms->v[ms->n++] = m;
+}
+
+static void add_table_pack(Arena *a, Entries *ms, const DownloadPack *p, const char *what, uint64_t ram, uint64_t disk) {
+    for (size_t i = 0; i < ms->n; i++)
+        if (ms->v[i].dl == p) return;
+    char *dir = NULL;
+    (void)download_pack_dir(a, p, &dir);
+    const bool have = downloaded(a, p);
+    entries_add(a, ms, (Entry){.label = p->name, .what = what ? what : p->note ? p->note : p->title, .dir = dir, .dl = p,
+                              .ram_gb = p->min_ram_gb, .disk_gb = p->disk_gb, .have = have,
+                              .fits = ram == 0 || ((uint64_t)p->min_ram_gb << 30) <= ram,
+                              .room = have || (uint64_t)p->disk_gb * 1000000000ull <= disk});
+}
+
+// Bytes of the weight files directly in dir (.safetensors, .gguf).
+static uint64_t weight_bytes(Arena *a, const char *dir) {
+    uint64_t n = 0;
+    DIR *d = opendir(dir);
+    for (struct dirent *e; d && (e = readdir(d));) {
+        const size_t l = strlen(e->d_name);
+        const bool w = (l > 12 && !strcmp(e->d_name + l - 12, ".safetensors")) || (l > 5 && !strcmp(e->d_name + l - 5, ".gguf"));
+        struct stat st;
+        if (w && stat(path_join(a, dir, e->d_name), &st) == 0) n += (uint64_t)st.st_size;
+    }
+    if (d) closedir(d);
+    return n;
+}
+
+// The folders <models>/<org>/<repo> that hold a pack of a model saetta runs and that the table
+// does not name (download_dir_has_pack, model_info_dir), in name order.
+static int entry_cmp(const void *x, const void *y) { return strcmp(((const Entry *)x)->dir, ((const Entry *)y)->dir); }
+
+static void add_found_packs(Arena *a, Entries *ms, uint64_t ram) {
+    char *md;
+    if (download_models_dir(a, &md)) return;
+    const size_t first = ms->n;
+    DIR *d = opendir(md);
+    for (struct dirent *e; d && (e = readdir(d));) {
+        if (e->d_name[0] == '.') continue;
+        char *org = path_join(a, md, e->d_name);
+        DIR *od = opendir(org);
+        for (struct dirent *f; od && (f = readdir(od));) {
+            if (f->d_name[0] == '.') continue;
+            char *dir = path_join(a, org, f->d_name);
+            bool known = false;
+            for (size_t i = 0; i < download_npacks() && !known; i++) {
+                char *pd;
+                known = !download_pack_dir(a, &download_packs[i], &pd) && !strcmp(pd, dir);
+            }
+            if (known || !download_dir_has_pack(a, dir)) continue;
+            const ModelInfo *mi = model_info_dir(a, dir);
+            if (!mi) continue; // a model saetta does not run
+            const uint64_t gib = 1ull << 30, w = weight_bytes(a, dir);
+            const unsigned need = (unsigned)((w + (uint64_t)FIT_RESERVE_GB * gib + gib - 1) / gib);
+            entries_add(a, ms, (Entry){.label = arena_strdup(a, f->d_name), .what = arena_printf(a, "%s, %s", mi->name, dir),
+                                      .dir = dir, .ram_gb = need, .have = true, .room = true,
+                                      .fits = ram == 0 || ((uint64_t)need << 30) <= ram});
+        }
+        if (od) closedir(od);
+    }
+    if (d) closedir(d);
+    if (ms->n > first) qsort(ms->v + first, ms->n - first, sizeof *ms->v, entry_cmp);
+}
+
+// The last pack started (~/.saetta/last-pack, download_note_last) and agent (~/.saetta/last-agent).
+static const char *saetta_file(Arena *a, const char *name) {
+    const char *home = getenv("HOME");
+    return home ? path_join(a, path_join(a, home, ".saetta"), name) : NULL;
+}
+
+static const char *read_last(Arena *a, const char *name) {
+    const char *p = saetta_file(a, name);
+    char *b = NULL;
+    size_t n = 0;
+    if (!p || read_file(p, 4096, &b, &n)) return NULL;
+    Str t = str_trim(str_n(b, n));
+    const char *r = t.len ? arena_printf(a, "%.*s", (int)t.len, t.ptr) : NULL;
+    free(b);
+    return r;
+}
+
+static void note_last_agent(Arena *a, const char *cmd) {
+    const char *home = getenv("HOME"), *p = saetta_file(a, "last-agent");
+    if (!home || !p) return;
+    (void)mkdir_p(path_join(a, home, ".saetta"));
+    (void)write_file(p, cmd, strlen(cmd));
+}
 
 static const struct {
     const char *cmd, *label;
@@ -288,44 +421,75 @@ Err wizard_run(int *code) {
     printf("  %s, %llu GB memory, %llu GB free disk\n", chip, (unsigned long long)(ram / gib),
            (unsigned long long)(disk / 1000000000ull));
 
-    // the model
-    const char *rec = fit_default_pack();
-    Item mi[COUNT(models)];
-    size_t def = 0;
-    bool any = false;
+    // the models: the table's, best first, then the packs found in the models folder
+    Entries ms = {0};
     for (size_t i = 0; i < COUNT(models); i++) {
         const DownloadPack *p = download_find(models[i].name);
-        const bool have = p && downloaded(&a, p);
-        const bool fits = p && ((uint64_t)p->min_ram_gb << 30) <= ram;
-        const bool room = have || (p && (uint64_t)p->disk_gb * 1000000000ull <= disk);
-        const char *size = p ? arena_printf(&a, "%u GB", p->min_ram_gb ? p->disk_gb : 0) : "";
-        const char *status;
-        if (!fits)
-            status = arena_printf(&a, "needs %u GB memory", p ? p->min_ram_gb : 0);
-        else if (!room)
-            status = arena_printf(&a, "needs %u GB free disk", p->disk_gb);
-        else
-            status = arena_printf(&a, "%s%s", have ? "downloaded" : size,
-                                  rec && strcmp(rec, models[i].name) == 0 ? ", recommended" : "");
-        mi[i] = (Item){models[i].name, status, models[i].what, !fits || !room};
-        if (rec && strcmp(rec, models[i].name) == 0 && !mi[i].off) def = i;
-        if (!mi[i].off) any = true;
+        if (p && p->min_ram_gb) add_table_pack(&a, &ms, p, models[i].what, ram, disk);
     }
-    if (!any) {
+    for (size_t i = 0; i < download_npacks(); i++)
+        if (download_packs[i].min_ram_gb) add_table_pack(&a, &ms, &download_packs[i], NULL, ram, disk);
+    add_found_packs(&a, &ms, ram);
+
+    // three sections: on this Mac (the last one started first), to download, does not fit
+    const char *rec = fit_default_pack(), *last = read_last(&a, "last-pack");
+    Item *mi = ARENA_ARRAY(&a, Item, ms.n + 3);
+    size_t *at = ARENA_ARRAY(&a, size_t, ms.n + 3); // the Entry of each row (ms.n: a title)
+    size_t n = 0, def = SIZE_MAX, recrow = SIZE_MAX;
+    for (int sec = 0; sec < 3; sec++) {
+        const size_t start = n;
+        for (int pass = 0; pass < 2; pass++)
+            for (size_t i = 0; i < ms.n; i++) {
+                const Entry *m = &ms.v[i];
+                const bool islast = last && m->dir && !strcmp(last, m->dir);
+                const int s = !m->fits || !m->room ? 2 : m->have ? 0 : 1;
+                // on this Mac, the last one started comes first
+                if (s != sec || (sec == 0 && (pass == 0) != islast) || (sec != 0 && pass == 1)) continue;
+                if (n == start) {
+                    static const char *const titles[] = {"On this Mac", "Download", "Does not fit this Mac"};
+                    at[n] = ms.n;
+                    mi[n++] = (Item){.label = titles[sec], .status = "", .detail = "", .off = true, .head = true};
+                }
+                const bool isrec = rec && m->dl && !strcmp(rec, m->dl->name);
+                const char *status;
+                if (!m->fits)
+                    status = arena_printf(&a, "%sneeds %u GB memory", m->have ? "downloaded, " : "", m->ram_gb);
+                else if (!m->room)
+                    status = arena_printf(&a, "needs %u GB free disk", m->disk_gb);
+                else if (m->have)
+                    status = arena_printf(&a, "%s%s", islast ? "last used" : m->dl ? "downloaded" : "local folder",
+                                          isrec ? ", recommended" : "");
+                else
+                    status = arena_printf(&a, "%u GB%s", m->disk_gb, isrec ? ", recommended" : "");
+                if (sec < 2 && islast) def = n;
+                if (sec < 2 && isrec) recrow = n;
+                at[n] = i;
+                mi[n++] = (Item){m->label, status, m->what, sec == 2, false};
+            }
+    }
+    // the cursor: the last pack started, else the recommended one, else the first that runs
+    if (def == SIZE_MAX) def = recrow;
+    if (def == SIZE_MAX)
+        for (size_t r = 0; r < n && def == SIZE_MAX; r++)
+            if (!mi[r].off) def = r;
+    if (def == SIZE_MAX) {
         printf("\n");
         fit_suggest(ram);
         printf("Nothing to run here: no saetta model fits this Mac's memory and free disk.\n");
         arena_reset(&a);
         return OK;
     }
-    int m = menu("Choose a model", mi, COUNT(models), def);
-    if (m < 0) {
+    int r = menu("Choose a model", mi, n, def);
+    if (r < 0) {
         *code = 0;
         arena_reset(&a);
         return OK;
     }
-    const DownloadPack *pk = download_find(models[m].name);
-    if (!downloaded(&a, pk)) {
+    const Entry *m = &ms.v[at[r]];
+    const DownloadPack *pk = m->dl;
+    // what saetta start takes: the download name, or the folder of a pack found on disk
+    const char *pack = pk ? pk->name : m->dir;
+    if (pk && !m->have) {
         if (!ask(arena_printf(&a, "Download %s now (about %u GB, resumable)?", pk->name, pk->disk_gb), true)) {
             printf("Later: saetta download %s\n", pk->name);
             *code = 0;
@@ -333,30 +497,32 @@ Err wizard_run(int *code) {
             return OK;
         }
     }
-    // also completes a partial download; a finished one is left as it is
-    const char *dargs[] = {pk->name};
-    Err de = download_run(dargs, 1);
-    if (de) {
-        printf("saetta: download failed (%s); run saetta download %s to resume\n", de, pk->name);
-        arena_reset(&a);
-        return OK;
+    if (pk) {
+        // also completes a partial download; a finished one is left as it is
+        const char *dargs[] = {pk->name};
+        Err de = download_run(dargs, 1);
+        if (de) {
+            printf("saetta: download failed (%s); run saetta download %s to resume\n", de, pk->name);
+            arena_reset(&a);
+            return OK;
+        }
     }
-
-    // the agent
+    // the agent: the cursor on the last one started when it is still installed, else Saetta Code
+    const char *lastag = read_last(&a, "last-agent");
     for (;;) {
         Item ai[COUNT(agents)];
-        size_t adef = COUNT(agents);
+        size_t adef = COUNT(agents), own_i = 0;
         for (size_t i = 0; i < COUNT(agents); i++) {
-            const bool inst = builtin_agent(agents[i].cmd) || on_path(&a, agents[i].cmd);
-            const bool own = builtin_agent(agents[i].cmd);
-            ai[i] = (Item){agents[i].label, own ? "built in, recommended" : inst ? "installed" : "not installed",
-                           inst ? "" : "choose it to install", false};
-            if (own) adef = i; // Saetta Code, the default
-            else if (inst && adef == COUNT(agents)) adef = i;
+            const bool own = builtin_agent(agents[i].cmd), inst = own || on_path(&a, agents[i].cmd);
+            const bool was = lastag && !strcmp(lastag, agents[i].cmd) && inst;
+            const char *st = own ? "built in, recommended" : inst ? "installed" : "not installed";
+            ai[i] = (Item){agents[i].label, was ? arena_printf(&a, "last used, %s", st) : st, inst ? "" : "choose it to install", false, false};
+            if (own) own_i = i;
+            if (was) adef = i;
         }
-        int g = menu("Choose a coding agent", ai, COUNT(agents), adef == COUNT(agents) ? 0 : adef);
+        int g = menu("Choose a coding agent", ai, COUNT(agents), adef == COUNT(agents) ? own_i : adef);
         if (g < 0) {
-            printf("Later: saetta start <claude|pi|opencode|code> --pack %s\n", pk->name);
+            printf("Later: saetta start <claude|pi|opencode|code> --pack %s\n", pack);
             *code = 0;
             arena_reset(&a);
             return OK;
@@ -373,10 +539,10 @@ Err wizard_run(int *code) {
                 return OK;
             }
         }
-        printf("\nStarting %s on %s (next time: saetta start %s --pack %s)\n\n", agents[g].label, pk->name, agents[g].cmd,
-               pk->name);
+        note_last_agent(&a, agents[g].cmd);
+        printf("\nStarting %s on %s (next time: saetta start %s --pack %s)\n\n", agents[g].label, m->label, agents[g].cmd, pack);
         fflush(stdout);
-        const char *largs[] = {agents[g].cmd, "--pack", pk->name};
+        const char *largs[] = {agents[g].cmd, "--pack", pack};
         Err le = launch_run(largs, COUNT(largs), code);
         arena_reset(&a);
         return le;

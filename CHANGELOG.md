@@ -5,6 +5,16 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+## [0.41.9] - 2026-12-11
+
+### Fixed
+
+- `saetta` (the guided start) lists every model saetta downloads: Ornith-1.5 (122B and 35B-A3B) and Inkling 2 Mini were missing, even when downloaded. It also lists any other pack in the models folder of a model saetta runs, as a local folder.
+
+### Changed
+
+- The guided start's model list has three sections: on this Mac (downloaded and fitting), to download (best first), and does not fit (greyed out). The cursor starts on the last model and the last coding agent started, marked "last used". Long names no longer run into the next column.
+
 ## [0.41.8] - 2026-12-10
 
 ### Fixed

@@ -558,6 +558,15 @@ static Err run(Arena *arena, int argc, char **argv) {
         fflush(stdout);
         exit(code);
     }
+    if (argc == 3 && eq(cmd, "download") && eq(argv[2], "--list")) {
+        Err err = wizard_list_json(out);
+        if (err) {
+            dbg("saetta download: %s\n", err);
+            exit(1);
+        }
+        fflush(out);
+        return OK;
+    }
     if (argc >= 2 && eq(cmd, "download")) {
         Err err = download_run(rest, nrest);
         if (err) {
@@ -579,6 +588,16 @@ static Err run(Arena *arena, int argc, char **argv) {
         Err err = control_update(out, SAETTA_VERSION, &code);
         if (err) {
             dbg("saetta update: %s\n", err);
+            exit(1);
+        }
+        fflush(out);
+        exit(code);
+    }
+    if (argc == 3 && eq(cmd, "status") && eq(argv[2], "--json")) {
+        int code;
+        Err err = control_status_json(out, &code);
+        if (err) {
+            dbg("saetta status: %s\n", err);
             exit(1);
         }
         fflush(out);
@@ -786,14 +805,15 @@ static Err run(Arena *arena, int argc, char **argv) {
                 "  (no command)                 in a terminal: pick a model and a coding agent, then start (also: saetta auto)\n"
                 "\n"
                 "Agents and server (<pack> is a download name, such as coder or 27b-turbo, or a folder):\n"
-                "  start <claude|pi|opencode|code> [P | --pack P] [--lora-modules name=adapter ...] [--port N] [--ctx N] [--dspark] [--keep] [-- agent args]\n"
+                "  start <claude|pi|opencode|code> [P | --pack P] [--lora-modules name=adapter ...] [--port N] [--ctx N] [--dspark] [--keep] [--join] [-- agent args]\n"
                 "  code [-p] [-c] [--mode json] [prompt]   Saetta Code, the built-in coding agent (pi-compatible; saetta code --help)\n"
                 "  serve <pack> [--port N] [--lora-modules name=path ...] [--default-chat-template-kwargs JSON] [--dspark]\n"
-                "  monitor | status | stop      live view, state, stop the running server\n"
-                "  state [clear [<pack>]]       conversations saved on disk (~/.saetta/state), by pack; clear removes them\n"
+                "  monitor | status | stop      live view, state, stop the running server (status --json: as JSON)\n"
+                "  state [clear [<pack>] | --json]   conversations saved on disk (~/.saetta/state), by pack; clear removes them\n"
                 "\n"
                 "Models:\n"
-                "  download [name] [--jobs N]   fetch a pack into ~/Models (SAETTA_MODELS); default: what fits this Mac\n"
+                "  download [name] [--jobs N] [--json]   fetch a pack into ~/Models (SAETTA_MODELS); default: what fits this Mac\n"
+                "  download --list              every model and whether it fits this Mac, as JSON\n"
                 "  import <file.gguf> <dir> [--like dir]   a Qwen3.8-27B GGUF into a pack\n"
                 "  info <pack>                  what the pack holds\n"
                 "\n"

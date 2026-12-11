@@ -94,6 +94,51 @@ Err control_status(FILE *out, int *code) {
     return e;
 }
 
+static void jkv(Buf *b, const char *k, const char *v) {
+    buf_printf(b, "\"%s\":", k);
+    if (v) json_write_string(b, str(v));
+    else buf_adds(b, "null");
+}
+
+// The same facts as control_status, as one JSON object on one line (for Saetta.app and scripts):
+// {"server":{pid,port,autostop}|null,"kept":bool,"sessions":[{pid,agent}],
+//  "inproc":{pid,state,model,dir,ctx}|null}. *code 0 when a server or an in-process engine runs.
+Err control_status_json(FILE *out, int *code) {
+    Arena a = {0};
+    Buf b = {0};
+    Server s;
+    const bool up = instance_running(&s);
+    buf_adds(&b, "{\"server\":");
+    if (up) buf_printf(&b, "{\"pid\":%d,\"port\":%u,\"autostop\":%s}", s.pid, s.port, s.autostop ? "true" : "false");
+    else buf_adds(&b, "null");
+    buf_printf(&b, ",\"kept\":%s,\"sessions\":[", instance_kept() ? "true" : "false");
+    Client *cl;
+    size_t n = instance_clients(&a, &cl);
+    for (size_t i = 0; i < n; i++) {
+        buf_printf(&b, "%s{\"pid\":%d,", i ? "," : "", cl[i].pid);
+        jkv(&b, "agent", cl[i].agent);
+        buf_addc(&b, '}');
+    }
+    buf_adds(&b, "],\"inproc\":");
+    Inproc in;
+    const bool held = instance_inproc_info(&in);
+    if (held) {
+        static const char *const st[] = {"loading", "serving", "private", "closing", "restarting"};
+        buf_printf(&b, "{\"pid\":%d,\"state\":\"%s\",\"ctx\":%u,", in.pid,
+                   (unsigned)in.state < COUNT(st) ? st[in.state] : "unknown", in.ctx);
+        jkv(&b, "model", in.model);
+        buf_addc(&b, ',');
+        jkv(&b, "dir", in.dir);
+        buf_addc(&b, '}');
+    } else buf_adds(&b, "null");
+    buf_adds(&b, "}\n");
+    fwrite(b.ptr, 1, b.len, out);
+    buf_free(&b);
+    arena_reset(&a);
+    *code = up || held ? 0 : 1;
+    return OK;
+}
+
 static void sleep_ms(long ms) {
     struct timespec ts = {ms / 1000, (ms % 1000) * 1000000};
     nanosleep(&ts, NULL);
@@ -494,8 +539,35 @@ Err control_state(FILE *out, const char *const *args, size_t n, int *code) {
         arena_reset(&a);
         return OK;
     }
+    if (n == 1 && !strcmp(args[0], "--json")) {
+        // {"root":..,"max_bytes":..,"max_age_s":..,"packs":[{ident,name,states,bytes,newest}]}
+        StPackUse *u;
+        size_t np = state_store_tree(root, &u);
+        Buf b = {0};
+        buf_adds(&b, "{");
+        jkv(&b, "root", root);
+        buf_printf(&b, ",\"max_bytes\":%llu,\"max_age_s\":%lld,\"packs\":[", (unsigned long long)ST_MAX_BYTES,
+                   (long long)ST_MAX_AGE_S);
+        bool first = true;
+        for (size_t i = 0; i < np; i++) {
+            if (!u[i].bytes && !u[i].states) continue;
+            buf_adds(&b, first ? "{" : ",{");
+            first = false;
+            jkv(&b, "ident", u[i].ident);
+            buf_addc(&b, ',');
+            jkv(&b, "name", state_pack_name(&a, u[i].ident));
+            buf_printf(&b, ",\"states\":%zu,\"bytes\":%llu,\"newest\":%lld}", u[i].states, (unsigned long long)u[i].bytes,
+                       (long long)u[i].newest);
+        }
+        buf_adds(&b, "]}\n");
+        fwrite(b.ptr, 1, b.len, out);
+        buf_free(&b);
+        free(u);
+        arena_reset(&a);
+        return OK;
+    }
     if (n > 0) {
-        fprintf(out, "usage: saetta state [clear [<pack>]]\n");
+        fprintf(out, "usage: saetta state [clear [<pack>] | --json]\n");
         *code = 64;
         arena_reset(&a);
         return OK;

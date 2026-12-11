@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include "download.h"
+#include "json.h"
 #include "fit.h"
 #include "launch.h"
 #include "model.h"
@@ -396,6 +397,67 @@ static void note_last_agent(Arena *a, const char *cmd) {
     if (!home || !p) return;
     (void)mkdir_p(path_join(a, home, ".saetta"));
     (void)write_file(p, cmd, strlen(cmd));
+}
+
+// `saetta download --list`: one JSON line with this Mac and every model the guided start lists,
+// in its order (the table's best first, then packs found on disk):
+// {"chip","ram_bytes","models_dir","free_disk_bytes","recommended","last_pack","last_agent",
+//  "models":[{name,title,dir,download,ram_gb,disk_gb,downloaded,fits,room,recommended,last}]}
+static void jstr_kv(Buf *b, const char *k, const char *v) {
+    buf_printf(b, "\"%s\":", k);
+    if (v) json_write_string(b, str(v));
+    else buf_adds(b, "null");
+}
+
+Err wizard_list_json(FILE *out) {
+    Arena a = {0};
+    char chip[128];
+    chip_name(chip, sizeof chip);
+    const uint64_t ram = fit_ram_bytes();
+    char *mdir = NULL;
+    if (download_models_dir(&a, &mdir)) mdir = arena_printf(&a, "%s", getenv("HOME") ? getenv("HOME") : "/");
+    const uint64_t disk = free_disk(mdir);
+    Entries ms = {0};
+    for (size_t i = 0; i < COUNT(models); i++) {
+        const DownloadPack *p = download_find(models[i].name);
+        if (p && p->min_ram_gb) add_table_pack(&a, &ms, p, models[i].what, ram, disk);
+    }
+    for (size_t i = 0; i < download_npacks(); i++)
+        if (download_packs[i].min_ram_gb) add_table_pack(&a, &ms, &download_packs[i], NULL, ram, disk);
+    add_found_packs(&a, &ms, ram);
+    const char *rec = fit_default_pack(), *last = read_last(&a, "last-pack");
+    Buf b = {0};
+    buf_adds(&b, "{");
+    jstr_kv(&b, "chip", chip);
+    buf_printf(&b, ",\"ram_bytes\":%llu,", (unsigned long long)ram);
+    jstr_kv(&b, "models_dir", mdir);
+    buf_printf(&b, ",\"free_disk_bytes\":%llu,", (unsigned long long)disk);
+    jstr_kv(&b, "recommended", rec);
+    buf_addc(&b, ',');
+    jstr_kv(&b, "last_pack", last);
+    buf_addc(&b, ',');
+    jstr_kv(&b, "last_agent", read_last(&a, "last-agent"));
+    buf_adds(&b, ",\"models\":[");
+    for (size_t i = 0; i < ms.n; i++) {
+        const Entry *m = &ms.v[i];
+        buf_adds(&b, i ? ",{" : "{");
+        jstr_kv(&b, "name", m->label);
+        buf_addc(&b, ',');
+        jstr_kv(&b, "title", m->what);
+        buf_addc(&b, ',');
+        jstr_kv(&b, "dir", m->dir);
+        buf_addc(&b, ',');
+        jstr_kv(&b, "download", m->dl ? m->dl->name : NULL);
+        buf_printf(&b, ",\"ram_gb\":%u,\"disk_gb\":%u,\"downloaded\":%s,\"fits\":%s,\"room\":%s,\"recommended\":%s,\"last\":%s}",
+                   m->ram_gb, m->disk_gb, m->have ? "true" : "false", m->fits ? "true" : "false", m->room ? "true" : "false",
+                   rec && m->dl && !strcmp(rec, m->dl->name) ? "true" : "false",
+                   last && m->dir && !strcmp(last, m->dir) ? "true" : "false");
+    }
+    buf_adds(&b, "]}\n");
+    fwrite(b.ptr, 1, b.len, out);
+    buf_free(&b);
+    arena_reset(&a);
+    return OK;
 }
 
 static const struct {

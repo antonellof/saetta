@@ -1,4 +1,4 @@
-// `saetta start <claude|pi|opencode> [--pack coder|full|<dir>] [--port N] [--ctx N] [--keep] [-- <agent args>]`
+// `saetta start <claude|pi|opencode> [--pack coder|full|<dir>] [--port N] [--ctx N] [--keep] [--join] [-- <agent args>]`
 // Runs a coding agent against saetta. One server runs per machine (src/instance.h): a
 // session joins the running one, whatever its port, or starts `saetta serve` (its own process
 // group, so the agent's Ctrl-C does not reach it; log in ~/Library/Logs/saetta/), waits until

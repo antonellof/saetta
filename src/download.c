@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <math.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <strings.h>
@@ -201,7 +202,7 @@ Err download_pack_dir(Arena *a, const DownloadPack *p, char **out) {
 
 // (experimental entries, listed with SAETTA_EXPERIMENTAL=1, are not named here; there is none now)
 const char *download_usage(void) {
-    return "usage: saetta download [coder|full|all|27b-8bit|27b-4bit|27b-pi|27b-turbo|27b-turbo-8bit|27b-coder390|27b-coder390-8bit|27b-fable5|27b-fable5-8bit|27b-qwopus|27b-qwopus-8bit|bonsai-27b|inkling|inkling-dspark|inkling-pi|ornith-35b|ornith-122b|qwen4-35b|deepseek-v41-coder] [--jobs N]   (default: qwen4-35b with 48 GB of memory or more, 27b-turbo with 36, 27b-4bit with 32; all = coder and "
+    return "usage: saetta download [coder|full|all|27b-8bit|27b-4bit|27b-pi|27b-turbo|27b-turbo-8bit|27b-coder390|27b-coder390-8bit|27b-fable5|27b-fable5-8bit|27b-qwopus|27b-qwopus-8bit|bonsai-27b|inkling|inkling-dspark|inkling-pi|ornith-35b|ornith-122b|qwen4-35b|deepseek-v41-coder] [--jobs N] [--json]; saetta download --list   (--json: progress as JSON lines on stdout; --list: the models as JSON. Default: qwen4-35b with 48 GB of memory or more, 27b-turbo with 36, 27b-4bit with 32; all = coder and "
            "full; into $SAETTA_MODELS, default ~/Models)\n";
 }
 
@@ -250,6 +251,38 @@ static const char *hf_token(Arena *a) {
 
 static double gb(uint64_t b) { return (double)b / 1e9; }
 
+// --json: progress as JSON lines on stdout (Saetta.app), beside the text on stderr.
+static bool json_events;
+static const char *json_pack = "";
+
+static void ev(const char *kind, const char *extra_fmt, ...) __attribute__((format(printf, 2, 3)));
+static void ev(const char *kind, const char *extra_fmt, ...) {
+    if (!json_events) return;
+    Buf b = {0};
+    buf_printf(&b, "{\"event\":\"%s\",\"pack\":", kind);
+    json_write_string(&b, str(json_pack));
+    if (extra_fmt && extra_fmt[0]) {
+        va_list ap;
+        va_start(ap, extra_fmt);
+        buf_addc(&b, ',');
+        buf_vprintf(&b, extra_fmt, ap);
+        va_end(ap);
+    }
+    buf_adds(&b, "}\n");
+    fwrite(b.ptr, 1, b.len, stdout);
+    fflush(stdout);
+    buf_free(&b);
+}
+
+static void ev_str(const char *kind, const char *key, const char *val) {
+    if (!json_events) return;
+    Buf v = {0};
+    json_write_string(&v, str(val ? val : ""));
+    buf_addc(&v, 0);
+    ev(kind, "\"%s\":%s", key, v.ptr);
+    buf_free(&v);
+}
+
 static void fixed(char *out, double x, int prec) { fmt_fixed(out, 64, x, prec); }
 
 static void progress(Shared *sh, uint64_t need, uint64_t t0, bool final) {
@@ -261,6 +294,9 @@ static void progress(Shared *sh, uint64_t need, uint64_t t0, bool final) {
     fixed(a, gb(done), 1);
     fixed(b, gb(need), 1);
     fixed(c, rate / 1e6, 0);
+    ev("progress", "\"done\":%llu,\"need\":%llu,\"rate\":%.0f,\"files_done\":%u,\"files\":%zu,\"eta_s\":%.0f",
+       (unsigned long long)done, (unsigned long long)need, rate, atomic_load_explicit(&sh->files_done, memory_order_acquire),
+       sh->n_items, left);
     dbg("\r  %s / %s GB  %s MB/s  %u/%zu files  ETA %llum%02llus   %s", a, b, c,
         atomic_load_explicit(&sh->files_done, memory_order_acquire), sh->n_items,
         (unsigned long long)(left / 60), (unsigned long long)fmod(left, 60), final ? "\n" : "");
@@ -608,6 +644,7 @@ static Err fetch_repo(Arena *a, const DownloadPack *p, const char *root, const c
     if (n_todo == 0) {
         fixed(x, gb(total), 1);
         dbg("  all %zu files present (%s GB)\n", n_all, x);
+        ev("present", "\"files\":%zu,\"bytes\":%llu", n_all, (unsigned long long)total);
         return OK;
     }
     // largest first, so the long transfers overlap
@@ -854,6 +891,8 @@ static Err one(Arena *a, const DownloadPack *p, const char *token, size_t jobs) 
     char *root;
     TRY(download_pack_dir(a, p, &root));
     dbg("saetta download: %s (%s)\n  %s at %.7s\n  into %s\n", p->name, p->note, p->repo, p->rev, root);
+    json_pack = p->name;
+    ev_str("start", "dir", root);
     // an imported pack is complete once model.safetensors exists (gguf_import renames it into
     // place last); its config.json differs from the repo's, so the repo is not fetched again
     const char *st = path_join(a, root, "model.safetensors");
@@ -874,6 +913,7 @@ static Err one(Arena *a, const DownloadPack *p, const char *token, size_t jobs) 
     TRY(fetch_repo(a, &g, root, token, jobs));
     const char *gf = path_join(a, root, p->gguf_file);
     dbg("  importing the GGUF into a saetta pack\n");
+    ev("import", NULL);
     TRY(gguf_import(gf, root, root));
     if (unlink(gf) != 0) dbg("  could not delete %s: %s\n", gf, strerror(errno));
     else dbg("  deleted the GGUF (%s)\n", p->gguf_file);
@@ -890,6 +930,8 @@ static Err run_in(Arena *a, const char *const *args, size_t n) {
             uint64_t j;
             TRY(parse_u64(str(args[i]), &j));
             jobs = (size_t)CLAMP(j, 1, 16);
+        } else if (strcmp(args[i], "--json") == 0) {
+            json_events = true;
         } else which = args[i];
     }
     if (!which) which = fit_default_pack();
@@ -934,6 +976,8 @@ static Err run_in(Arena *a, const char *const *args, size_t n) {
 Err download_run(const char *const *args, size_t n) {
     Arena a = {0};
     Err e = run_in(&a, args, n);
+    if (e) ev_str("error", "error", e);
+    else ev("done", NULL);
     arena_reset(&a);
     return e;
 }

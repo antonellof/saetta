@@ -43,7 +43,7 @@ static const char *kwargs_to_pass(void) { return kwargs_arg ? kwargs_arg : loras
 
 const char *launch_usage(void) {
     return "usage: saetta start <claude|pi|opencode|code> [<pack> | --pack coder|full|27b-turbo|27b-coder390|27b-fable5|27b-qwopus|27b-8bit|27b-4bit|bonsai-27b|<dir>]\n"
-           "       [--lora-modules name=path [name=path ...]] [--default-chat-template-kwargs JSON] [--port N] [--ctx N] [--dspark] [--keep] [-- <agent args>]\n";
+           "       [--lora-modules name=path [name=path ...]] [--default-chat-template-kwargs JSON] [--port N] [--ctx N] [--dspark] [--keep] [--join] [-- <agent args>]\n";
 }
 
 typedef enum { AGENT_CLAUDE, AGENT_PI, AGENT_OPENCODE, AGENT_CODE } Agent;
@@ -531,6 +531,9 @@ typedef struct {
     pid_t server; // 0: none started here
 } Session;
 
+// --join: only join a running server (Saetta.app's agent tabs), never start one.
+static bool join_only;
+
 // The part of run after registering (the Zig `defer` covers it: cleanup runs on every exit).
 static Err session(Arena *a, Session *ss, Agent agent, const char *pack_arg, uint16_t port, bool port_set,
                    uint32_t ctx, const char *const *extra, size_t n_extra, const char *base, int *code) {
@@ -551,6 +554,11 @@ static Err session(Arena *a, Session *ss, Agent agent, const char *pack_arg, uin
                 sleep_ms(500);
             }
         }
+    }
+    if (!joined && join_only) {
+        dbg("saetta: no server is running; --join needs one (start it with saetta serve, or from Saetta.app)\n");
+        *code = 1;
+        return OK;
     }
     if (!joined) {
         int ipid = 0;
@@ -726,6 +734,8 @@ static Err run_in(Arena *a, const char *const *args, size_t n, int *code) {
             break;
         } else if (strcmp(x, "--keep") == 0) {
             keep = true;
+        } else if (strcmp(x, "--join") == 0) {
+            join_only = true; // only join a running server, never start one
         } else if (strcmp(x, "--dspark") == 0) {
             // Inkling 2 Mini's DSpark drafter: the server or Saetta Code's engine reads it (inkling.c)
             setenv("SAETTA_DSPARK", "1", 1);

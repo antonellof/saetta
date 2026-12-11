@@ -11,9 +11,11 @@
 
 // Prints the running server and its sessions; *code 0 when one runs, 1 when none.
 Err control_status(FILE *out, int *code);
+// `saetta status --json`: the server, its sessions and the in-process engine as one JSON line.
+Err control_status_json(FILE *out, int *code);
 // Stops the running server (SIGTERM, then waits up to 30 s for it to release its lock).
 Err control_stop(FILE *out, int *code);
-// `saetta state [clear [<pack>]]`: the conversation state on disk (~/.saetta/state) by pack, or
+// `saetta state [clear [<pack>] | --json]`: the conversation state on disk (~/.saetta/state) by pack, or
 // clears it (every pack's, or one download name's or folder's). args: the arguments after "state".
 // *code 0, or 64 for a usage error.
 Err control_state(FILE *out, const char *const *args, size_t n, int *code);

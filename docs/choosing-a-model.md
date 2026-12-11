@@ -65,6 +65,8 @@ saetta info coder                # what a downloaded pack holds
 
 Downloads are resumable and hash-checked, with 4 parallel file downloads by default (`--jobs N`). `27b-turbo`, `27b-coder390` and `27b-fable5` (and their 8-bit variants) fetch a GGUF, convert it into a Saetta pack and delete it; see [GGUF import](gguf-import.md). `deepseek-v41-coder` is a GGUF that Saetta reads in place: its 72 GB of weights stay in memory and its 111 GB Engram table is read from the SSD a row at a time (190 GB of free disk for the download).
 
+For scripts and Saetta.app: `saetta download --list` prints this Mac (chip, memory, models folder, free disk, the recommended and last used pack) and every model the guided start lists, with its memory and disk needs and whether it is downloaded and fits, as one line of JSON. `saetta download <name> --json` also prints its progress on stdout as JSON lines: `start`, `progress` (`done`, `need`, `rate` in bytes, `files_done`, `files`, `eta_s`), `present` when every file is already there, `import`, then `done` or `error`.
+
 Inside Saetta Code, `/model` lists every pack, shows its size and the free disk, and downloads the one you pick.
 
 ## Licenses

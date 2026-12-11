@@ -5,6 +5,7 @@ One Saetta server runs on a Mac at a time. These commands look at it and stop it
 ```sh
 saetta monitor | status | stop           # live view, state, stop
 saetta state [clear [<pack>]]            # conversations saved on disk
+saetta status --json; saetta state --json   # the same, as one line of JSON
 ```
 
 ## saetta monitor
@@ -38,13 +39,15 @@ saetta: server running, pid <pid>, http://127.0.0.1:8080 (auto)
 
 `auto` means the server was started by `saetta start` and stops with its last session; `manual`, by `saetta serve`. A server started with `saetta start --keep` stays up with no session. With no server, `saetta status` prints `saetta: no server is running`.
 
+`saetta status --json` prints the same facts as one line of JSON, for scripts and Saetta.app: `server` (`pid`, `port`, `autostop`, or `null`), `kept`, `sessions` (`pid`, `agent`) and `inproc`, the Saetta Code that runs the model in its own process (`pid`, `state`, `model`, `dir`, `ctx`, or `null`). It exits 0 when either runs, 1 otherwise.
+
 ## saetta stop
 
 `saetta stop` stops the running server (waiting up to 30 s for it to finish). The request in progress ends and the server saves its conversations before it exits ([Sessions](sessions.md#conversations-on-disk)).
 
 ## saetta state
 
-`saetta state` lists the conversations saved on disk (`~/.saetta/state`) by model, with their size and when they were last used; `saetta state clear [<pack>]` removes them (every model's, or one pack's). The folder holds up to 20 GB and drops what has not been used for 7 days on its own.
+`saetta state` lists the conversations saved on disk (`~/.saetta/state`) by model, with their size and when they were last used; `saetta state clear [<pack>]` removes them (every model's, or one pack's). The folder holds up to 20 GB and drops what has not been used for 7 days on its own. `saetta state --json` lists them as JSON: `root`, `max_bytes`, `max_age_s` and `packs` (`ident`, `name`, `states`, `bytes`, `newest` in Unix seconds).
 
 ## Logs
 

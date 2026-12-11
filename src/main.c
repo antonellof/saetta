@@ -46,7 +46,7 @@
 #include "weights.h"
 
 // Release version; keep equal to the git tag (v<version>).
-#define SAETTA_VERSION "0.41.9"
+#define SAETTA_VERSION "0.41.10"
 
 #define CFG_IN_MAX ((size_t)16384)
 #define CFG_OUT_MAX ((size_t)262144)
@@ -719,6 +719,8 @@ static Err run(Arena *arena, int argc, char **argv) {
                 port = (uint16_t)p;
             } else if (eq(argv[i], "--default-chat-template-kwargs") && i + 1 < argc) {
                 kwargs = argv[++i];
+            } else if (eq(argv[i], "--dspark")) {
+                setenv("SAETTA_DSPARK", "1", 1); // Inkling 2 Mini's DSpark drafter (inkling.c)
             } else if (eq(argv[i], "--lora-modules")) {
                 size_t k = (size_t)i;
                 if (download_lora_args(arena, (const char *const *)argv, (size_t)argc, &k, &loras)) exit(64);
@@ -784,9 +786,9 @@ static Err run(Arena *arena, int argc, char **argv) {
                 "  (no command)                 in a terminal: pick a model and a coding agent, then start (also: saetta auto)\n"
                 "\n"
                 "Agents and server (<pack> is a download name, such as coder or 27b-turbo, or a folder):\n"
-                "  start <claude|pi|opencode|code> [P | --pack P] [--lora-modules name=adapter ...] [--port N] [--ctx N] [--keep] [-- agent args]\n"
+                "  start <claude|pi|opencode|code> [P | --pack P] [--lora-modules name=adapter ...] [--port N] [--ctx N] [--dspark] [--keep] [-- agent args]\n"
                 "  code [-p] [-c] [--mode json] [prompt]   Saetta Code, the built-in coding agent (pi-compatible; saetta code --help)\n"
-                "  serve <pack> [--port N] [--lora-modules name=path ...] [--default-chat-template-kwargs JSON]\n"
+                "  serve <pack> [--port N] [--lora-modules name=path ...] [--default-chat-template-kwargs JSON] [--dspark]\n"
                 "  monitor | status | stop      live view, state, stop the running server\n"
                 "  state [clear [<pack>]]       conversations saved on disk (~/.saetta/state), by pack; clear removes them\n"
                 "\n"

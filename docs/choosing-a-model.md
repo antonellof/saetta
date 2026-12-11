@@ -35,7 +35,7 @@ When no pack is named, `saetta start` (and Saetta Code) uses the pack you loaded
 | `bonsai-27b` | [Ternary Bonsai 2.5 27B](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit), Qwen3.8-27B in ternary weights, 2-bit | 8.6 GB | 32 GB | prompt lookup | Verified 75.6 ⁹ | 60.1 ⁹ |
 | **Inkling 2 Mini** | | | | | | |
 | `inkling` | [Inkling 2 Mini](https://huggingface.co/mlx-community/Inkling-2-Mini-4bit), dense 4-bit, experts NVFP4 / MXFP8 | 17 GB | 32 GB | prompt lookup; 1M context | Verified 79.2 ⁴ | 71.6 ⁴ |
-| `inkling-dspark` | [DSpark drafter](https://huggingface.co/thinkingmachines/Inkling-2-Mini) for `inkling` | 0.6 GB | | opt-in, `SAETTA_DSPARK=1` | | |
+| `inkling-dspark` | [DSpark drafter](https://huggingface.co/thinkingmachines/Inkling-2-Mini) for `inkling` | 0.6 GB | | opt-in, `--dspark` | | |
 | `inkling-pi` | [pi adapter](https://huggingface.co/harness-hub/Inkling-2-Mini-pi-adapted) (LoRA, for `inkling`) | 54 MB | | trained to drive pi | Pro hard-51 70.6 ⁷ | 56.9 ⁷ |
 | **Ornith-1.5** | | | | | | |
 | `ornith-35b` | [Ornith-1.5-35B-A3B](https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B-MLX-4bit), 256 experts, 8 active, 4-bit | 20 GB | 32 GB | prompt lookup | Verified 79.0 ⁶, Pro 59.6 ⁶ | 67.8 ⁶ |

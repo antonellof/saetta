@@ -5,6 +5,12 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+## [0.41.10] - 2026-12-11
+
+### Added
+
+- `--dspark` on `saetta start`, `saetta serve` and `saetta code` turns on Inkling 2 Mini's DSpark drafter (`saetta download inkling-dspark`), as `SAETTA_DSPARK=1` does: `saetta start code --pack inkling --dspark`.
+
 ## [0.41.9] - 2026-12-11
 
 ### Fixed

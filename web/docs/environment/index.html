@@ -46,7 +46,7 @@
     <div class="wrap">
       <a class="brand" href="/">
         <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><path d="M18.5 3 7 18h7.5L12 29l13-16h-7.8z" fill="currentColor"/></svg>
-        Saetta <span class="ver">v0.41.9</span>
+        Saetta <span class="ver">v0.41.10</span>
       </a>
       <nav class="links">
         <button class="icon-btn nav-menu" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav-pages">
@@ -103,7 +103,7 @@
 <tr><td><code>SAETTA_REPEAT_LIMIT</code></td><td>2</td><td>Saetta Code&#39;s repetition guard. A tool call that repeats, word for word and with the same output, one made since your last message gets a note on its result telling the model it already ran; if the model emits the same answer (same tool calls, or the same text) this many more turns in a row, the run ends and the tool calls are reported unexecuted with a note to change course. Catches the per-turn repetition that <code>SAETTA_LOOP_STOP</code> cannot (a short reply repeated across turns, not a long one within a single reply). <code>0</code> turns off the note and the stop (with <code>SAETTA_EFFORT=auto</code>, a repeated call still gets a turn of full reasoning)</td></tr>
 <tr><td><code>SAETTA_SERVE_SERIAL</code></td><td>unset</td><td><code>1</code>: <code>saetta serve</code> answers its connections one after another on one thread, as before 0.41</td></tr>
 <tr><td><code>SAETTA_SPEC</code> / <code>SAETTA_MTP</code></td><td>1 / 1</td><td><code>0</code> turns speculative decoding / the MTP head (Inkling: the DSpark drafter) off</td></tr>
-<tr><td><code>SAETTA_DSPARK</code></td><td>unset</td><td>Inkling 2 Mini: <code>1</code> loads the downloaded DSpark drafter (or a path to its <code>mtp.safetensors</code>); off by default</td></tr>
+<tr><td><code>SAETTA_DSPARK</code></td><td>unset</td><td>Inkling 2 Mini: <code>1</code> loads the downloaded DSpark drafter (or a path to its <code>mtp.safetensors</code>); off by default; <code>--dspark</code> on <code>saetta start</code>, <code>serve</code> and <code>code</code> sets it to <code>1</code></td></tr>
 <tr><td><code>SAETTA_KV_F32</code></td><td>unset</td><td>f32 KV cache</td></tr>
 <tr><td><code>SAETTA_NO_ACCEL</code></td><td>unset</td><td><code>1</code> runs without the tensor-op (neural accelerator) kernels, for a Mac where they misbehave (slower prompt reading, same output)</td></tr>
 <tr><td><code>SAETTA_EXPERT_CACHE_GB</code></td><td>unset</td><td>experimental: keep this many GB of experts in memory, read the rest from the SSD (Flash-Next: slower than resident, same output)</td></tr>

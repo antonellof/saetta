@@ -55,7 +55,7 @@ saetta download bonsai-27b && saetta start code --pack bonsai-27b
 
 # Inkling 2 Mini (32 GB+), optionally with its DSpark drafter or its pi adapter
 saetta download inkling && saetta start code --pack inkling
-saetta download inkling-dspark && SAETTA_DSPARK=1 saetta start code --pack inkling
+saetta download inkling-dspark && saetta start code --pack inkling --dspark
 saetta download inkling-pi && saetta start code --pack inkling --lora-modules inkling-pi=inkling-pi
 
 # Ornith-1.5: the 35B-A3B (32 GB+) or the 122B (96 GB+)

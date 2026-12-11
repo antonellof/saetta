@@ -43,7 +43,7 @@ static const char *kwargs_to_pass(void) { return kwargs_arg ? kwargs_arg : loras
 
 const char *launch_usage(void) {
     return "usage: saetta start <claude|pi|opencode|code> [<pack> | --pack coder|full|27b-turbo|27b-coder390|27b-fable5|27b-qwopus|27b-8bit|27b-4bit|bonsai-27b|<dir>]\n"
-           "       [--lora-modules name=path [name=path ...]] [--default-chat-template-kwargs JSON] [--port N] [--ctx N] [--keep] [-- <agent args>]\n";
+           "       [--lora-modules name=path [name=path ...]] [--default-chat-template-kwargs JSON] [--port N] [--ctx N] [--dspark] [--keep] [-- <agent args>]\n";
 }
 
 typedef enum { AGENT_CLAUDE, AGENT_PI, AGENT_OPENCODE, AGENT_CODE } Agent;
@@ -725,6 +725,9 @@ static Err run_in(Arena *a, const char *const *args, size_t n, int *code) {
             break;
         } else if (strcmp(x, "--keep") == 0) {
             keep = true;
+        } else if (strcmp(x, "--dspark") == 0) {
+            // Inkling 2 Mini's DSpark drafter: the server or Saetta Code's engine reads it (inkling.c)
+            setenv("SAETTA_DSPARK", "1", 1);
         } else if (i + 1 < n && strcmp(x, "--pack") == 0) {
             i += 1;
             pack_arg = args[i];

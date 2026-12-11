@@ -182,6 +182,7 @@ static Err parse_args(Arena *a, const char *const *v, size_t n, Args *o) {
         else if (!strcmp(x, "--tools") && more) o->tools = v[++i];
         else if (!strcmp(x, "--pack") && more) o->pack = v[++i];
         else if (!strcmp(x, "--ctx") && more) o->ctx = v[++i];
+        else if (!strcmp(x, "--dspark")) setenv("SAETTA_DSPARK", "1", 1); // Inkling 2 Mini's drafter (inkling.c)
         else if (!strcmp(x, "--lora-modules")) TRY(download_lora_args(a, v, n, &i, &o->loras));
         else if (!strcmp(x, "--lora") && more) TRY(download_lora_add(a, v[++i], &o->loras));
         else if (!strcmp(x, "--default-chat-template-kwargs") && more) o->kwargs = v[++i];
@@ -236,6 +237,8 @@ static Err parse_args(Arena *a, const char *const *v, size_t n, Args *o) {
                    "                           folder): no server, no HTTP; the requests are the same\n"
                    "  --ctx N                  with --pack: the context in tokens (default 204800, 1048576 for the\n"
                    "                           1M models, as saetta start; less when this Mac's memory holds less)\n"
+                   "  --dspark                 with --pack inkling: speculative decoding with the DSpark drafter\n"
+                   "                           (saetta download inkling-dspark; as SAETTA_DSPARK=1)\n"
                    "  --lora-modules name=path [name=path ...]   with --pack: LoRA adapters loaded with the model, as\n"
                    "                           saetta serve takes them (path: a folder, a download name such as 27b-pi,\n"
                    "                           or org/repo under ~/Models; also name=path,name=path; --lora name=path);\n"

@@ -27,7 +27,7 @@
 | `SAETTA_REPEAT_LIMIT` | 2 | Saetta Code's repetition guard. A tool call that repeats, word for word and with the same output, one made since your last message gets a note on its result telling the model it already ran; if the model emits the same answer (same tool calls, or the same text) this many more turns in a row, the run ends and the tool calls are reported unexecuted with a note to change course. Catches the per-turn repetition that `SAETTA_LOOP_STOP` cannot (a short reply repeated across turns, not a long one within a single reply). `0` turns off the note and the stop (with `SAETTA_EFFORT=auto`, a repeated call still gets a turn of full reasoning) |
 | `SAETTA_SERVE_SERIAL` | unset | `1`: `saetta serve` answers its connections one after another on one thread, as before 0.41 |
 | `SAETTA_SPEC` / `SAETTA_MTP` | 1 / 1 | `0` turns speculative decoding / the MTP head (Inkling: the DSpark drafter) off |
-| `SAETTA_DSPARK` | unset | Inkling 2 Mini: `1` loads the downloaded DSpark drafter (or a path to its `mtp.safetensors`); off by default |
+| `SAETTA_DSPARK` | unset | Inkling 2 Mini: `1` loads the downloaded DSpark drafter (or a path to its `mtp.safetensors`); off by default; `--dspark` on `saetta start`, `serve` and `code` sets it to `1` |
 | `SAETTA_KV_F32` | unset | f32 KV cache |
 | `SAETTA_NO_ACCEL` | unset | `1` runs without the tensor-op (neural accelerator) kernels, for a Mac where they misbehave (slower prompt reading, same output) |
 | `SAETTA_EXPERT_CACHE_GB` | unset | experimental: keep this many GB of experts in memory, read the rest from the SSD (Flash-Next: slower than resident, same output) |

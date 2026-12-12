@@ -145,6 +145,14 @@ final class AppModel {
         workspaceStore[k] = w
         return w
     }
+    @ObservationIgnored private var githubStore: [String: GitHubRepo] = [:]
+    func github(for folder: URL) -> GitHubRepo {
+        let k = folder.standardizedFileURL.path
+        if let g = githubStore[k] { return g }
+        let g = GitHubRepo(folder: folder)
+        githubStore[k] = g
+        return g
+    }
     var unsavedFiles: [OpenFile] { workspaceStore.values.flatMap(\.dirtyFiles) }
 
     /// A session asked for while no model was running: the app started the server for it, and

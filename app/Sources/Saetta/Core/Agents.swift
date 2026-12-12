@@ -164,6 +164,9 @@ final class AgentSession: Identifiable {
     var turnStarted: Date?
     /// Bumped when a tool that may change files finishes, so the Changes pane refreshes.
     var fileChanges = 0
+    /// Text another pane hands to this session's composer (an issue to fix, a pull request to
+    /// review): the composer puts it in the draft for the person to read and send.
+    var composerInsert: String?
     var log: String = "" // stderr, for the details sheet
     /// How it was started, to start it again (resume, new conversation).
     var launchArgs: (approve: Bool, extra: [String]) = (false, [])

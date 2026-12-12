@@ -288,8 +288,8 @@ struct DiffStat: View {
 
     var body: some View {
         HStack(spacing: 5) {
-            if added > 0 { Text("+\(added)").foregroundStyle(Color.gitAdded) }
-            if removed > 0 { Text("−\(removed)").foregroundStyle(Color.gitRemoved) }
+            if added > 0 { Text(verbatim: "+\(added)").foregroundStyle(Color.gitAdded) }
+            if removed > 0 { Text(verbatim: "−\(removed)").foregroundStyle(Color.gitRemoved) }
             if bar {
                 let total = max(added + removed, 1)
                 let g = added + removed == 0 ? 0 : Int((Double(added) / Double(total) * 5).rounded())
@@ -304,6 +304,7 @@ struct DiffStat: View {
             }
         }
         .chatFont(10, .medium).monospacedDigit()
+        .fixedSize()
     }
 }
 

@@ -10,6 +10,7 @@ struct SessionView: View {
     let session: AgentSession
     @State private var changes: GitChanges
     @State private var workspace: Workspace
+    @State private var github: GitHubRepo
     @AppStorage("showChanges") private var showChanges = true
     @AppStorage("inspectorTab") private var inspectorTab = "changes"
     @State private var showDetails = false
@@ -24,6 +25,7 @@ struct SessionView: View {
         self.session = session
         _changes = State(initialValue: GitChanges(folder: session.folder))
         _workspace = State(initialValue: AppModel.shared.workspace(for: session.folder))
+        _github = State(initialValue: AppModel.shared.github(for: session.folder))
     }
 
     var body: some View {
@@ -43,6 +45,7 @@ struct SessionView: View {
                 Picker("Panel", selection: $inspectorTab) {
                     Text("Files").tag("files")
                     Text(changes.files.isEmpty ? "Changes" : "Changes \(changes.files.count)").tag("changes")
+                    Text("GitHub").tag("github")
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -51,6 +54,8 @@ struct SessionView: View {
                 .padding(.bottom, 2)
                 if inspectorTab == "files" {
                     FilesPane(workspace: workspace, changes: changes)
+                } else if inspectorTab == "github" {
+                    GitHubPane(github: github, session: session)
                 } else {
                     ChangesPane(changes: changes, session: session, workspace: workspace)
                 }
@@ -134,6 +139,11 @@ struct SessionView: View {
                         workspace.searchRequest += 1
                     }
                     .keyboardShortcut("p", modifiers: .command)
+                    Button("Pull Requests and Issues") {
+                        showChanges = true
+                        inspectorTab = "github"
+                    }
+                    .keyboardShortcut("g", modifiers: [.command, .option])
                     Button("Reveal Folder in Finder") { NSWorkspace.shared.activateFileViewerSelecting([session.folder]) }
                     Button("Copy Terminal Command") { Pasteboard.copy(session.terminalCommand) }
                     if session.kind != .claude {
@@ -150,9 +160,9 @@ struct SessionView: View {
                 Button {
                     showChanges.toggle()
                 } label: {
-                    Label("Files and Changes", systemImage: "sidebar.trailing")
+                    Label("Files, Changes and GitHub", systemImage: "sidebar.trailing")
                 }
-                .help("Show the project's files and changes (⌥⌘I)")
+                .help("Show the project's files, changes, pull requests and issues (⌥⌘I)")
                 .keyboardShortcut("i", modifiers: [.command, .option])
             }
     }
@@ -354,6 +364,7 @@ struct Composer: View {
         }
         c.append(SlashCommand(name: "/changes", help: "show the project's changes"))
         c.append(SlashCommand(name: "/files", help: "show the project's files"))
+        c.append(SlashCommand(name: "/github", help: "show the repository's pull requests and issues"))
         return c
     }
     private var matching: [SlashCommand] {
@@ -425,6 +436,12 @@ struct Composer: View {
         .frame(maxWidth: 820)
         .frame(maxWidth: .infinity)
         .onAppear { focused = true }
+        .onChange(of: session.composerInsert) { _, t in
+            guard let t else { return }
+            draft = draft.isEmpty ? t : draft + "\n\n" + t
+            session.composerInsert = nil
+            focused = true
+        }
         .confirmationDialog("Switch the server to \(confirmPack.map { $0.title ?? $0.name } ?? "")?", isPresented: Binding(get: { confirmPack != nil }, set: { if !$0 { confirmPack = nil } }), presenting: confirmPack) { m in
             Button("Switch Model") { app.switchServerModel(to: m.packArg) }
             Button("Cancel", role: .cancel) {}
@@ -562,9 +579,9 @@ struct Composer: View {
             case "/compact": session.compact()
             case "/new": app.restart(session, fresh: true)
             case "/terminal": app.continueInTerminal(session)
-            case "/changes", "/files":
+            case "/changes", "/files", "/github":
                 UserDefaults.standard.set(true, forKey: "showChanges")
-                UserDefaults.standard.set(c.name == "/files" ? "files" : "changes", forKey: "inspectorTab")
+                UserDefaults.standard.set(String(c.name.dropFirst()), forKey: "inspectorTab")
             default: break
             }
             return

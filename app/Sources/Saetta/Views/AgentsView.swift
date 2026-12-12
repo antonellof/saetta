@@ -39,7 +39,7 @@ struct StartPanel: View {
     @AppStorage("claudePermissionMode") private var claudeMode = "default"
     @AppStorage("terminalApp") private var terminalApp = "Terminal"
     @State private var folder: URL? = UserDefaults.standard.string(forKey: "lastFolder").map { URL(filePath: $0) }
-    @State private var approve = false
+    @State private var approve = Prefs.bool(Prefs.trustByDefault)
     @State private var task = ""
     @State private var error: String?
 
@@ -232,11 +232,12 @@ struct StartPanel: View {
         if let f = folder { c += "cd " + AgentSession.shellQuote(f.path) + "\n" }
         c += kind.cliCommand
         let args = extraArgs + extra
-        if !args.isEmpty { c += " -- " + args.joined(separator: " ") }
+        if !args.isEmpty { c += " -- " + args.map(AgentSession.shellQuote).joined(separator: " ") }
         return c
     }
 
-    private var extraArgs: [String] { kind == .code && approve ? ["--approve"] : [] }
+    /// --approve when trusted, then the agent's default arguments from Settings.
+    private var extraArgs: [String] { (kind == .code && approve ? ["--approve"] : []) + Prefs.args(for: kind) }
 
     private func choose() {
         let p = NSOpenPanel()
@@ -250,8 +251,8 @@ struct StartPanel: View {
 
     private func start() {
         guard let folder, canJoin else { return }
-        var extra: [String] = []
-        if kind == .claude && claudeMode != "default" { extra = ["--permission-mode", claudeMode] }
+        var extra = Prefs.args(for: kind)
+        if kind == .claude && claudeMode != "default" && !extra.contains(where: { $0 == "--permission-mode" || $0.hasPrefix("--permission-mode=") }) { extra += ["--permission-mode", claudeMode] }
         app.newSession(kind: kind, folder: folder, approve: approve, extraArgs: extra, prompt: task)
         task = ""
         onStart?()

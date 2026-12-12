@@ -190,3 +190,13 @@ import Testing
         #expect(s.stats.contextTokens == 48200 && s.contextWindow == 1_048_576)
     }
 }
+
+// Settings: an agent's default arguments are split as a shell would.
+@Suite struct PrefsTests {
+    @Test func splitArguments() {
+        #expect(Prefs.split("--model sonnet  --add-dir '../my dir'") == ["--model", "sonnet", "--add-dir", "../my dir"])
+        #expect(Prefs.split(#"--x "a \"b\" c" d\ e ''"#) == ["--x", #"a "b" c"#, "d e", ""])
+        #expect(Prefs.split("   ").isEmpty)
+        #expect(Prefs.split(#""a\b" c\"#) == [#"a\b"#, #"c\"#])
+    }
+}

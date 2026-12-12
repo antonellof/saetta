@@ -347,7 +347,8 @@ final class AgentSession: Identifiable {
     }
 
     /// The agent's arguments that continue this conversation in a terminal.
-    var terminalArgs: [String] { resumeArgs + (kind == .code && launchArgs.approve ? ["--approve"] : []) }
+    /// The resume flag, then what the session was started with (trust, default arguments, mode).
+    var terminalArgs: [String] { resumeArgs + (kind == .code && launchArgs.approve ? ["--approve"] : []) + launchArgs.extra }
 
     var resumeArgs: [String] {
         guard let r = sessionFile else { return [] }

@@ -3,6 +3,7 @@
 // them (docs: Adopting Liquid Glass): glass only on the controls layer, never on content.
 import AppKit
 import SwiftUI
+import UserNotifications
 
 @main
 struct SaettaApp: App {
@@ -42,7 +43,16 @@ struct SaettaApp: App {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        UNUserNotificationCenter.current().delegate = self
+    }
+
+    /// Banners show while Saetta is in front too: Settings decides when to post them.
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .list, .sound]
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     /// Quitting stops the agent sessions the app runs; the server keeps running unless the
@@ -50,6 +60,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         MainActor.assumeIsolated {
             let app = AppModel.shared
+            let working = app.sessions.filter { $0.state == .working }
+            if !working.isEmpty && Prefs.bool(Prefs.confirmQuit) {
+                let a = NSAlert()
+                a.messageText = working.count == 1 ? "An agent is still working" : "\(working.count) agents are still working"
+                a.informativeText = "Quitting stops " + (working.count == 1 ? "it" : "them") + " in the middle of the turn. The agents save their conversations: the --continue command on the Agents page resumes the latest in your terminal."
+                a.addButton(withTitle: "Quit")
+                a.addButton(withTitle: "Cancel")
+                a.showsSuppressionButton = true
+                a.suppressionButton?.title = "Don't ask again"
+                let r = a.runModal()
+                if a.suppressionButton?.state == .on { UserDefaults.standard.set(false, forKey: Prefs.confirmQuit) }
+                if r != .alertFirstButtonReturn { return .terminateCancel }
+            }
             app.sessions.forEach { $0.stop() }
             if UserDefaults.standard.bool(forKey: "stopServerOnQuit"), app.server.isUp {
                 Task {

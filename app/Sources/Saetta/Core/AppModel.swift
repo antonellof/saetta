@@ -39,17 +39,46 @@ final class AppModel {
     let server = ServerController()
     let models = ModelsStore()
     let updater = Updater()
-    var sessions: [AgentSession] = []
-    var selection: Selection? = .section(.overview)
+    var sessions: [AgentSession] = [] {
+        didSet { unseen = unseen.filter { id in sessions.contains { $0.id == id } } }
+    }
+    var selection: Selection? = .section(.overview) {
+        didSet { if case .session(let id) = selection { unseen.remove(id) } }
+    }
+    /// Sessions whose turn ended while nobody looked: a dot in the sidebar, the Dock badge.
+    var unseen: Set<UUID> = [] {
+        didSet {
+            let n = unseen.count
+            NSApp?.dockTile.badgeLabel = Prefs.bool(Prefs.dockBadge) && n > 0 ? "\(n)" : nil
+        }
+    }
     var showNewSession = false
     /// A folder dropped on the window or the Dock icon, for the next new session.
     var pendingFolder: URL?
 
     init() {
+        Prefs.register()
         server.defaultContext = { [weak self] pack in
             self?.models.list?.models.first { $0.packArg == pack }?.ctx.flatMap { $0 > 0 ? $0 : nil }
         }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        if Prefs.bool(Prefs.autoCheckUpdates) {
+            Task { [updater] in
+                await updater.check()
+                if updater.updateAvailable, let v = updater.latest {
+                    let c = UNMutableNotificationContent()
+                    c.title = "Saetta \(v) is available"
+                    c.body = "Settings, Updates downloads it."
+                    AppModel.notify(c, id: "update")
+                }
+            }
+        }
+        // coming back to the window counts as seeing the session it shows
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                if let self, case .session(let id) = self.selection { self.unseen.remove(id) }
+            }
+        }
         // Development: SAETTA_APP_REPLAY=<events.jsonl>[:<folder>] opens a recorded Saetta Code
         // session, to work on the session view without a model loaded.
         if let spec = ProcessInfo.processInfo.environment["SAETTA_APP_REPLAY"] {
@@ -176,15 +205,34 @@ final class AppModel {
     }
 
     private func turnEnded(_ s: AgentSession) {
-        guard !NSApp.isActive || selection != .session(s.id) else { return }
+        // a session already closed or replaced (a model switch stops them all) is not news
+        guard sessions.contains(where: { $0 === s }) else { return }
+        let watching = NSApp.isActive && selection == .session(s.id)
+        if !watching { unseen.insert(s.id) }
+        if watching && Prefs.bool(Prefs.notifyOnlyAway) { return }
         let c = UNMutableNotificationContent()
         c.title = "\(s.kind.title) in \(s.title)"
         switch s.state {
-        case .exited(let code): c.body = code == 0 ? "The session ended." : "The session ended with an error."
-        default: c.body = "Finished its turn and is waiting for you."
+        case .exited(let code):
+            guard Prefs.bool(Prefs.notifyExit) else { return }
+            c.body = code == 0 ? "The session ended." : "The session ended with an error."
+        default:
+            guard Prefs.bool(Prefs.notifyTurn) else { return }
+            c.body = "Finished its turn and is waiting for you."
         }
-        c.sound = .default
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: s.id.uuidString, content: c, trigger: nil))
+        Self.notify(c, id: s.id.uuidString)
+    }
+
+    /// Posts a notification with the sound chosen in Settings.
+    static func notify(_ c: UNMutableNotificationContent, id: String) {
+        switch Prefs.string(Prefs.notifySound) {
+        case "None": c.sound = nil
+        case "Default", "": c.sound = .default
+        case let name:
+            c.sound = nil
+            NSSound(named: NSSound.Name(name))?.play()
+        }
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: c, trigger: nil))
     }
 
     // MARK: launch at login

@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 
 /// Settings (⌘,): each one maps to an option the server already has (docs/http-api.md, Server
 /// options). They take effect the next time the server starts.
@@ -11,14 +12,21 @@ struct SettingsView: View {
     @AppStorage("dspark") private var dspark = false
     @AppStorage("stopServerOnQuit") private var stopServerOnQuit = false
     @AppStorage("terminalApp") private var terminalApp = "Terminal"
+    @AppStorage("settingsPane") private var pane = "general"
+    @AppStorage(Prefs.confirmQuit) private var confirmQuit = true
+    @AppStorage(Prefs.dockBadge) private var dockBadge = true
+    @AppStorage(Prefs.autoCheckUpdates) private var autoCheck = true
 
     var body: some View {
-        TabView {
-            Tab("Server", systemImage: "bolt.horizontal") { server }
-            Tab("General", systemImage: "gearshape") { general }
-            Tab("Updates", systemImage: "arrow.down.circle") { updates }
+        TabView(selection: $pane) {
+            Tab("General", systemImage: "gearshape", value: "general") { general }
+            Tab("Agents", systemImage: "person.2", value: "agents") { AgentSettings() }
+            Tab("Chat", systemImage: "text.bubble", value: "chat") { ChatSettings() }
+            Tab("Notifications", systemImage: "bell.badge", value: "notifications") { NotificationSettings() }
+            Tab("Server", systemImage: "bolt.horizontal", value: "server") { server }
+            Tab("Updates", systemImage: "arrow.down.circle", value: "updates") { updates }
         }
-        .frame(width: 520)
+        .frame(width: 580, height: 560)
         .scenePadding()
     }
 
@@ -48,18 +56,30 @@ struct SettingsView: View {
     private var general: some View {
         Form {
             Toggle("Open Saetta at login", isOn: Binding(get: { app.launchAtLogin }, set: { app.launchAtLogin = $0 }))
-            Toggle("Stop the server when Saetta quits", isOn: $stopServerOnQuit)
-            Picker("Terminal for agents", selection: $terminalApp) {
-                ForEach(TerminalLauncher.available(), id: \.self) { Text($0).tag($0) }
+            SwiftUI.Section("Quitting") {
+                Toggle("Stop the server when Saetta quits", isOn: $stopServerOnQuit)
+                Toggle("Ask before quitting while an agent is working", isOn: $confirmQuit)
             }
-            LabeledContent("saetta binary", value: CLI.binary?.path ?? "not found")
-                .textSelection(.enabled)
+            SwiftUI.Section("Agents in your terminal") {
+                Picker("Open them in", selection: $terminalApp) {
+                    ForEach(TerminalLauncher.available(), id: \.self) { Text($0).tag($0) }
+                }
+                LabeledContent("Command", value: CLI.commandName)
+                    .textSelection(.enabled)
+                LabeledContent("saetta binary", value: CLI.binary?.path ?? "not found")
+                    .textSelection(.enabled)
+            }
+            SwiftUI.Section("Dock") {
+                Toggle("Count sessions that finished while you were away", isOn: $dockBadge)
+                    .onChange(of: dockBadge) { _, _ in let u = app.unseen; app.unseen = u }
+            }
         }
         .formStyle(.grouped)
     }
 
     private var updates: some View {
         Form {
+            Toggle("Check for updates when Saetta opens", isOn: $autoCheck)
             LabeledContent("This version", value: app.updater.current)
             if let l = app.updater.latest { LabeledContent("Latest release", value: l) }
             HStack {
@@ -71,6 +91,173 @@ struct SettingsView: View {
                 }
             }
             if let m = app.updater.message { Text(m).foregroundStyle(.secondary) }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+/// Defaults for each agent: what Orca and Deckard call default arguments, plus the choices the
+/// start panel presets (Saetta Code's trust, Claude Code's permission mode).
+struct AgentSettings: View {
+    @AppStorage("lastAgent") private var lastAgent = AgentKind.code.rawValue
+    @AppStorage(Prefs.trustByDefault) private var trust = false
+    @AppStorage("claudePermissionMode") private var claudeMode = "default"
+    @State private var installed: [AgentKind: Bool] = [:]
+
+    var body: some View {
+        Form {
+            SwiftUI.Section {
+                Picker("Start panel opens on", selection: $lastAgent) {
+                    ForEach(AgentKind.allCases) { Text($0.title).tag($0.rawValue) }
+                }
+            } footer: {
+                Text("It then remembers the agent you started last.").font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(AgentKind.allCases) { k in
+                SwiftUI.Section {
+                    ArgsField(kind: k)
+                    if k == .code {
+                        Toggle("Trust new projects (load AGENTS.md, skills, MCP servers)", isOn: $trust)
+                    }
+                    if k == .claude {
+                        Picker("Tools that need approval, in the window", selection: $claudeMode) {
+                            Text("Refuse").tag("default")
+                            Text("Allow file edits").tag("acceptEdits")
+                            Text("Allow all").tag("bypassPermissions")
+                        }
+                        .help("The window cannot ask, as the terminal does: Claude Code's --permission-mode")
+                    }
+                } header: {
+                    HStack {
+                        Label(k.title, systemImage: k.symbol)
+                        Spacer()
+                        if installed[k] == false {
+                            Text("not installed").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .task {
+            for k in AgentKind.allCases { installed[k] = k.installed }
+        }
+    }
+}
+
+/// One agent's default arguments, with the command they make.
+struct ArgsField: View {
+    let kind: AgentKind
+    @AppStorage private var text: String
+
+    init(kind: AgentKind) {
+        self.kind = kind
+        _text = AppStorage(wrappedValue: "", Prefs.argsKey(kind))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            LabeledContent("Default arguments") {
+                TextField("Default arguments", text: $text, prompt: Text(placeholder))
+                    .labelsHidden()
+                    .font(.body.monospaced())
+                    .multilineTextAlignment(.trailing)
+            }
+            Text(kind.cliCommand + (Prefs.split(text).isEmpty ? "" : " -- " + Prefs.split(text).map(AgentSession.shellQuote).joined(separator: " ")))
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .lineLimit(2)
+        }
+    }
+
+    private var placeholder: String {
+        switch kind {
+        case .code: "--thinking high"
+        case .pi: "--thinking medium"
+        case .claude: "--add-dir ../shared"
+        case .opencode: "--print-logs"
+        }
+    }
+}
+
+/// How the chat reads: size, width, and what is folded.
+struct ChatSettings: View {
+    @AppStorage(Prefs.chatTextSize) private var size = "default"
+    @AppStorage(Prefs.chatWidth) private var width = "default"
+    @AppStorage(Prefs.toolRuns) private var toolRuns = "auto"
+    @AppStorage(Prefs.thinkingOpen) private var thinkingOpen = false
+    @AppStorage(Prefs.followOutput) private var followOutput = true
+
+    var body: some View {
+        Form {
+            SwiftUI.Section("Text") {
+                Picker("Size", selection: $size) {
+                    Text("Small").tag("small")
+                    Text("Default").tag("default")
+                    Text("Large").tag("large")
+                }
+                .pickerStyle(.segmented)
+                Picker("Width", selection: $width) {
+                    Text("Narrow").tag("narrow")
+                    Text("Default").tag("default")
+                    Text("Full window").tag("full")
+                }
+                .pickerStyle(.segmented)
+            }
+            SwiftUI.Section("Agent's work") {
+                Picker("Tool calls", selection: $toolRuns) {
+                    Text("Open while they run, then folded").tag("auto")
+                    Text("Always folded").tag("folded")
+                    Text("Always open").tag("open")
+                }
+                Toggle("Show thinking open", isOn: $thinkingOpen)
+                Toggle("Scroll to the latest output", isOn: $followOutput)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+/// When Saetta tells you about a session, and how.
+struct NotificationSettings: View {
+    @AppStorage(Prefs.notifyTurn) private var turn = true
+    @AppStorage(Prefs.notifyExit) private var exit = true
+    @AppStorage(Prefs.notifyOnlyAway) private var onlyAway = true
+    @AppStorage(Prefs.notifySound) private var sound = "Default"
+
+    var body: some View {
+        Form {
+            SwiftUI.Section("Notify me when") {
+                Toggle("An agent finishes its turn", isOn: $turn)
+                Toggle("A session ends", isOn: $exit)
+                Toggle("Only when I am not looking at that session", isOn: $onlyAway)
+            }
+            SwiftUI.Section {
+                Picker("Sound", selection: $sound) {
+                    Text("Default").tag("Default")
+                    Text("None").tag("None")
+                    Divider()
+                    ForEach(Prefs.systemSounds, id: \.self) { Text($0).tag($0) }
+                }
+                .onChange(of: sound) { _, s in
+                    if s != "None" && s != "Default" { NSSound(named: s)?.play() }
+                }
+                HStack {
+                    Button("Send a Test Notification") {
+                        let c = UNMutableNotificationContent()
+                        c.title = "Saetta"
+                        c.body = "This is how an agent tells you it is done."
+                        AppModel.notify(c, id: "test")
+                    }
+                    Spacer()
+                    Button("Open System Settings") {
+                        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!)
+                    }
+                }
+            } footer: {
+                Text("Banners and alert style are set in System Settings, Notifications.").font(.caption).foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
     }

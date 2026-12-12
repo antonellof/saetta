@@ -39,16 +39,31 @@ Claude Code in the window runs in its print mode, which cannot ask permission qu
 
 ## Settings
 
-| setting | what it sets |
-|---|---|
-| Port | the server's port (8080) |
-| Context | `SAETTA_CTX`; default: what `saetta start` asks for with the pack |
-| Conversations kept | `SAETTA_CONVERSATIONS` (4, up to 8): sessions beyond it read their whole prompt again on each turn |
-| Batched decoding | `SAETTA_BATCH` |
-| DSpark drafter | `--dspark` (Inkling 2 Mini) |
-| Open Saetta at login | a login item |
-| Stop the server when Saetta quits | off by default: the server is shared with the terminal |
-| Terminal for agents | Terminal, iTerm or Ghostty |
+Settings (⌘,) has six panes.
+
+| pane | setting | what it does |
+|---|---|---|
+| General | Open Saetta at login | a login item |
+| | Stop the server when Saetta quits | off by default: the server is shared with the terminal |
+| | Ask before quitting while an agent is working | on by default; the alert's "Don't ask again" turns it off |
+| | Open them in | the terminal for agents you run there: Terminal, iTerm or Ghostty |
+| | Dock badge | counts sessions that finished while you were away; looking at the session clears it |
+| Agents | Start panel opens on | the agent the start panel shows first (it then remembers the last one) |
+| | Default arguments, per agent | added to every start of that agent, in the window and in the terminal command, e.g. `--thinking high` for Saetta Code; quoted as in a shell |
+| | Trust new projects (Saetta Code) | presets `--approve`: load the project's AGENTS.md, skills and MCP servers |
+| | Tools that need approval (Claude Code) | Refuse, Allow file edits or Allow all: `--permission-mode` for sessions in the window, which cannot ask |
+| Chat | Size, Width | the conversation's text size and column width |
+| | Tool calls | open while they run then folded, always folded, or always open |
+| | Show thinking open, Scroll to the latest output | |
+| Notifications | An agent finishes its turn, A session ends | each can be turned off |
+| | Only when I am not looking at that session | on by default |
+| | Sound | Default, None or a system sound; Send a Test Notification shows one |
+| Server | Port | the server's port (8080) |
+| | Context | `SAETTA_CTX`; default: what `saetta start` asks for with the pack |
+| | Conversations kept | `SAETTA_CONVERSATIONS` (4, up to 8): sessions beyond it read their whole prompt again on each turn |
+| | Batched decoding | `SAETTA_BATCH` |
+| | DSpark drafter | `--dspark` (Inkling 2 Mini) |
+| Updates | Check for updates when Saetta opens | on by default; a newer release posts a notification |
 
 Changes to the server's settings apply the next time it starts. The server listens on 127.0.0.1 only.
 

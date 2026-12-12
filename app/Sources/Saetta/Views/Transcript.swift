@@ -132,12 +132,13 @@ struct ToolInfo {
 struct ActivityGroup: View {
     let tools: [TranscriptItem]
     @State private var open: Bool?
+    @AppStorage(Prefs.toolRuns) private var toolRuns = "auto"
 
     private var running: Bool { tools.contains { if case .tool(_, _, _, _, true) = $0.kind { true } else { false } } }
     private var failed: Int { tools.filter { if case .tool(_, _, _, true, false) = $0.kind { true } else { false } }.count }
 
     var body: some View {
-        let isOpen = open ?? (running || tools.count == 1 && hasDiff)
+        let isOpen = open ?? (toolRuns == "open" || toolRuns == "auto" && (running || tools.count == 1 && hasDiff))
         VStack(alignment: .leading, spacing: 2) {
             if tools.count > 1 {
                 Button {
@@ -145,7 +146,7 @@ struct ActivityGroup: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.semibold))
+                            .chatFont(10, .semibold)
                             .rotationEffect(.degrees(isOpen ? 90 : 0))
                             .foregroundStyle(.tertiary)
                         Text(summary).foregroundStyle(.secondary)
@@ -154,13 +155,13 @@ struct ActivityGroup: View {
                         }
                         if running { ProgressView().controlSize(.mini) }
                     }
-                    .font(.callout)
+                    .chatFont(12)
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
                 if isOpen {
                     VStack(alignment: .leading, spacing: 2) {
-                        ForEach(tools) { ToolRow(item: $0) }
+                        ForEach(tools) { ToolRow(item: $0, startOpen: toolRuns == "open") }
                     }
                     .padding(.leading, 14)
                     .overlay(alignment: .leading) {
@@ -168,7 +169,7 @@ struct ActivityGroup: View {
                     }
                 }
             } else {
-                ToolRow(item: tools[0], startOpen: hasDiff)
+                ToolRow(item: tools[0], startOpen: toolRuns == "open" || toolRuns == "auto" && hasDiff)
             }
         }
     }
@@ -228,7 +229,7 @@ struct ToolRow: View {
                         .frame(width: 16)
                         Text(info.verb(running: running)).foregroundStyle(.secondary)
                         if info.kind == .shell {
-                            Text(info.subject).font(.callout.monospaced()).lineLimit(1).truncationMode(.tail)
+                            Text(info.subject).chatFont(12, design: .monospaced).lineLimit(1).truncationMode(.tail)
                         } else {
                             Text(info.subject).lineLimit(1).truncationMode(.middle)
                         }
@@ -237,7 +238,7 @@ struct ToolRow: View {
                         }
                         Spacer(minLength: 0)
                     }
-                    .font(.callout)
+                    .chatFont(12)
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
@@ -302,7 +303,7 @@ struct DiffStat: View {
                 }
             }
         }
-        .font(.caption.monospacedDigit().weight(.medium))
+        .chatFont(10, .medium).monospacedDigit()
     }
 }
 
@@ -331,7 +332,7 @@ struct DiffView: View {
             }
             if parsed.lines.count > maxLines {
                 Text("\(parsed.lines.count - maxLines) more lines not shown")
-                    .font(.caption).foregroundStyle(.secondary).padding(8)
+                    .chatFont(10).foregroundStyle(.secondary).padding(8)
             }
         }
         .textSelection(.enabled)
@@ -352,14 +353,14 @@ private struct DiffLineView: View {
         switch line.kind {
         case .hunk:
             Text(hunkLabel)
-                .font(.system(size: 11, design: .monospaced))
+                .chatFont(11, design: .monospaced)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 3)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color.gitRenamed.opacity(0.10))
         case .note:
-            Text(line.text).font(.caption.italic()).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.vertical, 2)
+            Text(line.text).chatFont(10).italic().foregroundStyle(.secondary).padding(.horizontal, 10).padding(.vertical, 2)
         default:
             HStack(alignment: .top, spacing: 0) {
                 if numbered {
@@ -374,7 +375,7 @@ private struct DiffLineView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.trailing, 8)
             }
-            .font(.system(size: 11.5, design: .monospaced))
+            .chatFont(11.5, design: .monospaced)
             .padding(.vertical, 0.5)
             .background(rowBackground)
         }
@@ -443,7 +444,7 @@ struct TerminalBox: View {
                 Text("exit \(exitCode)").foregroundStyle(Color(red: 1, green: 0.55, blue: 0.5))
             }
         }
-        .font(.system(size: 11.5, design: .monospaced))
+        .chatFont(11.5, design: .monospaced)
         .textSelection(.enabled)
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -456,6 +457,7 @@ struct TerminalBox: View {
 /// Agent text as blocks: headings, lists, quotes, paragraphs with inline markdown, and fenced
 /// code with its language and a copy button.
 struct MarkdownText: View {
+    @Environment(\.chatScale) private var scale
     let text: String
 
     enum Block: Hashable {
@@ -481,7 +483,7 @@ struct MarkdownText: View {
         switch b {
         case .code(let lang, let body): CodeBlock(lang: lang, code: body)
         case .heading(let level, let t):
-            Text(inline(t)).font(level == 1 ? .title3.bold() : level == 2 ? .headline : .subheadline.bold()).padding(.top, 4)
+            Text(inline(t)).chatFont(level == 1 ? 15 : level == 2 ? 13 : 11.5, .bold).padding(.top, 4)
         case .bullet(let indent, let marker, let t):
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(marker).foregroundStyle(.secondary).monospacedDigit()
@@ -500,7 +502,7 @@ struct MarkdownText: View {
     private func inline(_ s: String) -> AttributedString {
         var a = (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
         for run in a.runs where run.inlinePresentationIntent?.contains(.code) == true {
-            a[run.range].font = .system(.body, design: .monospaced)
+            a[run.range].font = .system(size: 12 * scale, design: .monospaced)
             a[run.range].backgroundColor = Color.secondary.opacity(0.12)
         }
         return a
@@ -552,7 +554,7 @@ struct CodeBlock: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(lang.isEmpty ? "code" : lang).font(.caption).foregroundStyle(.secondary)
+                Text(lang.isEmpty ? "code" : lang).chatFont(10).foregroundStyle(.secondary)
                 Spacer()
                 Button {
                     NSPasteboard.general.clearContents()
@@ -560,7 +562,7 @@ struct CodeBlock: View {
                     copied = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
                 } label: {
-                    Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc").font(.caption)
+                    Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc").chatFont(10)
                 }
                 .buttonStyle(.borderless)
             }
@@ -568,7 +570,7 @@ struct CodeBlock: View {
             .padding(.vertical, 5)
             Divider()
             ScrollView(.horizontal) {
-                Text(code).font(.system(size: 12, design: .monospaced)).padding(10).textSelection(.enabled)
+                Text(code).chatFont(12, design: .monospaced).padding(10).textSelection(.enabled)
             }
         }
         .background(.background.secondary, in: .rect(cornerRadius: 8))
@@ -581,7 +583,7 @@ struct CodeBlock: View {
 struct ThinkingRow: View {
     let item: TranscriptItem
     let text: String
-    @State private var open = false
+    @State private var open = UserDefaults.standard.bool(forKey: Prefs.thinkingOpen)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -590,7 +592,7 @@ struct ThinkingRow: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "chevron.right")
-                        .font(.caption2.weight(.semibold))
+                        .chatFont(10, .semibold)
                         .rotationEffect(.degrees(open ? 90 : 0))
                         .foregroundStyle(.tertiary)
                     if let s = item.seconds {
@@ -600,18 +602,36 @@ struct ThinkingRow: View {
                             .phaseAnimator([0.45, 1.0]) { v, p in v.opacity(p) } animation: { _ in .easeInOut(duration: 0.9) }
                     }
                 }
-                .font(.callout)
+                .chatFont(12)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
             if open {
                 Text(text)
-                    .font(.callout)
+                    .chatFont(12)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
                     .padding(.leading, 14)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+    }
+}
+
+extension EnvironmentValues {
+    /// The chat's text scale from Settings, Chat, Size (macOS has no Dynamic Type to do it).
+    @Entry var chatScale: CGFloat = 1
+}
+
+private struct ChatFont: ViewModifier {
+    @Environment(\.chatScale) private var k
+    let size: CGFloat, weight: Font.Weight, design: Font.Design
+    func body(content: Content) -> some View { content.font(.system(size: size * k, weight: weight, design: design)) }
+}
+
+extension View {
+    /// A font of `size` points at the default scale, scaled with the chat's text size.
+    func chatFont(_ size: CGFloat, _ weight: Font.Weight = .regular, design: Font.Design = .default) -> some View {
+        modifier(ChatFont(size: size, weight: weight, design: design))
     }
 }

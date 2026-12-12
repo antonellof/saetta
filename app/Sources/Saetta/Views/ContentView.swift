@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         @Bindable var app = app
@@ -32,6 +33,13 @@ struct ContentView: View {
             }
         } detail: {
             detail
+        }
+        .task {
+            // development: SAETTA_APP_SETTINGS=<pane> opens Settings on that pane
+            if let pane = ProcessInfo.processInfo.environment["SAETTA_APP_SETTINGS"] {
+                UserDefaults.standard.set(pane, forKey: "settingsPane")
+                openSettings()
+            }
         }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -67,11 +75,18 @@ struct ContentView: View {
 }
 
 struct SessionRow: View {
+    @Environment(AppModel.self) private var app
     let session: AgentSession
     var body: some View {
         Label {
             VStack(alignment: .leading, spacing: 1) {
-                Text(session.title).lineLimit(1)
+                HStack(spacing: 5) {
+                    Text(session.title).lineLimit(1)
+                    if app.unseen.contains(session.id) {
+                        Circle().fill(.tint).frame(width: 7, height: 7)
+                            .accessibilityLabel("New since you last looked")
+                    }
+                }
                 Text(session.kind.title + " · " + session.state.label)
                     .font(.caption)
                     .foregroundStyle(.secondary)

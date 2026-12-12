@@ -11,6 +11,12 @@ struct SessionView: View {
     @State private var changes: GitChanges
     @AppStorage("showChanges") private var showChanges = true
     @State private var showDetails = false
+    @AppStorage(Prefs.chatWidth) private var width = "default"
+    @AppStorage(Prefs.chatTextSize) private var size = "default"
+    @AppStorage(Prefs.followOutput) private var followOutput = true
+
+    private var chatWidth: CGFloat { width == "narrow" ? 680 : width == "full" ? .infinity : 820 }
+    private var textScale: CGFloat { size == "small" ? 0.9 : size == "large" ? 1.2 : 1 }
 
     init(session: AgentSession) {
         self.session = session
@@ -33,14 +39,17 @@ struct SessionView: View {
                 .padding(.horizontal, 28)
                 .padding(.top, 18)
                 .padding(.bottom, 8)
-                .frame(maxWidth: 820, alignment: .leading)
+                .frame(maxWidth: chatWidth, alignment: .leading)
                 .frame(maxWidth: .infinity)
+                .environment(\.chatScale, textScale)
+                .font(.system(size: 13 * textScale))
             }
-            .defaultScrollAnchor(.bottom)
+            .defaultScrollAnchor(followOutput ? .bottom : .top)
             .onChange(of: session.items.count) { _, _ in
+                guard followOutput else { return }
                 withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo("end", anchor: .bottom) }
             }
-            .onChange(of: session.items.last) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
+            .onChange(of: session.items.last) { _, _ in if followOutput { proxy.scrollTo("end", anchor: .bottom) } }
             .safeAreaInset(edge: .bottom) {
                 if session.isRunning {
                     Composer(session: session)
@@ -137,8 +146,8 @@ struct ItemView: View {
         case .shell(let cmd, let out, let code, let running):
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark").font(.caption.weight(.bold)).foregroundStyle(.orange)
-                    Text("Shell command").font(.callout).foregroundStyle(.secondary)
+                    Image(systemName: "exclamationmark").chatFont(10, .bold).foregroundStyle(.orange)
+                    Text("Shell command").chatFont(12).foregroundStyle(.secondary)
                     if running { ProgressView().controlSize(.mini) }
                 }
                 TerminalBox(command: cmd, text: out, isError: (code ?? 0) != 0, exitCode: code)
@@ -146,12 +155,12 @@ struct ItemView: View {
         case .turnEnd(let s):
             HStack(spacing: 8) {
                 Rectangle().fill(.quaternary).frame(height: 1)
-                Text("Worked for \(Fmt.duration(s))").font(.caption).foregroundStyle(.tertiary).fixedSize()
+                Text("Worked for \(Fmt.duration(s))").chatFont(10).foregroundStyle(.tertiary).fixedSize()
                 Rectangle().fill(.quaternary).frame(height: 1)
             }
             .padding(.vertical, 2)
         case .notice(let t):
-            Label(t, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary)
+            Label(t, systemImage: "info.circle").chatFont(12).foregroundStyle(.secondary)
         case .error(let t):
             Label {
                 Text(t).textSelection(.enabled)
@@ -177,9 +186,9 @@ private struct WorkingLine: View {
                 if let t = session.turnStarted {
                     Text(Fmt.duration(ctx.date.timeIntervalSince(t))).foregroundStyle(.tertiary).monospacedDigit()
                 }
-                Text("esc to stop").font(.caption).foregroundStyle(.tertiary)
+                Text("esc to stop").chatFont(10).foregroundStyle(.tertiary)
             }
-            .font(.callout)
+            .chatFont(12)
         }
     }
 }

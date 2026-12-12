@@ -95,4 +95,25 @@ import Testing
         #expect(d.lines.filter { $0.kind == .context }.map(\.new) == [1, 7])
     }
 
+    // Changed on one side, deleted on the other: git gives no combined diff; the entry says who
+    // did what and shows the copy left in the folder.
+    @Test func modifyDeleteConflict() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "saetta-git-\(UUID().uuidString.prefix(6))")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func sh(_ a: [String]) { _ = GitChanges.git(dir, ["-c", "user.name=t", "-c", "user.email=t@t"] + a) }
+        sh(["init", "-q", "-b", "main"])
+        try "a\nb\n".write(to: dir.appending(path: "m.txt"), atomically: true, encoding: .utf8)
+        sh(["add", "."]); sh(["commit", "-qm", "base"])
+        sh(["checkout", "-qb", "other"]); sh(["rm", "-q", "m.txt"]); sh(["commit", "-qm", "delete"])
+        sh(["checkout", "-q", "main"])
+        try "a\nB\nc\n".write(to: dir.appending(path: "m.txt"), atomically: true, encoding: .utf8)
+        sh(["commit", "-qam", "change"])
+        sh(["merge", "-q", "other"])
+        let g = GitChanges(folder: dir)
+        await g.refresh()
+        let m = try #require(g.files.first { $0.path == "m.txt" })
+        #expect(m.group == .conflicted && m.note == "changed by you, deleted by them" && m.added == 3)
+    }
+
 }

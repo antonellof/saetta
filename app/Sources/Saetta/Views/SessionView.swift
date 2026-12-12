@@ -784,6 +784,7 @@ struct ChangesPane: View {
                     VStack(alignment: .leading, spacing: 0) {
                         Text(f.path).font(.callout.monospaced()).lineLimit(1).truncationMode(.head)
                         if let o = f.oldPath { Text("renamed from \(o)").font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                        if let n = f.note { Text(n).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
                     }
                     Spacer(minLength: 6)
                     DiffStat(added: f.added, removed: f.removed, bar: false)

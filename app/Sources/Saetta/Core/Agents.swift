@@ -267,6 +267,7 @@ final class AgentSession: Identifiable {
             let code = proc.terminationStatus
             Task { @MainActor in
                 guard let self else { return }
+                self.cancelApprovals() // nobody is left to answer
                 self.state = .exited(code)
                 if code != 0 {
                     let tail = self.log.split(separator: "\n").suffix(3).joined(separator: "\n")
@@ -338,7 +339,10 @@ final class AgentSession: Identifiable {
     func abort() {
         switch kind {
         case .code, .pi: request(["type": "abort"])
-        case .claude: write(["type": "control_request", "request_id": "app_\(nextID)", "request": ["subtype": "interrupt"]]); nextID += 1
+        case .claude:
+            // stopping denies what is still asked, so nothing waits on this window
+            for it in items { if case .approval(let a) = it.kind, a.decision == nil { answer(a.requestID, .cancelled) } }
+            write(["type": "control_request", "request_id": "app_\(nextID)", "request": ["subtype": "interrupt"]]); nextID += 1
         case .opencode: break
         }
     }
@@ -649,11 +653,10 @@ final class AgentSession: Identifiable {
         return out
     }
 
-    /// Claude Code's stream-json events.
     /// Answers an approval: allow once, allow for the rest of the session (Claude Code's suggested
     /// rules at session scope), or deny.
     func answer(_ requestID: String, _ d: TranscriptItem.Approval.Decision) {
-        guard let i = items.lastIndex(where: { if case .approval(let a) = $0.kind { a.requestID == requestID && a.decision == nil } else { false } }),
+        guard isRunning || process == nil, let i = items.lastIndex(where: { if case .approval(let a) = $0.kind { a.requestID == requestID && a.decision == nil } else { false } }),
               case .approval(var a) = items[i].kind else { return }
         var r: [String: Any]
         switch d {
@@ -683,7 +686,8 @@ final class AgentSession: Identifiable {
     }
 
     private func claudeControl(_ e: [String: Any]) {
-        guard let id = e["request_id"] as? String, let r = e["request"] as? [String: Any] else { return }
+        guard let id = e["request_id"] as? String else { return }
+        let r = e["request"] as? [String: Any] ?? [:]
         guard r["subtype"] as? String == "can_use_tool", let tool = r["tool_name"] as? String else {
             // a request this window does not handle: say so, so Claude Code does not wait on it
             write(["type": "control_response", "response": ["subtype": "error", "request_id": id, "error": "Not supported by Saetta.app"]])
@@ -708,6 +712,7 @@ final class AgentSession: Identifiable {
         onNeedsYou?(self)
     }
 
+    /// Claude Code's stream-json events.
     private func claudeEvent(_ e: [String: Any]) {
         let type = e["type"] as? String ?? ""
         switch type {
@@ -795,7 +800,7 @@ final class AgentSession: Identifiable {
                 let msg = (e["result"] as? String) ?? (e["subtype"] as? String) ?? "error"
                 items.append(TranscriptItem(.error(msg)))
             }
-            cancelApprovals()
+            // open cards stay: a background agent's request can outlive the main turn's result
             state = .idle
             onTurnEnd?(self)
         default: break

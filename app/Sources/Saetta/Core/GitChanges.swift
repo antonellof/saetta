@@ -13,6 +13,8 @@ final class GitChanges {
         let path: String
         let oldPath: String?
         let code: Character // M A D R C U ? (the side that changed)
+        /// For a conflict git has no combined diff for: which side did what.
+        var note: String?
         let group: Group
         var added: Int
         var removed: Int
@@ -138,9 +140,28 @@ final class GitChanges {
             }
             // unmerged (DD AU UD UA DU AA UU): one entry, with git's combined diff of both sides
             if x == "U" || y == "U" || (x == "A" && y == "A") || (x == "D" && y == "D") {
-                let d = git(dir, ["diff", "--", path]).out
+                var d = git(dir, ["diff", "--", path]).out
+                var note: String?
+                if !d.contains("@@@") {
+                    // modify/delete and add/add-by-one-side: git has no combined diff, only
+                    // "* Unmerged path"; show who did what and the copy left in the folder
+                    note = switch (x, y) {
+                    case ("D", "U"): "deleted by you, changed by them"
+                    case ("U", "D"): "changed by you, deleted by them"
+                    case ("A", "U"): "added by you"
+                    case ("U", "A"): "added by them"
+                    case ("D", "D"): "deleted on both sides"
+                    default: "unmerged"
+                    }
+                    let text = (try? String(contentsOf: dir.appending(path: path), encoding: .utf8)) ?? ""
+                    let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+                    let n = text.hasSuffix("\n") ? lines.count - 1 : lines.count
+                    d = n <= 0 ? "" : "@@ -0,0 +1,\(n) @@\n" + lines.prefix(n).prefix(3000).map { "+" + $0 }.joined(separator: "\n")
+                }
                 let u = UnifiedDiff(d)
-                s.files.append(File(path: path, oldPath: nil, code: "U", group: .conflicted, added: u.added, removed: u.removed))
+                var f = File(path: path, oldPath: nil, code: "U", group: .conflicted, added: u.added, removed: u.removed)
+                f.note = note
+                s.files.append(f)
                 s.diffs["\(File.Group.conflicted.rawValue):\(path)"] = d
                 continue
             }

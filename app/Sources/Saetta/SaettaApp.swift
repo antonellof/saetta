@@ -46,6 +46,8 @@ struct SaettaApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         UNUserNotificationCenter.current().delegate = self
+        // a write to an agent that just exited fails with EPIPE instead of killing the app
+        signal(SIGPIPE, SIG_IGN)
     }
 
     /// Banners show while Saetta is in front too: Settings decides when to post them.

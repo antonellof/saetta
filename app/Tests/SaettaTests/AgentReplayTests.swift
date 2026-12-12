@@ -241,8 +241,16 @@ import Testing
         #expect(s.pendingApproval == nil)
         s.ingest(Data(#"{"type":"control_request","request_id":"r2","request":{"subtype":"hook_callback"}}"#.utf8) + [0x0A])
         #expect((s.written.last?["response"] as? [String: Any])?["subtype"] as? String == "error")
+        // the main turn's result leaves the card open: a background agent can still be waiting
         let t = session()
         t.ingest(Data(#"{"type":"result","subtype":"success","is_error":false,"result":""}"#.utf8) + [0x0A])
+        #expect(t.pendingApproval != nil)
+        // stopping denies it
+        t.abort()
         #expect(t.pendingApproval == nil)
+        #expect(t.written.contains { (($0["response"] as? [String: Any])?["response"] as? [String: Any])?["behavior"] as? String == "deny" })
+        // a request with no body still gets a reply
+        s.ingest(Data(#"{"type":"control_request","request_id":"r3"}"#.utf8) + [0x0A])
+        #expect((s.written.last?["response"] as? [String: Any])?["request_id"] as? String == "r3")
     }
 }

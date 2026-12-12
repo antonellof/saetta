@@ -27,3 +27,4 @@
 {"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 0, "delta": "- replaced **alpha** with **gamma**\n- the second line is unchanged"}}
 {"type": "message_end", "message": {"role": "assistant", "usage": {"totalTokens": 5480}}}
 {"type": "agent_settled"}
+{"type":"response","command":"get_session_stats","success":true,"data":{"userMessages":1,"assistantMessages":4,"toolCalls":3,"toolResults":3,"totalMessages":8,"tokens":{"input":5480,"output":212,"cacheRead":15900,"cacheWrite":0,"total":21592},"cost":0,"contextUsage":{"tokens":5480,"contextWindow":1048576,"percent":0.52}}}

@@ -276,6 +276,7 @@ struct Composer: View {
     @State private var history: [String] = []
     @State private var historyIndex: Int?
     @State private var confirmPack: ModelList.Model?
+    @State private var showContext = ProcessInfo.processInfo.environment["SAETTA_APP_SHOW"] == "context" // development
     @FocusState private var focused: Bool
 
     private var isShell: Bool { session.canSteer && draft.hasPrefix("!") }
@@ -386,8 +387,16 @@ struct Composer: View {
             .fixedSize()
             .help("Thinking effort")
         }
-        if let t = session.contextTokens {
-            ContextMeter(used: t, window: session.contextWindow)
+        Button {
+            session.refreshStats()
+            showContext.toggle()
+        } label: {
+            ContextMeter(used: session.contextTokens ?? 0, window: session.contextWindow)
+        }
+        .buttonStyle(.borderless)
+        .help("Context details")
+        .popover(isPresented: $showContext, arrowEdge: .top) {
+            ContextDetails(session: session)
         }
     }
 
@@ -526,6 +535,95 @@ struct ContextMeter: View {
         .font(.caption)
         .foregroundStyle(.secondary)
         .help("Context used by the conversation")
+    }
+}
+
+/// The context in detail, as `/context` and `/session` show it in the terminal: how full the
+/// window is, what is in the conversation, the tokens of the session, and the server's share.
+struct ContextDetails: View {
+    @Environment(AppModel.self) private var app
+    let session: AgentSession
+
+    var body: some View {
+        let st = session.stats
+        let used = st.contextTokens.map { Int($0) } ?? session.contextTokens ?? 0
+        let window = session.contextWindow
+        let frac = window.map { min(1, Double(used) / Double(max($0, 1))) } ?? 0
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Context").font(.headline)
+                    Spacer()
+                    Text(window.map { _ in String(format: "%.1f%%", frac * 100) } ?? "").font(.headline.monospacedDigit())
+                        .foregroundStyle(frac > 0.85 ? .orange : .primary)
+                }
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(.quaternary)
+                        Capsule().fill(frac > 0.85 ? Color.orange : Color.accentColor).frame(width: max(4, g.size.width * frac))
+                    }
+                }
+                .frame(height: 8)
+                HStack {
+                    Text("\(Fmt.tokens(used)) used").monospacedDigit()
+                    Spacer()
+                    if let w = window { Text("\(Fmt.tokens(max(0, w - used))) free of \(Fmt.tokens(w))").monospacedDigit() }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            Divider()
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 5) {
+                section("Conversation")
+                row("Your messages", "\(st.userMessages)")
+                row("Agent replies", "\(st.assistantMessages)")
+                row("Tool calls", "\(st.toolCalls)")
+                section("Tokens this session")
+                row("Prompt, read anew", Fmt.tokens(Int(st.input)))
+                row("Prompt, reused", Fmt.tokens(Int(st.cacheRead)))
+                if st.cacheWrite > 0 { row("Prompt, kept for reuse", Fmt.tokens(Int(st.cacheWrite))) }
+                row("Written by the model", Fmt.tokens(Int(st.output)))
+                if st.cost > 0 { row("Cost", String(format: "$%.4f", st.cost)) }
+                section("Model")
+                row("Model", session.model ?? "?")
+                if let w = window { row("Context window", Fmt.tokens(w)) }
+                if let m = app.server.metrics, app.server.isUp {
+                    section("Server")
+                    row("Largest context", Fmt.tokens(m.ctx))
+                    row("Conversations kept", "\(m.conversations.count) of \(m.convs)")
+                    if let last = m.recent.last, last.prompt > 0 {
+                        row("Last request", "\(Fmt.tokens(last.prompt)) prompt, \(Int(Double(last.reused) / Double(last.prompt) * 100))% reused")
+                    }
+                }
+            }
+            .font(.callout)
+            if session.kind != .claude {
+                Divider()
+                HStack {
+                    Text("Compacting summarizes the conversation so far to free the window.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Compact") { session.compact() }
+                        .disabled(session.state == .working || !session.isRunning)
+                }
+            }
+        }
+        .padding(16)
+        .frame(width: 360)
+    }
+
+    private func section(_ t: String) -> some View {
+        GridRow {
+            Text(t).font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 6)
+                .gridCellColumns(2)
+        }
+    }
+
+    private func row(_ k: String, _ v: String) -> some View {
+        GridRow {
+            Text(k).foregroundStyle(.secondary)
+            Text(v).monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
+        }
     }
 }
 

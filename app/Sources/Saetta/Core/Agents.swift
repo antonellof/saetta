@@ -131,6 +131,16 @@ final class AgentSession: Identifiable {
     /// providers of models.json), from get_available_models.
     struct ModelChoice: Hashable { let provider: String; let id: String; let name: String; let contextWindow: Int? }
     var availableModels: [ModelChoice] = []
+    /// The session's numbers for the context details (get_session_stats for Saetta Code and pi;
+    /// summed from each message's usage for Claude Code).
+    struct Stats: Equatable {
+        var userMessages = 0, assistantMessages = 0, toolCalls = 0
+        var input = 0.0, output = 0.0, cacheRead = 0.0, cacheWrite = 0.0
+        var cost = 0.0
+        var contextTokens: Double?
+        var percent: Double?
+    }
+    var stats = Stats()
     var modelID: String?
     var modelProvider: String?
     /// When the running turn began, for the "Working 12s" line.
@@ -151,6 +161,7 @@ final class AgentSession: Identifiable {
     private var pending: [String: UUID] = [:] // request id -> item (bash)
     private var thinkingItem: UUID?
     private var checkIdle = false
+    private var lastUsageID: String?
     private let resumeRef: String?
 
     /// resume: a session file (Saetta Code, pi) or session id (Claude Code) to continue.
@@ -275,6 +286,7 @@ final class AgentSession: Identifiable {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, isRunning else { return }
         items.append(TranscriptItem(.user(t)))
+        if kind == .claude { stats.userMessages += 1 }
         switch kind {
         case .code, .pi:
             if state == .working { request(["type": "steer", "message": t]) } else { request(["type": "prompt", "message": t]) }
@@ -312,6 +324,9 @@ final class AgentSession: Identifiable {
         guard canSteer, isRunning else { return }
         request(["type": "set_model", "provider": m.provider, "modelId": m.id])
     }
+
+    /// Asks for fresh numbers for the context details (Saetta Code and pi).
+    func refreshStats() { if canSteer && isRunning { request(["type": "get_session_stats"]) } }
 
     func setThinking(_ level: String) {
         guard kind == .code || kind == .pi else { return }
@@ -420,6 +435,24 @@ final class AgentSession: Identifiable {
                 contextWindow = m["contextWindow"] as? Int
                 items.append(TranscriptItem(.notice("Model: \(model ?? "?")")))
                 request(["type": "get_available_thinking_levels"])
+            }
+            if cmd == "get_session_stats", let d = e["data"] as? [String: Any] {
+                var st = Stats()
+                st.userMessages = d["userMessages"] as? Int ?? 0
+                st.assistantMessages = d["assistantMessages"] as? Int ?? 0
+                st.toolCalls = d["toolCalls"] as? Int ?? 0
+                let t = d["tokens"] as? [String: Any]
+                st.input = (t?["input"] as? NSNumber)?.doubleValue ?? 0
+                st.output = (t?["output"] as? NSNumber)?.doubleValue ?? 0
+                st.cacheRead = (t?["cacheRead"] as? NSNumber)?.doubleValue ?? 0
+                st.cacheWrite = (t?["cacheWrite"] as? NSNumber)?.doubleValue ?? 0
+                st.cost = (d["cost"] as? NSNumber)?.doubleValue ?? 0
+                if let u = d["contextUsage"] as? [String: Any] {
+                    st.contextTokens = (u["tokens"] as? NSNumber)?.doubleValue
+                    st.percent = (u["percent"] as? NSNumber)?.doubleValue
+                    if let w = u["contextWindow"] as? Int { contextWindow = w }
+                }
+                stats = st
             }
             if cmd == "get_available_thinking_levels", let d = e["data"] as? [String: Any] {
                 thinkingLevels = d["levels"] as? [String] ?? []
@@ -531,6 +564,7 @@ final class AgentSession: Identifiable {
             // the run is over (agent_end comes before a retry or a compaction that continues it)
             state = .idle
             request(["type": "get_state"])
+            request(["type": "get_session_stats"])
             onTurnEnd?(self)
         default: break
         }
@@ -617,8 +651,16 @@ final class AgentSession: Identifiable {
             // the complete message: tool calls are taken from here (text was streamed)
             guard let m = e["message"] as? [String: Any], let content = m["content"] as? [[String: Any]] else { return }
             if let u = m["usage"] as? [String: Any] {
-                let total = (u["input_tokens"] as? Int ?? 0) + (u["cache_read_input_tokens"] as? Int ?? 0) + (u["cache_creation_input_tokens"] as? Int ?? 0)
+                let inp = u["input_tokens"] as? Int ?? 0, cr = u["cache_read_input_tokens"] as? Int ?? 0, cw = u["cache_creation_input_tokens"] as? Int ?? 0
+                let total = inp + cr + cw
                 if total > 0 { contextTokens = total }
+                if m["id"] as? String != lastUsageID {
+                    lastUsageID = m["id"] as? String
+                    stats.input += Double(inp); stats.cacheRead += Double(cr); stats.cacheWrite += Double(cw)
+                    stats.output += Double(u["output_tokens"] as? Int ?? 0)
+                    stats.assistantMessages += 1
+                }
+                stats.toolCalls = items.filter { if case .tool = $0.kind { true } else { false } }.count
             }
             endThinking()
             for c in content where c["type"] as? String == "tool_use" {

@@ -179,3 +179,14 @@ import Testing
         #expect(items.first?.seconds == -1)
     }
 }
+
+// The context details: get_session_stats (src/code_rpc.c stats_json) fills the session's numbers.
+@MainActor @Suite struct AgentStatsTests {
+    @Test func sessionStats() {
+        let s = AgentSession(replaying: .code)
+        s.ingest(Data(#"{"type":"response","command":"get_session_stats","success":true,"data":{"userMessages":3,"assistantMessages":5,"toolCalls":7,"toolResults":7,"totalMessages":15,"tokens":{"input":1200,"output":340,"cacheRead":50000,"cacheWrite":0,"total":51540},"cost":0,"contextUsage":{"tokens":48200,"contextWindow":1048576,"percent":4.6}}}"#.utf8) + [0x0A])
+        #expect(s.stats.userMessages == 3 && s.stats.toolCalls == 7)
+        #expect(s.stats.cacheRead == 50000 && s.stats.output == 340)
+        #expect(s.stats.contextTokens == 48200 && s.contextWindow == 1_048_576)
+    }
+}

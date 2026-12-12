@@ -16,6 +16,11 @@
       "source": "/install.sh",
       "destination": "https://github.com/antonellof/saetta/releases/latest/download/install.sh",
       "permanent": false
+    },
+    {
+      "source": "/download/mac",
+      "destination": "https://github.com/antonellof/saetta/releases/latest/download/Saetta.dmg",
+      "permanent": false
     }
   ]
 }

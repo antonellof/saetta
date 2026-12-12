@@ -6,7 +6,7 @@
 <p align="center">A coding agent for Apple Silicon Macs with the model inside it: a C port of pi that runs Qwen4-35B-A3B (up to 1M tokens of context), Qwen3.8, Ternary Bonsai 2.5, Inkling 2 Mini, Ornith-1.5 and DeepSeek-V4.1-Flash in its own process, on its own Metal inference engine, without Python, Node or a server. <a href="https://saetta.dev">saetta.dev</a></p>
 
 <p align="center">
-  <a href="#performance"><b>Performance</b></a> · <a href="#start"><b>Start</b></a> · <a href="#models"><b>Models</b></a> · <a href="#the-agent"><b>The agent</b></a> ·
+  <a href="#performance"><b>Performance</b></a> · <a href="#start"><b>Start</b></a> · <a href="#the-mac-app"><b>Mac app</b></a> · <a href="#models"><b>Models</b></a> · <a href="#the-agent"><b>The agent</b></a> ·
   <a href="#other-agents-and-clients">Other agents</a> · <a href="#build-from-source">Build from source</a>
 </p>
 
@@ -37,6 +37,36 @@ By memory it picks `qwen4-35b` (Qwen4-35B-A3B, 32 GB, context up to 1M tokens) f
 <p align="center">
   <img src="docs/assets/tour.gif" width="900" alt="A tour of Saetta: Saetta, the coding agent with the model inside; 1.6 times faster than pi on the same model, 1.8 times faster with the model inside the agent than over HTTP, 3.5 times less memory than mlx-lm; the same agent session against mlx-lm, llama.cpp and Strata, Saetta first in each; /monitor; install in one line">
 </p>
+
+## The Mac app
+
+<p align="center">
+  <img src="web/assets/app/session.webp" width="900" alt="Saetta.app: a Claude Code session on Inkling 2 Mini, running locally, adds a mode function to stats.py; the edit shows as a diff in the conversation, and the Changes panel on the right shows the whole file's diff">
+  <br><sub>Claude Code on Inkling 2 Mini, served on this Mac, in Saetta.app: one turn in 26.6 s, the edit in the conversation and the file's diff in Changes.</sub>
+</p>
+
+Saetta.app puts the engine and your coding agents in one native window. It starts the server and switches its model, downloads packs, shows the monitor, and runs Saetta Code, Claude Code and pi sessions side by side (opencode opens in your terminal). Each session has the project's files and an editor, its Git changes, and the repository's pull requests and issues next to the conversation, and asks before a command or an edit when the agent wants approval. A quick setup on first launch picks the model for this Mac and finds your agents.
+
+```sh
+curl -fsSL https://saetta.dev/install.sh | sh -s -- --app     # the saetta command and Saetta.app
+```
+
+Or [download Saetta.dmg](https://saetta.dev/download/mac). The app carries its own saetta binary and needs macOS 26 or later. The DMG is not notarized yet: the first time, allow it in System Settings, Privacy & Security, Open Anyway (the installer's copy opens directly). More in [Mac app](docs/mac-app.md).
+
+<table>
+  <tr>
+    <td width="50%"><img src="web/assets/app/approval.webp" alt="Approval cards: Claude Code asks to run touch made.txt and to edit a.txt, with Deny, Allow for This Session and Allow"><br><sub><b>Approvals</b> for commands and edits, in the conversation.</sub></td>
+    <td width="50%"><img src="web/assets/app/editor.webp" alt="The editor: Swift source with syntax colors in a tab, the project's file tree on the right"><br><sub><b>Files and an editor</b> that reloads when the agent changes a file.</sub></td>
+  </tr>
+  <tr>
+    <td><img src="web/assets/app/github.webp" alt="The GitHub panel: a pull request with its checks and the files it changes"><br><sub><b>Pull requests and issues</b> through the gh CLI; hand one to the agent.</sub></td>
+    <td><img src="web/assets/app/models.webp" alt="The Models page: downloaded models as cards, the running one marked, with Switch and Make Default"><br><sub><b>Models</b>: what runs, what fits, downloads that resume.</sub></td>
+  </tr>
+  <tr>
+    <td><img src="web/assets/app/monitor.webp" alt="The Monitor page: answer speed, GPU, memory and recent requests"><br><sub><b>Monitor</b>: speed, GPU, memory and every request.</sub></td>
+    <td><img src="web/assets/app/setup.webp" alt="Quick setup: choose a model for this Mac"><br><sub><b>Quick setup</b> on first launch.</sub></td>
+  </tr>
+</table>
 
 ## Performance
 
@@ -180,10 +210,6 @@ saetta code install git:github.com/u/r  # a pi package: skills, prompt templates
 <p align="center"><img src="docs/assets/monitor.png" width="900" alt="saetta monitor: decode and prefill speed over their history, GPU load, GPU and system memory, and tabs for the recent requests, conversations, hardware and log"></p>
 
 Coming next: commands confined to the project by macOS's Seatbelt.
-
-## The Mac app
-
-Saetta.app runs the server, downloads and manages models, shows the monitor, and runs Saetta Code, Claude Code and pi in its window, several at once on the one server (opencode opens in your terminal). First version, built from source with `make app` (needs Xcode); a signed download comes with a later release. See [Mac app](docs/mac-app.md).
 
 ## Other agents and clients
 

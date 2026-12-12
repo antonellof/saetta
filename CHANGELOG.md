@@ -5,6 +5,19 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+## [0.42.0] - 2026-12-12
+
+### Added
+
+- **Saetta.app**, a native Mac app for the engine and your coding agents, as a release download (`Saetta.dmg`) and through the installer: `curl -fsSL https://saetta.dev/install.sh | sh -s -- --app`. It carries its own `saetta` binary. In one window:
+  - the server: start, stop (asking first when agents use it) and switch the model, restarted after a crash;
+  - Models: what runs and what is the default, what fits this Mac, downloads that resume, the conversations saved per model;
+  - Monitor: answer speed, GPU, memory, every request and the conversations the server keeps;
+  - sessions of Saetta Code, Claude Code and pi side by side on the one server (opencode opens in your terminal), with formatted answers, folded tool calls with their diffs and output, approval cards for Claude Code, steering, `!command`, context details and a per-session model menu;
+  - beside each session: the project's files and an editor, the Git changes with diffs, and the repository's pull requests and issues through the GitHub CLI (comment, review, merge, check out, or hand one to the agent);
+  - a quick setup on first launch (model, agents, settings), notifications when a turn ends, and a menu bar item.
+- `install.sh --app` (or `SAETTA_APP=1`) also installs Saetta.app, checked against its SHA-256.
+
 ### Fixed
 
 - A second Saetta Code started with `--lora-modules` (`saetta start code --pack inkling --lora-modules inkling-pi=inkling-pi`) joins a first one that loaded the same adapters, instead of being refused with "one model runs at a time". One that asks for an adapter the first did not load is still refused, and the message now names the adapters the first has.

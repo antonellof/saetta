@@ -383,3 +383,16 @@ td.num { font-family: var(--mono); font-size: 13px; white-space: nowrap; }
   .nav-pages a + a { border-top: 1px solid var(--border); }
 }
 @media (max-width: 360px) { .ver { display: none; } }
+
+/* Saetta.app */
+.app-get { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin: 0 0 10px; }
+.app-get .btn svg { vertical-align: -2px; margin-right: 4px; }
+.app-cmd { flex: 1 1 380px; max-width: 560px; margin: 0; }
+.app-cmd pre { margin: 0; }
+.app-hero { margin: 26px 0 0; border-radius: 14px; padding: clamp(10px, 2.4vw, 28px); background: radial-gradient(120% 90% at 20% 0%, color-mix(in srgb, var(--accent) 30%, transparent), transparent 60%), radial-gradient(90% 80% at 100% 100%, rgba(138, 63, 252, 0.28), transparent 60%), var(--card); border: 1px solid var(--border); }
+.app-hero img { display: block; width: 100%; height: auto; border-radius: 10px; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45); }
+.app-hero figcaption, .app-grid figcaption { font-size: 12.5px; color: var(--muted); margin-top: 10px; line-height: 1.5; }
+.app-grid figcaption b { color: var(--fg); font-weight: 600; }
+.app-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 22px; margin-top: 28px; }
+.app-grid figure { margin: 0; }
+.app-grid img { display: block; width: 100%; height: auto; border-radius: 9px; border: 1px solid var(--border); background: #1e1d22; }

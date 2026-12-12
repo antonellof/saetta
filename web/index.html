@@ -37,7 +37,7 @@
     "description": "Saetta is a local coding agent in C that runs Qwen4, Qwen3.8, Ternary Bonsai 2.5, Inkling 2 Mini, Ornith-1.5 and DeepSeek-V4.1-Flash coding models in its own process on Apple Silicon Macs. Its open-source inference engine, in C and hand-written Metal, also serves Claude Code, pi and opencode.",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "macOS 26 or later, Apple Silicon (M1 or later), 32 GB of memory or more",
-    "softwareVersion": "0.41.10",
+    "softwareVersion": "0.42.0",
     "license": "https://opensource.org/licenses/MIT",
     "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
     "downloadUrl": "https://github.com/antonellof/saetta/releases/latest",
@@ -150,13 +150,14 @@
     <div class="wrap">
       <a class="brand" href="#top">
         <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><path d="M18.5 3 7 18h7.5L12 29l13-16h-7.8z" fill="currentColor"/></svg>
-        Saetta <span class="ver">v0.41.10</span>
+        Saetta <span class="ver">v0.42.0</span>
       </a>
       <nav class="links">
         <button class="icon-btn nav-menu" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav-pages">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
         </button>
         <div class="nav-pages" id="nav-pages">
+        <a href="#app">Mac app</a>
         <a href="#models">Models</a>
         <a href="#features">Agent</a>
         <a href="/docs/">Docs</a>
@@ -178,7 +179,7 @@
     <section class="hero">
       <canvas id="hero-bg" class="hero-bg" aria-hidden="true"></canvas>
       <div class="wrap">
-        <a class="pill" href="/docs/changelog/">New in Saetta 0.34.0: Saetta Code installs pi packages, with their skills, prompt templates, themes and MCP servers <span aria-hidden="true">&rarr;</span></a>
+        <a class="pill" href="#app">New in Saetta 0.42: Saetta.app, the Mac app for your local model and your coding agents <span aria-hidden="true">&rarr;</span></a>
         <h1>Saetta: a local coding agent with built-in inference.</h1>
         <p class="lede">A fully native local coding agent in C, combining an inference engine and agent harness in a single runtime, with no Python, Node or server. A port of pi, built for Apple Silicon (M1 or later with 32 GB of memory or more), running Qwen4-35B-A3B with a context of up to 1M tokens, and Qwen3.8, Ternary Bonsai 2.5, Inkling 2 Mini, Ornith-1.5 and DeepSeek-V4.1-Flash.</p>
         <div class="code hero-cmd install">
@@ -207,7 +208,8 @@ saetta serve coder       <span class="c"># http://127.0.0.1:8080/v1</span></pre>
         </div>
         <p class="hint"><code>saetta start code</code> picks the model that fits this Mac, downloads it and opens the agent on it. <code>saetta start code --pack inkling</code> opens it on a pack you downloaded, and <code>/model</code> switches inside the agent.</p>
         <div class="actions">
-          <a class="btn primary" href="#models">Pick a model <span aria-hidden="true">&rarr;</span></a>
+          <a class="btn primary" href="/download/mac">Download the Mac app <span aria-hidden="true">&darr;</span></a>
+          <a class="btn" href="#models">Pick a model</a>
           <a class="btn" href="#features">What the agent does</a>
           <a class="btn" href="https://github.com/antonellof/saetta">GitHub</a>
         </div>
@@ -239,6 +241,31 @@ saetta serve coder       <span class="c"># http://127.0.0.1:8080/v1</span></pre>
           </button>
           <figcaption>Saetta in 96 seconds: the agent edits a 3D game while it runs, the commands, and the results against pi, mlx-lm, llama.cpp and Strata. <a href="https://youtu.be/8bcoGBmaKYs">Watch on YouTube</a></figcaption>
         </figure>
+      </div>
+    </section>
+
+    <section class="block app" id="app">
+      <div class="wrap">
+        <span class="eyebrow">Mac app</span>
+        <h2>Saetta.app: the model and your agents in one window</h2>
+        <p class="sub">A native SwiftUI app for the same engine. Start the server and pick its model, download packs, watch the monitor, and run Saetta Code, Claude Code, pi and opencode sessions side by side, with their files, their changes and the repository's pull requests next to the conversation. It drives the saetta binary it carries, so there is nothing else to install.</p>
+        <div class="app-get">
+          <a class="btn primary" href="/download/mac"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="currentColor"><path d="M16.4 12.6c0-2.6 2.1-3.8 2.2-3.9-1.2-1.8-3.1-2-3.7-2-1.6-.2-3.1.9-3.9.9s-2-.9-3.4-.9c-1.7 0-3.3 1-4.2 2.6-1.8 3.1-.5 7.7 1.3 10.2.8 1.2 1.8 2.6 3.1 2.5 1.2 0 1.7-.8 3.2-.8s1.9.8 3.2.8 2.2-1.2 3-2.4c.9-1.4 1.3-2.7 1.3-2.8 0 0-2.6-1-2.6-3.9zM13.9 4.9c.7-.8 1.1-1.9 1-3-1 0-2.1.7-2.8 1.5-.6.7-1.2 1.8-1 2.9 1 .1 2.1-.6 2.8-1.4z"/></svg> Download Saetta.app</a>
+          <div class="code app-cmd"><div class="code-head"><span>or with the installer</span><button class="copy" type="button" data-copy="app-cmd" aria-label="Copy" title="Copy"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div><pre id="app-cmd">curl -fsSL https://saetta.dev/install.sh | sh -s -- --app</pre></div>
+        </div>
+        <p class="note">Apple Silicon, macOS 26 or later. The DMG is not notarized yet: the first time, macOS asks you to allow it in System Settings, Privacy &amp; Security, Open Anyway. The installer's copy opens directly.</p>
+        <figure class="app-hero">
+          <img src="/assets/app/session.webp" alt="Saetta.app: a Claude Code session on Inkling 2 Mini, running locally, adds a mode function to stats.py; the edit shows as a diff in the conversation, and the Changes panel on the right shows the whole file's diff" width="1920" height="987" decoding="async">
+          <figcaption>Claude Code on Inkling 2 Mini, served on this Mac: one turn, 26.6 s, with the edit in the conversation and the file's diff in Changes.</figcaption>
+        </figure>
+        <div class="app-grid">
+          <figure><a href="/assets/app/approval.webp"><img src="/assets/app/approval.webp" alt="Approval cards: Claude Code asks to run touch made.txt and to edit a.txt, with Deny, Allow for This Session and Allow" width="1920" height="987" loading="lazy" decoding="async"></a><figcaption><b>Approvals in the conversation.</b> Commands and edits wait for Allow, Allow for This Session or Deny, with the diff of the edit.</figcaption></figure>
+          <figure><a href="/assets/app/editor.webp"><img src="/assets/app/editor.webp" alt="The editor: Swift source with syntax colors in a tab next to main.c and README.md, the project's file tree on the right" width="1920" height="987" loading="lazy" decoding="async"></a><figcaption><b>Files and an editor.</b> The project's tree, quick open with Command-P, tabs that reload when the agent changes a file.</figcaption></figure>
+          <figure><a href="/assets/app/github.webp"><img src="/assets/app/github.webp" alt="The GitHub panel: a pull request with its checks, the files it changes as a diff, and Ask Agent to Review, Check Out and Close" width="1920" height="987" loading="lazy" decoding="async"></a><figcaption><b>Pull requests and issues.</b> Read, comment, review, merge and check out through the gh CLI, or hand a pull request to the agent to review.</figcaption></figure>
+          <figure><a href="/assets/app/models.webp"><img src="/assets/app/models.webp" alt="The Models page: the downloaded models as cards, the running one marked, with Switch and Make Default, and the packs to download" width="1920" height="987" loading="lazy" decoding="async"></a><figcaption><b>Models.</b> What runs now, what fits this Mac, one-click downloads that resume, and the conversations saved per model.</figcaption></figure>
+          <figure><a href="/assets/app/monitor.webp"><img src="/assets/app/monitor.webp" alt="The Monitor page: answer speed, GPU load and memory, the recent requests with prompt, reused tokens, first token time and speed, and the conversations kept" width="1920" height="987" loading="lazy" decoding="async"></a><figcaption><b>Monitor.</b> Speed, GPU and memory live, every request with how much of its prompt came from the cache.</figcaption></figure>
+          <figure><a href="/assets/app/setup.webp"><img src="/assets/app/setup.webp" alt="Quick setup: the Choose a model step lists the recommended model and the ones downloaded, with Use and Download buttons" width="1920" height="987" loading="lazy" decoding="async"></a><figcaption><b>Quick setup.</b> The first launch picks a model for this Mac, finds or installs your agents, and starts the server.</figcaption></figure>
+        </div>
       </div>
     </section>
 

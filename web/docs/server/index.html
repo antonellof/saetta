@@ -46,13 +46,14 @@
     <div class="wrap">
       <a class="brand" href="/">
         <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><path d="M18.5 3 7 18h7.5L12 29l13-16h-7.8z" fill="currentColor"/></svg>
-        Saetta <span class="ver">v0.41.10</span>
+        Saetta <span class="ver">v0.42.0</span>
       </a>
       <nav class="links">
         <button class="icon-btn nav-menu" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav-pages">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
         </button>
         <div class="nav-pages" id="nav-pages">
+        <a href="/#app">Mac app</a>
         <a href="/#models">Models</a>
         <a href="/#features">Agent</a>
         <a href="/docs/" aria-current="page">Docs</a>
@@ -77,7 +78,7 @@
     <aside class="ds" id="ds-nav" aria-label="Documentation">
       <div class="ds-head"><input class="ds-filter" type="search" placeholder="Filter pages" aria-label="Filter pages"><button class="ds-close icon-btn" type="button" aria-label="Close menu">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
-      <div class="ds-group"><p class="ds-title">Get started</p><ul><li><a href="/docs/">Introduction</a></li><li><a href="/docs/install/">Install</a></li><li><a href="/docs/quickstart/">Quickstart</a></li><li><a href="/docs/choosing-a-model/">Choosing a model</a></li></ul></div>
+      <div class="ds-group"><p class="ds-title">Get started</p><ul><li><a href="/docs/">Introduction</a></li><li><a href="/docs/install/">Install</a></li><li><a href="/docs/quickstart/">Quickstart</a></li><li><a href="/docs/choosing-a-model/">Choosing a model</a></li><li><a href="/docs/mac-app/">Mac app</a></li></ul></div>
 <div class="ds-group"><p class="ds-title">The agent</p><ul><li><a href="/docs/saetta-code/">Overview</a></li><li><a href="/docs/interactive-mode/">Interactive mode</a></li><li><a href="/docs/sessions/">Sessions</a></li><li><a href="/docs/models-and-providers/">Models and providers</a></li><li><a href="/docs/context-and-skills/">Context and skills</a></li><li><a href="/docs/mcp/">MCP</a></li><li><a href="/docs/print-json-rpc/">Print, JSON and RPC modes</a></li><li><a href="/docs/parallel-agents/">Parallel agents</a></li><li><a href="/docs/themes-and-settings/">Themes and settings</a></li><li><a href="/docs/monitor/">/monitor</a></li></ul></div>
 <div class="ds-group"><p class="ds-title">Other agents</p><ul><li><a href="/docs/claude-code/">Claude Code</a></li><li><a href="/docs/pi/">pi</a></li><li><a href="/docs/opencode/">opencode</a></li></ul></div>
 <div class="ds-group"><p class="ds-title">Engine and server</p><ul><li><a href="/docs/http-api/">HTTP API</a></li><li><a href="/docs/server/" aria-current="page">monitor, status, stop</a></li><li><a href="/docs/gguf-import/">GGUF import</a></li><li><a href="/docs/lora/">LoRA adapters</a></li><li><a href="/docs/performance/">Performance</a></li><li><a href="/docs/integration-eval/">Integration evaluation</a></li><li><a href="/docs/build-from-source/">Build from source</a></li></ul></div>
@@ -89,7 +90,8 @@
 <h1>monitor, status, stop, state</h1>
 <p>One Saetta server runs on a Mac at a time. These commands look at it and stop it, whichever way it was started (<code>saetta serve</code>, or <code>saetta start</code> for an agent).</p>
 <div class="code doc-code"><div class="code-head"><span>shell</span><button class="copy" type="button">Copy</button></div><pre><code>saetta monitor | status | stop           <span class="hljs-comment"># live view, state, stop</span>
-saetta state [clear [&lt;pack&gt;]]            <span class="hljs-comment"># conversations saved on disk</span></code></pre></div>
+saetta state [clear [&lt;pack&gt;]]            <span class="hljs-comment"># conversations saved on disk</span>
+saetta status --json; saetta state --json   <span class="hljs-comment"># the same, as one line of JSON</span></code></pre></div>
 <h2 id="saetta-monitor"><a class="anchor" href="#saetta-monitor" aria-hidden="true" tabindex="-1">#</a>saetta monitor</h2>
 <p><code>saetta monitor</code> shows the server live, full screen. The top row holds decode and prefill speed, each a large figure over its last two minutes, and the Mac (GPU load, GPU memory, RAM, swap, thermal state). Below are four tabs: recent requests (with tokens per request, the last request, the best speeds and the totals), the conversations the server keeps, hardware (GPU load over time, memory, prompt cache, context, speculation, sessions) and the server log. The last line says what the model is doing.</p>
 <p><img src="/assets/monitor.png" alt="saetta monitor while Claude Code works: decode and prefill speed over their history, the GPU and memory, and the recent requests with the last, best and total figures" loading="lazy"></p>
@@ -109,10 +111,11 @@ saetta: server running, pid &lt;pid&gt;, http://127.0.0.1:8080 (auto)
   GPU      &lt;n&gt; of &lt;n&gt; GB
   sessions &lt;n&gt;: claude (pid &lt;pid&gt;), pi (pid &lt;pid&gt;)</code></pre></div>
 <p><code>auto</code> means the server was started by <code>saetta start</code> and stops with its last session; <code>manual</code>, by <code>saetta serve</code>. A server started with <code>saetta start --keep</code> stays up with no session. With no server, <code>saetta status</code> prints <code>saetta: no server is running</code>.</p>
+<p><code>saetta status --json</code> prints the same facts as one line of JSON, for scripts and Saetta.app: <code>server</code> (<code>pid</code>, <code>port</code>, <code>autostop</code>, or <code>null</code>), <code>kept</code>, <code>sessions</code> (<code>pid</code>, <code>agent</code>) and <code>inproc</code>, the Saetta Code that runs the model in its own process (<code>pid</code>, <code>state</code>, <code>model</code>, <code>dir</code>, <code>ctx</code>, or <code>null</code>). It exits 0 when either runs, 1 otherwise.</p>
 <h2 id="saetta-stop"><a class="anchor" href="#saetta-stop" aria-hidden="true" tabindex="-1">#</a>saetta stop</h2>
 <p><code>saetta stop</code> stops the running server (waiting up to 30 s for it to finish). The request in progress ends and the server saves its conversations before it exits (<a href="/docs/sessions/#conversations-on-disk">Sessions</a>).</p>
 <h2 id="saetta-state"><a class="anchor" href="#saetta-state" aria-hidden="true" tabindex="-1">#</a>saetta state</h2>
-<p><code>saetta state</code> lists the conversations saved on disk (<code>~/.saetta/state</code>) by model, with their size and when they were last used; <code>saetta state clear [&lt;pack&gt;]</code> removes them (every model&#39;s, or one pack&#39;s). The folder holds up to 20 GB and drops what has not been used for 7 days on its own.</p>
+<p><code>saetta state</code> lists the conversations saved on disk (<code>~/.saetta/state</code>) by model, with their size and when they were last used; <code>saetta state clear [&lt;pack&gt;]</code> removes them (every model&#39;s, or one pack&#39;s). The folder holds up to 20 GB and drops what has not been used for 7 days on its own. <code>saetta state --json</code> lists them as JSON: <code>root</code>, <code>max_bytes</code>, <code>max_age_s</code> and <code>packs</code> (<code>ident</code>, <code>name</code>, <code>states</code>, <code>bytes</code>, <code>newest</code> in Unix seconds).</p>
 <h2 id="logs"><a class="anchor" href="#logs" aria-hidden="true" tabindex="-1">#</a>Logs</h2>
 <p>A server started by <code>saetta start</code> logs to <code>~/Library/Logs/saetta/serve-&lt;port&gt;.log</code>; <code>saetta serve</code> logs to the terminal. Each request prints a <code>request:</code> line with prompt tokens, reused tokens, prefill and decode times. Saetta Code&#39;s own log is <code>~/.saetta/code.log</code>.</p>
       </article>

@@ -2,6 +2,9 @@
 # saetta installer. Downloads the release binary for Apple Silicon, checks its SHA-256
 # and installs it into $SAETTA_PREFIX/bin (default ~/.local).
 #   curl -fsSL https://saetta.dev/install.sh | sh
+#   curl -fsSL https://saetta.dev/install.sh | sh -s -- --app    (also Saetta.app, the Mac app)
+# --app (or SAETTA_APP=1) also installs Saetta.app into /Applications (~/Applications when that is
+# not writable), checked against its SHA-256 like the binary.
 # SAETTA_VERSION=0.8.1 pins a release (default: the latest). With saetta already installed by
 # Homebrew it stops (brew upgrade saetta keeps one copy); SAETTA_FORCE=1 installs anyway.
 set -eu
@@ -9,6 +12,8 @@ REPO=antonellof/saetta
 ASSET=saetta-macos-arm64.tar.gz
 PREFIX=${SAETTA_PREFIX:-$HOME/.local}
 VERSION=${SAETTA_VERSION:-latest}
+WANT_APP=${SAETTA_APP:-}
+for a in "$@"; do case $a in --app) WANT_APP=1 ;; *) printf 'saetta: unknown option %s\n' "$a" >&2; exit 1 ;; esac; done
 
 say() { printf 'saetta: %s\n' "$*"; }
 die() { printf 'saetta: %s\n' "$*" >&2; exit 1; }
@@ -49,6 +54,22 @@ mkdir -p "$PREFIX/bin"
 install -m 755 "$src/bin/saetta" "$PREFIX/bin/saetta"
 say "installed $("$PREFIX/bin/saetta" version) into $PREFIX/bin"
 
+# Saetta.app: the DMG's bundle copied into Applications (fetched with curl, so no quarantine)
+if [ -n "$WANT_APP" ]; then
+  say "downloading $base/Saetta.dmg"
+  curl -fsSL --connect-timeout 15 -o "$tmp/Saetta.dmg" "$base/Saetta.dmg" || die "app download failed."
+  curl -fsSL --connect-timeout 15 -o "$tmp/Saetta.dmg.sha256" "$base/Saetta.dmg.sha256" || die "app checksum download failed."
+  (cd "$tmp" && shasum -a 256 -c Saetta.dmg.sha256 >/dev/null) || die "app checksum mismatch, not installed."
+  apps=/Applications; [ -w "$apps" ] || { apps=$HOME/Applications; mkdir -p "$apps"; }
+  mnt=$tmp/mnt; mkdir -p "$mnt"
+  hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mnt" "$tmp/Saetta.dmg" || die "could not open Saetta.dmg."
+  pkill -x Saetta 2>/dev/null || true
+  rm -rf "$apps/Saetta.app"
+  ditto "$mnt/Saetta.app" "$apps/Saetta.app" || { hdiutil detach -quiet "$mnt"; die "could not copy Saetta.app into $apps."; }
+  hdiutil detach -quiet "$mnt" || true
+  say "installed Saetta.app into $apps (open it from Launchpad or: open -a Saetta)"
+fi
+
 case ":$PATH:" in *":$PREFIX/bin:"*) ;; *)
   say "add it to your PATH:  echo 'export PATH=\"$PREFIX/bin:\$PATH\"' >> ~/.zshrc && exec zsh" ;;
 esac
@@ -64,6 +85,7 @@ fi
 cat <<'MSG'
 
 Next:
+  open -a Saetta                  # the Mac app, if you installed it (--app)
   saetta start code               # Saetta Code: the coding agent with the model inside it
   saetta                          # or pick a model and an agent (Claude Code, pi, opencode)
   saetta download                 # or by hand: the model that fits, into ~/Models (SAETTA_MODELS)

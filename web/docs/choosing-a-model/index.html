@@ -46,13 +46,14 @@
     <div class="wrap">
       <a class="brand" href="/">
         <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><path d="M18.5 3 7 18h7.5L12 29l13-16h-7.8z" fill="currentColor"/></svg>
-        Saetta <span class="ver">v0.41.10</span>
+        Saetta <span class="ver">v0.42.0</span>
       </a>
       <nav class="links">
         <button class="icon-btn nav-menu" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav-pages">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
         </button>
         <div class="nav-pages" id="nav-pages">
+        <a href="/#app">Mac app</a>
         <a href="/#models">Models</a>
         <a href="/#features">Agent</a>
         <a href="/docs/" aria-current="page">Docs</a>
@@ -77,7 +78,7 @@
     <aside class="ds" id="ds-nav" aria-label="Documentation">
       <div class="ds-head"><input class="ds-filter" type="search" placeholder="Filter pages" aria-label="Filter pages"><button class="ds-close icon-btn" type="button" aria-label="Close menu">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
-      <div class="ds-group"><p class="ds-title">Get started</p><ul><li><a href="/docs/">Introduction</a></li><li><a href="/docs/install/">Install</a></li><li><a href="/docs/quickstart/">Quickstart</a></li><li><a href="/docs/choosing-a-model/" aria-current="page">Choosing a model</a></li></ul></div>
+      <div class="ds-group"><p class="ds-title">Get started</p><ul><li><a href="/docs/">Introduction</a></li><li><a href="/docs/install/">Install</a></li><li><a href="/docs/quickstart/">Quickstart</a></li><li><a href="/docs/choosing-a-model/" aria-current="page">Choosing a model</a></li><li><a href="/docs/mac-app/">Mac app</a></li></ul></div>
 <div class="ds-group"><p class="ds-title">The agent</p><ul><li><a href="/docs/saetta-code/">Overview</a></li><li><a href="/docs/interactive-mode/">Interactive mode</a></li><li><a href="/docs/sessions/">Sessions</a></li><li><a href="/docs/models-and-providers/">Models and providers</a></li><li><a href="/docs/context-and-skills/">Context and skills</a></li><li><a href="/docs/mcp/">MCP</a></li><li><a href="/docs/print-json-rpc/">Print, JSON and RPC modes</a></li><li><a href="/docs/parallel-agents/">Parallel agents</a></li><li><a href="/docs/themes-and-settings/">Themes and settings</a></li><li><a href="/docs/monitor/">/monitor</a></li></ul></div>
 <div class="ds-group"><p class="ds-title">Other agents</p><ul><li><a href="/docs/claude-code/">Claude Code</a></li><li><a href="/docs/pi/">pi</a></li><li><a href="/docs/opencode/">opencode</a></li></ul></div>
 <div class="ds-group"><p class="ds-title">Engine and server</p><ul><li><a href="/docs/http-api/">HTTP API</a></li><li><a href="/docs/server/">monitor, status, stop</a></li><li><a href="/docs/gguf-import/">GGUF import</a></li><li><a href="/docs/lora/">LoRA adapters</a></li><li><a href="/docs/performance/">Performance</a></li><li><a href="/docs/integration-eval/">Integration evaluation</a></li><li><a href="/docs/build-from-source/">Build from source</a></li></ul></div>
@@ -137,12 +138,13 @@ saetta download all              <span class="hljs-comment"># coder and full</sp
 saetta download 27b-turbo --<span class="hljs-built_in">jobs</span> 8
 saetta info coder                <span class="hljs-comment"># what a downloaded pack holds</span></code></pre></div>
 <p>Downloads are resumable and hash-checked, with 4 parallel file downloads by default (<code>--jobs N</code>). <code>27b-turbo</code>, <code>27b-coder390</code> and <code>27b-fable5</code> (and their 8-bit variants) fetch a GGUF, convert it into a Saetta pack and delete it; see <a href="/docs/gguf-import/">GGUF import</a>. <code>deepseek-v41-coder</code> is a GGUF that Saetta reads in place: its 72 GB of weights stay in memory and its 111 GB Engram table is read from the SSD a row at a time (190 GB of free disk for the download).</p>
+<p>For scripts and Saetta.app: <code>saetta download --list</code> prints this Mac (chip, memory, models folder, free disk, the recommended and last used pack) and every model the guided start lists, with its memory and disk needs, whether it is downloaded and fits, and for a downloaded one the context <code>saetta start</code> asks for with it (0 otherwise), as one line of JSON. <code>saetta download &lt;name&gt; --json</code> also prints its progress on stdout as JSON lines: <code>start</code>, <code>progress</code> (<code>done</code>, <code>need</code>, <code>rate</code> in bytes, <code>files_done</code>, <code>files</code>, <code>eta_s</code>), <code>present</code> when every file of a part is already there, <code>import</code>, then <code>done</code> or <code>error</code>. A pack converted from a GGUF has two parts, its config and the GGUF, so <code>present</code> or <code>progress</code> can come once for each.</p>
 <p>Inside Saetta Code, <code>/model</code> lists every pack, shows its size and the free disk, and downloads the one you pick.</p>
 <h2 id="licenses"><a class="anchor" href="#licenses" aria-hidden="true" tabindex="-1">#</a>Licenses</h2>
 <p>Flash-Next: Qwen Community License 1.0. Qwen4-35B-A3B, Qwen3.8-27B, the pi adapter, TURBO, Coder390, Fable-5, Qwopus and Inkling 2 Mini: Apache-2.0. Ornith-1.5 and DeepSeek-V4.1-Flash: MIT. No weights are part of the Saetta repository.</p>
       </article>
       <p class="doc-edit"><a href="https://github.com/antonellof/saetta/blob/main/docs/choosing-a-model.md" rel="noopener">Edit this page on GitHub</a></p>
-      <nav class="doc-pager" aria-label="Previous and next"><a class="prev" href="/docs/quickstart/"><span>Previous</span>Quickstart</a><a class="next" href="/docs/saetta-code/"><span>Next</span>Overview</a></nav>
+      <nav class="doc-pager" aria-label="Previous and next"><a class="prev" href="/docs/quickstart/"><span>Previous</span>Quickstart</a><a class="next" href="/docs/mac-app/"><span>Next</span>Mac app</a></nav>
     </main>
     <nav class="doc-toc" aria-label="On this page"><p class="ds-title">On this page</p><ul><li class="d2"><a href="#by-memory">By memory</a></li><li class="d2"><a href="#the-packs">The packs</a></li><li class="d2"><a href="#downloading">Downloading</a></li><li class="d2"><a href="#licenses">Licenses</a></li></ul></nav>
   </div>

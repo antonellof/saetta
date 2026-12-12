@@ -2,7 +2,17 @@
 
 Saetta.app is a Mac app for everything the `saetta` command does around the engine: it runs the server, downloads and manages models, shows the monitor, and runs coding agents in its window. It sits beside the command line. Both use the same server and the same files, so a server started in a terminal shows up in the app and the other way round.
 
-It needs macOS 26 or later. This is the first version: build it from source (below); a signed download comes with a later release.
+![Saetta.app: a Claude Code session on Inkling 2 Mini adds a function to stats.py; the edit as a diff in the conversation and the file's diff in Changes](../web/assets/app/session.webp)
+
+## Install
+
+```sh
+curl -fsSL https://saetta.dev/install.sh | sh -s -- --app
+```
+
+installs the `saetta` command and Saetta.app (into /Applications, or ~/Applications when that is not writable). Or download [Saetta.dmg](https://saetta.dev/download/mac) from the latest release and drag the app to Applications. The app carries its own `saetta` binary, so it works without the command installed. It needs an Apple Silicon Mac and macOS 26 or later.
+
+The DMG is signed ad hoc and not notarized yet, so the first time you open a downloaded copy macOS refuses it: open System Settings, Privacy & Security, and click Open Anyway next to Saetta. The installer's copy opens directly. To build it yourself, see below.
 
 ## What it does
 

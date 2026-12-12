@@ -112,6 +112,10 @@ enum Fmt {
     static func bytes(_ b: UInt64) -> String {
         ByteCountFormatter.string(fromByteCount: Int64(b), countStyle: .file)
     }
+    /// Memory (RAM, GPU) in the units macOS shows it in: 128 GB, not 137.44 GB.
+    static func memory(_ b: UInt64) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(b), countStyle: .memory)
+    }
     static func gb(_ n: Int) -> String { "\(n) GB" }
     static func tokens(_ n: Int) -> String {
         n >= 1_000_000 ? String(format: "%.1fM", Double(n) / 1e6) : n >= 10_000 ? "\(n / 1000)K" : n.formatted()
@@ -120,6 +124,8 @@ enum Fmt {
     static func duration(_ s: Double) -> String {
         if s < 1 { return String(format: "%.0f ms", s * 1000) }
         if s < 60 { return String(format: "%.1f s", s) }
-        return String(format: "%dm %02ds", Int(s) / 60, Int(s) % 60)
+        if s < 3600 { return String(format: "%dm %02ds", Int(s) / 60, Int(s) % 60) }
+        if s < 86400 { return String(format: "%dh %02dm", Int(s) / 3600, Int(s) % 3600 / 60) }
+        return String(format: "%dd %dh", Int(s) / 86400, Int(s) % 86400 / 3600)
     }
 }

@@ -41,7 +41,7 @@ struct MenuBarView: View {
             Divider()
             HStack {
                 if app.server.isUp {
-                    Button("Stop Server") { Task { await app.server.stop() } }
+                    Button("Stop Server") { app.stopServerAsking() }
                 } else {
                     Button("Start Server") { if let p = app.models.defaultPack { app.server.start(pack: p.packArg) } }
                         .disabled(app.models.defaultPack == nil)

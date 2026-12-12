@@ -9,6 +9,7 @@ struct FilesPane: View {
     let changes: GitChanges
     @State private var query = ""
     @State private var selected: String?
+    @State private var lastClick: (path: String, at: TimeInterval)?
     @FocusState private var searching: Bool
 
     var body: some View {
@@ -82,7 +83,7 @@ struct FilesPane: View {
                         dirty: workspace.openFiles.contains { $0.relativePath == r.node.path && $0.dirty })
                 .tag(r.node.path)
                 .contentShape(.rect)
-                .simultaneousGesture(TapGesture().onEnded { activate(r.node) })
+                .simultaneousGesture(TapGesture().onEnded { click(r.node) })
                 .contextMenu { menu(r.node) }
             }
         }
@@ -105,6 +106,15 @@ struct FilesPane: View {
         guard workspace.searchRequest > workspace.searchHandled else { return }
         workspace.searchHandled = workspace.searchRequest
         DispatchQueue.main.async { searching = true }
+    }
+
+    /// A click. One click opens or closes a folder, so the second click of a double-click (the
+    /// habit from Finder) is dropped: it would close the folder the first one opened.
+    private func click(_ n: Workspace.Node) {
+        let now = ProcessInfo.processInfo.systemUptime
+        if n.isDir, let l = lastClick, l.path == n.path, now - l.at < NSEvent.doubleClickInterval { lastClick = nil; return }
+        lastClick = (n.path, now)
+        activate(n)
     }
 
     /// A click (or Return): a folder opens or closes, a file opens in a tab.

@@ -160,7 +160,7 @@ struct AppCommands: Commands {
                 if let p = app.models.defaultPack { app.server.start(pack: p.packArg) }
             }
             .disabled(app.server.isUp || app.models.defaultPack == nil)
-            Button("Stop") { Task { await app.server.stop() } }
+            Button("Stop") { app.stopServerAsking() }
                 .disabled(!app.server.isUp)
             Divider()
             Button("Show Server Log") { NSWorkspace.shared.open(app.server.logURL) }

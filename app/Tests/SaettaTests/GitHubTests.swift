@@ -108,4 +108,12 @@ import Testing
             #expect(ModelsStore.setupChoice == nil)
         }
     }
+
+    @Test func durationsAndMemory() {
+        #expect(Fmt.duration(5953) == "1h 39m")
+        #expect(Fmt.duration(125) == "2m 05s")
+        #expect(Fmt.duration(90061) == "1d 1h")
+        // memory in the units macOS uses: 128 GiB reads as 128 GB, not 137.44 GB
+        #expect(Fmt.memory(128 << 30).hasPrefix("128"))
+    }
 }

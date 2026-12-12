@@ -14,11 +14,11 @@ struct MonitorView: View {
                          unit: "tok/s", history: app.server.decodeHistory, color: .green)
                     Tile(title: "GPU", value: app.server.system.gpuUtil.map { String(format: "%.0f", $0 * 100) } ?? "–",
                          unit: "%", history: app.server.gpuHistory.map { $0 * 100 }, color: .blue, maxY: 100)
-                    Tile(title: "Memory", value: Fmt.bytes(app.server.system.ramUsed), unit: "of \(Fmt.bytes(app.server.system.ramTotal))",
+                    Tile(title: "Memory", value: Fmt.memory(app.server.system.ramUsed), unit: "of \(Fmt.memory(app.server.system.ramTotal))",
                          history: app.server.memHistory.map { $0 * 100 }, color: .purple, maxY: 100)
                 }
                 HStack(spacing: 24) {
-                    LabeledContent("Swap", value: Fmt.bytes(app.server.system.swapUsed))
+                    LabeledContent("Swap", value: Fmt.memory(app.server.system.swapUsed))
                     LabeledContent("Thermal state", value: app.server.system.thermalLabel)
                     if let m = app.server.metrics {
                         LabeledContent("Requests", value: m.requests.formatted())

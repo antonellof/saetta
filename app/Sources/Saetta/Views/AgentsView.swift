@@ -136,14 +136,14 @@ struct StartPanel: View {
     private var folderChip: some View {
         Menu {
             ForEach(app.recentFolders, id: \.self) { f in
-                Button(Pasteboard.tilde(f.path)) { folder = f }
+                // the name to find it by, and where it is to tell two of the same name apart
+                Button("\(f.lastPathComponent)    \(Pasteboard.tilde(f.deletingLastPathComponent().path))") { folder = f }
             }
             if !app.recentFolders.isEmpty { Divider() }
             Button("Choose…") { choose() }
         } label: {
-            Label(folder.map { Pasteboard.tilde($0.path) } ?? "Choose a project folder", systemImage: "folder")
+            Label(folder?.lastPathComponent ?? "Choose a project folder", systemImage: "folder")
                 .lineLimit(1)
-                .truncationMode(.head)
         } primaryAction: {
             choose()
         }
@@ -152,7 +152,8 @@ struct StartPanel: View {
         .buttonBorderShape(.capsule)
         .tint(folder == nil ? .accentColor : nil)
         .fixedSize()
-        .help("The project the agent works in. Click to choose, or pick a recent one from the arrow")
+        .help(folder.map { "\(Pasteboard.tilde($0.path))\n\nThe project the agent works in. Click to choose another, or pick a recent one from the arrow" }
+              ?? "The project the agent works in. Click to choose, or pick a recent one from the arrow")
     }
 
     @ViewBuilder private var options: some View {

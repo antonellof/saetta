@@ -123,6 +123,25 @@ final class AppModel {
         if let show = ProcessInfo.processInfo.environment["SAETTA_APP_SHOW"], let sec = Section(rawValue: show) { selection = .section(sec) }
     }
 
+    /// Stops the server, asking first when agent sessions use it (the app's and those started
+    /// in a terminal): stopping it ends their turns and leaves them without a model.
+    func stopServerAsking() {
+        let ours = sessions.filter(\.isRunning).count, theirs = externalSessions.count
+        if ours + theirs > 0 {
+            let a = NSAlert()
+            a.messageText = "Stop the server?"
+            var who: [String] = []
+            if ours > 0 { who.append("\(ours) session\(ours == 1 ? "" : "s") in this window") }
+            if theirs > 0 { who.append("\(theirs) started in a terminal") }
+            a.informativeText = "Agents are using it (" + who.joined(separator: ", ") + "). They lose the model until it starts again, and a turn in progress stops."
+            a.addButton(withTitle: "Stop Server")
+            a.addButton(withTitle: "Cancel")
+            a.buttons.first?.hasDestructiveAction = true
+            guard a.runModal() == .alertFirstButtonReturn else { return }
+        }
+        Task { await server.stop() }
+    }
+
     /// Agents using the server that the app did not start (their pids are not ours).
     var externalSessions: [StatusJSON.Session] {
         let ours = Set(sessions.compactMap(\.pid))

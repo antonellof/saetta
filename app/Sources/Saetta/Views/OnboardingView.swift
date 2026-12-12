@@ -167,7 +167,7 @@ private struct WelcomeStep: View {
             if let l = app.models.list {
                 HStack(spacing: 18) {
                     Fact(label: "Chip", value: l.chip)
-                    Fact(label: "Memory", value: ByteCountFormatter.string(fromByteCount: Int64(l.ram_bytes), countStyle: .memory))
+                    Fact(label: "Memory", value: Fmt.memory(l.ram_bytes))
                     Fact(label: "Free disk", value: Fmt.bytes(l.free_disk_bytes))
                     Fact(label: "Models fit", value: "\(l.models.filter(\.fits).count) of \(l.models.count)")
                 }

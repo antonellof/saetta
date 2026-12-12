@@ -23,7 +23,7 @@ struct ServerView: View {
                     LabeledContent("Address", value: "http://127.0.0.1:\(m.port)")
                     LabeledContent("Up for", value: Fmt.duration(Double(m.now - m.started)))
                     if let a = m.gpu_allocated, let w = m.gpu_working_set {
-                        LabeledContent("GPU memory", value: "\(Fmt.bytes(a)) of \(Fmt.bytes(w))")
+                        LabeledContent("GPU memory", value: "\(Fmt.memory(a)) of \(Fmt.memory(w))")
                     }
                 }
                 if let s = app.server.status?.server {
@@ -51,7 +51,7 @@ struct ServerView: View {
                     HStack {
                         Spacer()
                         if app.server.isUp {
-                            Button("Stop Server", role: .destructive) { Task { await app.server.stop() } }
+                            Button("Stop Server", role: .destructive) { app.stopServerAsking() }
                             Button("Switch Model") { confirmSwitch = true }
                                 .disabled(pick.isEmpty || isCurrent(pick))
                                 .buttonStyle(.borderedProminent)

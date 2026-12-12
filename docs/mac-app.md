@@ -16,7 +16,7 @@ It needs macOS 26 or later. This is the first version: build it from source (bel
   - "Thinking" while the model reasons, then "Thought for 4s", open to read it;
   - the composer: Return sends, and while the agent works it steers Saetta Code and pi (read at its next step). `!command` runs a shell command in the folder, as in the terminal, and its output goes into the conversation. `/` lists the session commands (`/compact`, `/new`, `/terminal`, `/changes`). Up arrow recalls what you sent. Escape stops the turn;
   - under it the model, the thinking effort (Saetta Code and pi) and the context used;
-  - Changes, on the right (⌥⌘I): the project's uncommitted Git changes, file by file with their diffs, refreshed as the agent edits. The app only reads them;
+  - Changes, on the right (⌥⌘I): the project's Git state, refreshed as the agent edits. It shows the branch, how far it is ahead of or behind its upstream, and the last commit. Files come in three groups: staged, changes (unstaged) and untracked. Each file has its status letter and a diffstat bar. The selected file's diff has old and new line numbers. The app only reads; it never stages, commits or reverts;
   - Continue in Terminal: ends the session in the window and opens the same conversation in your terminal (`--session` for Saetta Code and pi, `--resume` for Claude Code). A session that ended can also resume in the window.
 
   When a session finishes its turn while you are elsewhere, a notification says so.

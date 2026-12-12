@@ -267,62 +267,153 @@ struct ToolRow: View {
     }
 }
 
-/// "+12 −3" for a diff.
+/// "+12 −3" and a five-block bar, as Git hosts show a file's change.
 struct DiffStat: View {
-    let diff: String
+    let added: Int
+    let removed: Int
+    var bar = false
+
+    init(diff: String, bar: Bool = false) {
+        let d = UnifiedDiff(diff)
+        added = d.added
+        removed = d.removed
+        self.bar = bar
+    }
+    init(added: Int, removed: Int, bar: Bool = true) {
+        self.added = added
+        self.removed = removed
+        self.bar = bar
+    }
+
     var body: some View {
-        let lines = diff.split(separator: "\n", omittingEmptySubsequences: false)
-        let add = lines.filter { $0.hasPrefix("+") && !$0.hasPrefix("+++") }.count
-        let del = lines.filter { $0.hasPrefix("-") && !$0.hasPrefix("---") }.count
-        HStack(spacing: 4) {
-            if add > 0 { Text("+\(add)").foregroundStyle(.green) }
-            if del > 0 { Text("−\(del)").foregroundStyle(.red) }
+        HStack(spacing: 5) {
+            if added > 0 { Text("+\(added)").foregroundStyle(Color.gitAdded) }
+            if removed > 0 { Text("−\(removed)").foregroundStyle(Color.gitRemoved) }
+            if bar {
+                let total = max(added + removed, 1)
+                let g = added + removed == 0 ? 0 : Int((Double(added) / Double(total) * 5).rounded())
+                let r = added + removed == 0 ? 0 : min(5 - g, Int((Double(removed) / Double(total) * 5).rounded(.up)))
+                HStack(spacing: 1.5) {
+                    ForEach(0..<5, id: \.self) { i in
+                        RoundedRectangle(cornerRadius: 1.5)
+                            .fill(i < g ? Color.gitAdded : i < g + r ? Color.gitRemoved : Color.secondary.opacity(0.25))
+                            .frame(width: 7, height: 7)
+                    }
+                }
+            }
         }
         .font(.caption.monospacedDigit().weight(.medium))
     }
 }
 
-/// A unified diff, colored by line.
+extension Color {
+    static let gitAdded = Color(red: 0.25, green: 0.73, blue: 0.31)
+    static let gitRemoved = Color(red: 0.93, green: 0.33, blue: 0.31)
+    static let gitModified = Color(red: 0.86, green: 0.62, blue: 0.16)
+    static let gitRenamed = Color(red: 0.35, green: 0.55, blue: 0.95)
+}
+
+/// A unified diff drawn as Git hosts do: old and new line numbers in gutters, a +/- column,
+/// tinted added and removed lines, and hunk headers on a band.
 struct DiffView: View {
     let diff: String
     var maxLines = 400
+    var framed = true
 
     var body: some View {
-        let all = diff.split(separator: "\n", omittingEmptySubsequences: false).filter { !$0.hasPrefix("---") && !$0.hasPrefix("+++") }
-        let lines = Array(all.prefix(maxLines))
+        let parsed = UnifiedDiff(diff)
+        let lines = Array(parsed.lines.prefix(maxLines))
+        let numbered = lines.contains { $0.old != nil || $0.new != nil }
+        let width = CGFloat(max(2, String(lines.compactMap { max($0.old ?? 0, $0.new ?? 0) }.max() ?? 0).count)) * 7.2 + 12
         VStack(alignment: .leading, spacing: 0) {
             ForEach(lines.indices, id: \.self) { i in
-                let l = lines[i]
-                Text(l.isEmpty ? " " : String(l))
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(color(l))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 0.5)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(background(l))
+                DiffLineView(line: lines[i], numbered: numbered, gutter: width)
             }
-            if all.count > maxLines {
-                Text("\(all.count - maxLines) more lines").font(.caption).foregroundStyle(.secondary).padding(8)
+            if parsed.lines.count > maxLines {
+                Text("\(parsed.lines.count - maxLines) more lines not shown")
+                    .font(.caption).foregroundStyle(.secondary).padding(8)
             }
         }
         .textSelection(.enabled)
-        .padding(.vertical, 6)
-        .clipShape(.rect(cornerRadius: 8))
-        .background(.background.secondary, in: .rect(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary))
+        .clipShape(.rect(cornerRadius: framed ? 8 : 0))
+        .background(framed ? AnyShapeStyle(.background.secondary) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 8))
+        .overlay {
+            if framed { RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary) }
+        }
+    }
+}
+
+private struct DiffLineView: View {
+    let line: UnifiedDiff.Line
+    let numbered: Bool
+    let gutter: CGFloat
+
+    var body: some View {
+        switch line.kind {
+        case .hunk:
+            Text(hunkLabel)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.gitRenamed.opacity(0.10))
+        case .note:
+            Text(line.text).font(.caption.italic()).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.vertical, 2)
+        default:
+            HStack(alignment: .top, spacing: 0) {
+                if numbered {
+                    num(line.old).frame(width: gutter, alignment: .trailing)
+                    num(line.new).frame(width: gutter, alignment: .trailing)
+                }
+                Text(sign)
+                    .foregroundStyle(signColor)
+                    .frame(width: 18, alignment: .center)
+                Text(line.text.isEmpty ? " " : line.text.replacingOccurrences(of: "\t", with: "    "))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.trailing, 8)
+            }
+            .font(.system(size: 11.5, design: .monospaced))
+            .padding(.vertical, 0.5)
+            .background(rowBackground)
+        }
     }
 
-    private func color(_ l: Substring) -> Color {
-        if l.hasPrefix("@@") { return .secondary }
-        return .primary
+    private var hunkLabel: String {
+        // "@@ -12,7 +12,9 @@ func name" -> "@@ -12,7 +12,9 @@  func name"
+        guard line.text.hasPrefix("@@") else { return "⋯" }
+        return line.text
     }
 
-    private func background(_ l: Substring) -> Color {
-        if l.hasPrefix("+") { return .green.opacity(0.14) }
-        if l.hasPrefix("-") { return .red.opacity(0.14) }
-        if l.hasPrefix("@@") { return .blue.opacity(0.06) }
-        return .clear
+    private func num(_ n: Int?) -> some View {
+        Text(n.map(String.init) ?? "")
+            .foregroundStyle(.tertiary)
+            .padding(.trailing, 6)
+            .background(gutterBackground)
+    }
+
+    private var sign: String {
+        switch line.kind {
+        case .added: "+"
+        case .removed: "−"
+        default: ""
+        }
+    }
+    private var signColor: Color { line.kind == .added ? .gitAdded : .gitRemoved }
+    private var rowBackground: Color {
+        switch line.kind {
+        case .added: .gitAdded.opacity(0.13)
+        case .removed: .gitRemoved.opacity(0.13)
+        default: .clear
+        }
+    }
+    private var gutterBackground: Color {
+        switch line.kind {
+        case .added: .gitAdded.opacity(0.10)
+        case .removed: .gitRemoved.opacity(0.10)
+        default: .clear
+        }
     }
 }
 

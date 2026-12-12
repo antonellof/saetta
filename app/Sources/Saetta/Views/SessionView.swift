@@ -496,7 +496,9 @@ private struct EndedBar: View {
 
 // MARK: changes
 
-/// The project's uncommitted changes, file by file, with each file's diff.
+/// The project's uncommitted changes as a Git client shows them: the branch and its upstream,
+/// the last commit, the files grouped as staged, unstaged and untracked with their diffstat, and
+/// the selected file's diff with line numbers below.
 struct ChangesPane: View {
     let changes: GitChanges
     let session: AgentSession
@@ -504,115 +506,214 @@ struct ChangesPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Changes").font(.headline)
-                    if let b = changes.branch {
-                        Label(b, systemImage: "arrow.triangle.branch").font(.caption).foregroundStyle(.secondary)
+            header
+            Divider()
+            if changes.isRepo == false {
+                ContentUnavailableView("Not a Git repository", systemImage: "arrow.triangle.branch",
+                                       description: Text("Changes show here when the folder is a Git repository."))
+            } else if changes.isRepo == nil {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if changes.files.isEmpty {
+                ContentUnavailableView("Working tree clean", systemImage: "checkmark.circle",
+                                       description: Text("Nothing to commit. Files the agent changes show here."))
+            } else {
+                fileList.frame(height: listHeight)
+                Divider()
+                diffPane.frame(maxHeight: .infinity)
+            }
+        }
+        .onChange(of: changes.files) { _, files in
+            if selected == nil || !files.contains(where: { $0.id == selected }) { selected = firstWithDiff }
+        }
+        .onAppear { if selected == nil { selected = firstWithDiff } }
+    }
+
+    private var listHeight: CGFloat { min(CGFloat(changes.files.count) * 24 + CGFloat(groups.count) * 26 + 14, 240) }
+    /// The first file in the list's order with lines to show.
+    private var firstWithDiff: String? {
+        let ordered = groups.flatMap { changes.files(in: $0) }
+        return (ordered.first { $0.added + $0.removed > 0 } ?? ordered.first)?.id
+    }
+    private var groups: [GitChanges.File.Group] { GitChanges.File.Group.allCases.filter { !changes.files(in: $0).isEmpty } }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.triangle.branch").foregroundStyle(.secondary)
+                Text(changes.branch ?? "No branch").font(.headline).lineLimit(1)
+                if changes.upstream != nil {
+                    HStack(spacing: 6) {
+                        if changes.ahead > 0 { Label("\(changes.ahead)", systemImage: "arrow.up") }
+                        if changes.behind > 0 { Label("\(changes.behind)", systemImage: "arrow.down") }
+                        if changes.ahead == 0 && changes.behind == 0 { Text("up to date") }
                     }
+                    .labelStyle(.titleAndIcon)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .help("Against \(changes.upstream ?? "")")
                 }
                 Spacer()
-                if !changes.files.isEmpty {
-                    let t = changes.totals
-                    HStack(spacing: 4) {
-                        Text("+\(t.added)").foregroundStyle(.green)
-                        Text("−\(t.removed)").foregroundStyle(.red)
-                    }
-                    .font(.caption.monospacedDigit())
-                }
                 Button {
                     Task { await changes.refresh() }
                 } label: {
-                    Image(systemName: "arrow.clockwise")
+                    if changes.loading { ProgressView().controlSize(.mini) } else { Image(systemName: "arrow.clockwise") }
                 }
                 .buttonStyle(.borderless)
-                .disabled(changes.loading)
                 .help("Refresh")
             }
-            .padding(12)
-            Divider()
-            content
+            if let c = changes.lastCommit {
+                HStack(spacing: 6) {
+                    Text(c.hash).font(.caption.monospaced()).foregroundStyle(.secondary)
+                    Text(c.subject).font(.caption).lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    Text(c.when).font(.caption).foregroundStyle(.tertiary).fixedSize()
+                }
+                .help("Last commit")
+            }
+            if !changes.files.isEmpty {
+                let t = changes.totals
+                HStack(spacing: 6) {
+                    Text("\(changes.files.count) \(changes.files.count == 1 ? "file" : "files") changed").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    DiffStat(added: t.added, removed: t.removed)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+    }
+
+    private var fileList: some View {
+        List(selection: $selected) {
+            ForEach(groups, id: \.self) { g in
+                SwiftUI.Section {
+                    ForEach(changes.files(in: g)) { f in
+                        FileRow(file: f).tag(f.id)
+                            .contextMenu { fileMenu(f) }
+                    }
+                } header: {
+                    Text("\(title(g)) · \(changes.files(in: g).count)")
+                }
+            }
+        }
+        .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
+    }
+
+    @ViewBuilder private var diffPane: some View {
+        if let id = selected, let f = changes.files.first(where: { $0.id == id }) {
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    StatusBadge(code: f.code)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(f.path).font(.callout.monospaced()).lineLimit(1).truncationMode(.head)
+                        if let o = f.oldPath { Text("renamed from \(o)").font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                    }
+                    Spacer(minLength: 6)
+                    DiffStat(added: f.added, removed: f.removed, bar: false)
+                    Menu {
+                        fileMenu(f)
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .menuStyle(.button)
+                    .buttonStyle(.borderless)
+                    .fixedSize()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(.bar)
+                Divider()
+                ScrollView([.vertical]) {
+                    let d = changes.diffs[f.id] ?? ""
+                    if f.binary {
+                        Text("Binary file not shown").font(.callout).foregroundStyle(.secondary).padding(20)
+                    } else if UnifiedDiff(d).lines.isEmpty, f.code == "R" || f.code == "C" {
+                        Text("Renamed from \(f.oldPath ?? "its old path") with no other change").font(.callout).foregroundStyle(.secondary).padding(20)
+                    } else if false {
+                        Text("Binary file not shown").font(.callout).foregroundStyle(.secondary).padding(20)
+                    } else if d.isEmpty {
+                        Text(f.code == "D" ? "File deleted" : f.code == "R" ? "Renamed without changes" : "No text changes")
+                            .font(.callout).foregroundStyle(.secondary).padding(20)
+                    } else {
+                        DiffView(diff: d, maxLines: 3000, framed: false)
+                    }
+                }
+            }
+        } else {
+            Text("Select a file").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
-    @ViewBuilder private var content: some View {
-        if changes.isRepo == false {
-            ContentUnavailableView("Not a Git repository", systemImage: "arrow.triangle.branch",
-                                   description: Text("Changes show here when the folder is a Git repository."))
-        } else if changes.files.isEmpty {
-            ContentUnavailableView(changes.isRepo == nil ? "Reading changes" : "No changes", systemImage: "checkmark.circle",
-                                   description: Text(changes.isRepo == nil ? "" : "The working tree matches the last commit. Files the agent edits show here."))
-        } else {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    ForEach(changes.files) { f in
-                        FileChange(file: f, diff: changes.diffs[f.path] ?? "", folder: session.folder,
-                                   open: selected == nil ? changes.files.count <= 4 : selected == f.path) {
-                            selected = selected == f.path ? "" : f.path
-                        }
-                    }
-                }
-                .padding(12)
-            }
+    @ViewBuilder private func fileMenu(_ f: GitChanges.File) -> some View {
+        let url = session.folder.appending(path: f.path)
+        Button("Open") { NSWorkspace.shared.open(url) }
+        Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+        Divider()
+        Button("Copy Path") { Pasteboard.copy(f.path) }
+        Button("Copy Diff") { Pasteboard.copy(changes.diffs[f.id] ?? "") }
+    }
+
+    private func title(_ g: GitChanges.File.Group) -> String {
+        switch g {
+        case .staged: "Staged"
+        case .unstaged: "Changes"
+        case .untracked: "Untracked"
         }
     }
 }
 
-private struct FileChange: View {
+private struct FileRow: View {
     let file: GitChanges.File
-    let diff: String
-    let folder: URL
-    let open: Bool
-    let toggle: () -> Void
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Button(action: toggle) {
-                HStack(spacing: 6) {
-                    Image(systemName: "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .rotationEffect(.degrees(open ? 90 : 0))
-                        .foregroundStyle(.tertiary)
-                    Text(badge).font(.caption2.weight(.bold).monospaced()).foregroundStyle(badgeColor).frame(width: 14)
-                    Text((file.path as NSString).lastPathComponent).lineLimit(1)
-                    Text((file.path as NSString).deletingLastPathComponent).font(.caption).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.head)
-                    Spacer(minLength: 4)
-                    HStack(spacing: 3) {
-                        if file.added > 0 { Text("+\(file.added)").foregroundStyle(.green) }
-                        if file.removed > 0 { Text("−\(file.removed)").foregroundStyle(.red) }
-                    }
-                    .font(.caption.monospacedDigit())
-                }
-                .font(.callout)
-                .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .contextMenu {
-                Button("Open") { NSWorkspace.shared.open(folder.appending(path: file.path)) }
-                Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder.appending(path: file.path)]) }
-                Button("Copy Path") { Pasteboard.copy(file.path) }
-            }
-            if open {
-                if diff.isEmpty { Text(file.status == "D" ? "Deleted" : "No text changes").font(.caption).foregroundStyle(.secondary) }
-                else { DiffView(diff: Self.body(diff), maxLines: 600) }
+        HStack(spacing: 7) {
+            StatusBadge(code: file.code)
+            Text((file.path as NSString).lastPathComponent).lineLimit(1)
+            Text((file.path as NSString).deletingLastPathComponent)
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+                .truncationMode(.head)
+            Spacer(minLength: 4)
+            if file.binary {
+                Text("bin").font(.caption).foregroundStyle(.tertiary)
+            } else {
+                DiffStat(added: file.added, removed: file.removed)
             }
         }
+        .help(file.path)
     }
+}
 
-    private var badge: String { file.status == "??" ? "U" : String(file.status.prefix(1)) }
-    private var badgeColor: Color {
-        switch badge {
-        case "A", "U": .green
-        case "D": .red
-        default: .orange
+/// M, A, D, R, U as Git clients show them: a letter in its color.
+struct StatusBadge: View {
+    let code: Character
+    var body: some View {
+        Text(code == "?" ? "U" : String(code))
+            .font(.system(size: 10, weight: .bold, design: .monospaced))
+            .foregroundStyle(color)
+            .frame(width: 16, height: 16)
+            .background(color.opacity(0.15), in: .rect(cornerRadius: 4))
+            .help(label)
+    }
+    private var color: Color {
+        switch code {
+        case "A", "?": .gitAdded
+        case "D": .gitRemoved
+        case "R", "C": .gitRenamed
+        default: .gitModified
         }
     }
-
-    /// The hunks of `git diff` output, without its header lines.
-    static func body(_ d: String) -> String {
-        d.split(separator: "\n", omittingEmptySubsequences: false)
-            .drop { !$0.hasPrefix("@@") && !$0.hasPrefix("+") }
-            .joined(separator: "\n")
+    private var label: String {
+        switch code {
+        case "A": "Added"
+        case "?": "Untracked"
+        case "D": "Deleted"
+        case "R": "Renamed"
+        case "C": "Copied"
+        case "U": "Unmerged"
+        default: "Modified"
+        }
     }
 }
 

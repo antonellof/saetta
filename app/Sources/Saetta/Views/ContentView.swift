@@ -91,7 +91,7 @@ struct ServerFooter: View {
         HStack(spacing: 8) {
             StateDot(state: app.server.engineState)
             VStack(alignment: .leading, spacing: 0) {
-                Text(app.server.metrics?.model ?? app.server.phase.label)
+                Text(app.server.isUp ? (app.server.metrics?.model ?? app.server.phase.label) : app.server.phase.label)
                     .font(.callout)
                     .lineLimit(1)
                 Text(footerDetail)

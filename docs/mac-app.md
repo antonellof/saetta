@@ -9,12 +9,22 @@ It needs macOS 26 or later. This is the first version: build it from source (bel
 - **Server.** Start, stop and switch the model. The app runs `saetta serve <pack>` and keeps it up until you stop it; agents that come and go do not stop it. After a crash it starts the server again (after 5, 10 and 20 s, at most three times). It asks for the context `saetta start` would ask for with that pack (1M tokens for Qwen4-35B-A3B, Inkling 2 Mini and DeepSeek-V4.1-Flash), and the server lowers it to what this Mac's memory holds. The server log is `~/Library/Logs/saetta/serve-app.log`.
 - **Models.** Every model saetta runs, in three groups: on this Mac, to download, and does not fit this Mac. Downloads show their progress in the row; stopping one keeps the files fetched so far, and downloading again resumes them. A pack you remove goes to the Trash. The conversations saved on disk are listed per model, with a button to clear them.
 - **Monitor.** The same data as `saetta monitor`: answer speed, GPU load and memory over the last two minutes, swap and thermal state, recent requests (prompt, reused tokens, time to the first token, reading and answering speed), and the conversations the server keeps.
-- **Agents.** Saetta Code, pi and Claude Code run in the app's window: you type, and you see the agent's answer, its thinking and its tool calls with their output as they happen. You can steer a working Saetta Code or pi, and stop any of them. opencode, and any agent when you choose so, opens in your terminal app (Terminal, iTerm or Ghostty). The Agents page also lists the agents started from a terminal that use the same server. When a session finishes its turn while you are elsewhere, a notification says so.
+- **Agents.** The Agents page starts an agent: pick it, pick the project folder (recent folders in its menu), and choose where it runs. In Saetta, give it a first task or none and press Start. In Terminal, the page shows the command to run (`cd` to the folder and `saetta start <agent>`) in full, with Copy and Open in Terminal (Terminal, iTerm or Ghostty). opencode always runs in the terminal; an agent that is not installed shows its official install command. Below are the sessions running on the server, the ones in this window and the ones started from a terminal (with their folder), and each agent's command for running it by hand.
+- **A session.** Saetta Code, pi and Claude Code run in the window like the agent in a terminal, with more room:
+  - the answer as formatted text, with code blocks you can copy;
+  - each run of tool calls folded into one line ("Read 2 files, edited main.c, ran a command") that opens to every call: an edit shows its diff, a command its output;
+  - "Thinking" while the model reasons, then "Thought for 4s", open to read it;
+  - the composer: Return sends, and while the agent works it steers Saetta Code and pi (read at its next step). `!command` runs a shell command in the folder, as in the terminal, and its output goes into the conversation. `/` lists the session commands (`/compact`, `/new`, `/terminal`, `/changes`). Up arrow recalls what you sent. Escape stops the turn;
+  - under it the model, the thinking effort (Saetta Code and pi) and the context used;
+  - Changes, on the right (⌥⌘I): the project's uncommitted Git changes, file by file with their diffs, refreshed as the agent edits. The app only reads them;
+  - Continue in Terminal: ends the session in the window and opens the same conversation in your terminal (`--session` for Saetta Code and pi, `--resume` for Claude Code). A session that ended can also resume in the window.
+
+  When a session finishes its turn while you are elsewhere, a notification says so.
 - **Menu bar.** The bolt shows the engine's state: idle, reading a prompt, answering, or stopped. Its window shows the speed, the model and the sessions, with buttons for the server and the app.
 
 ## How agents connect
 
-Each session runs `saetta start <agent> --join` in its folder, with the agent's own non-interactive protocol:
+Each session in the window runs `saetta start <agent> --join` in its folder, with the agent's own non-interactive protocol (a session in your terminal runs the command the page shows):
 
 | agent | in the app | protocol |
 |---|---|---|
@@ -25,7 +35,7 @@ Each session runs `saetta start <agent> --join` in its folder, with the agent's 
 
 `--join` makes `saetta start` use the running server and never start a second one; with no server it stops. Joining, the agent is told the model and the context of the server it joined. Agents keep their own settings: `saetta start` does not edit them ([Claude Code](claude-code.md#what-saetta-start-sets), [pi](pi.md), [opencode](opencode.md)).
 
-Claude Code in the app runs in its print mode, which cannot ask permission questions: a tool that would need approval is refused. The New Session sheet sets its permission mode instead (refuse, accept file edits, or allow everything: Claude Code's `--permission-mode`), or open it in your terminal to be asked as usual.
+Claude Code in the window runs in its print mode, which cannot ask permission questions: a tool that would need approval is refused. The start panel sets what it may do instead (refuse, allow file edits, or allow everything: Claude Code's `--permission-mode`); in your terminal it asks as usual.
 
 ## Settings
 

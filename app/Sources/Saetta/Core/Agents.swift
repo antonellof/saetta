@@ -28,6 +28,17 @@ enum AgentKind: String, CaseIterable, Identifiable, Codable {
         case .opencode: "chevron.left.forwardslash.chevron.right"
         }
     }
+    /// What it is, in one line, for the Agents page.
+    var blurb: String {
+        switch self {
+        case .code: "saetta's own agent: a C port of pi with the model in process when it runs alone"
+        case .claude: "Anthropic's agent, pointed at the local model"
+        case .pi: "The pi coding agent, over the server's OpenAI API"
+        case .opencode: "opencode's terminal interface, over the server's OpenAI API"
+        }
+    }
+    /// The command a person types for it (from the project folder).
+    var cliCommand: String { "saetta start \(rawValue)" }
     /// Whether the app can drive it natively (an rpc or stream-json mode).
     var native: Bool { self != .opencode }
     /// The command on PATH (Saetta Code is part of the saetta binary).
@@ -56,12 +67,21 @@ struct TranscriptItem: Identifiable, Equatable {
         case assistant(String)
         case thinking(String)
         case tool(name: String, args: String, output: String, isError: Bool, running: Bool)
+        /// A `!command` the person ran in the session's folder (Saetta Code and pi).
+        case shell(command: String, output: String, exitCode: Int?, running: Bool)
+        /// The end of a turn: how long it took.
+        case turnEnd(seconds: Double)
         case notice(String)
         case error(String)
     }
     let id: UUID
     var kind: Kind
     var toolID: String?
+    /// For an edit: the unified diff the agent reported (pi's details.diff), else none.
+    var diff: String?
+    /// For thinking: how long it lasted, once it ended.
+    var seconds: Double?
+    var started = Date()
     init(_ kind: Kind, toolID: String? = nil) {
         self.id = UUID()
         self.kind = kind
@@ -88,13 +108,32 @@ final class AgentSession: Identifiable {
     let folder: URL
     let created = Date()
     var title: String
-    var state: State = .starting
+    var state: State = .starting {
+        didSet {
+            if state == .working, oldValue != .working { turnStarted = Date() }
+            if oldValue == .working, state != .working, let t = turnStarted {
+                endThinking()
+                let secs = Date().timeIntervalSince(t)
+                if secs >= 1 { items.append(TranscriptItem(.turnEnd(seconds: secs))) }
+                turnStarted = nil
+            }
+        }
+    }
     var items: [TranscriptItem] = []
     var contextTokens: Int?
     var contextWindow: Int?
     var model: String?
     var sessionFile: String?
+    /// Thinking effort (Saetta Code and pi): the current level and the ones the model takes.
+    var thinkingLevel: String?
+    var thinkingLevels: [String] = []
+    /// When the running turn began, for the "Working 12s" line.
+    var turnStarted: Date?
+    /// Bumped when a tool that may change files finishes, so the Changes pane refreshes.
+    var fileChanges = 0
     var log: String = "" // stderr, for the details sheet
+    /// How it was started, to start it again (resume, new conversation).
+    var launchArgs: (approve: Bool, extra: [String]) = (false, [])
     var onTurnEnd: ((AgentSession) -> Void)?
 
     private var process: Process?
@@ -103,20 +142,26 @@ final class AgentSession: Identifiable {
     private var nextID = 1
     private var streamText: [Int: UUID] = [:] // content index -> item, for the message being streamed
     private var toolItems: [String: UUID] = [:]
+    private var pending: [String: UUID] = [:] // request id -> item (bash)
+    private var thinkingItem: UUID?
+    private let resumeRef: String?
 
-    init(kind: AgentKind, folder: URL, approve: Bool, extraArgs: [String] = []) {
+    /// resume: a session file (Saetta Code, pi) or session id (Claude Code) to continue.
+    init(kind: AgentKind, folder: URL, approve: Bool, extraArgs: [String] = [], resume: String? = nil) {
         self.kind = kind
         self.folder = folder
         self.title = folder.lastPathComponent
+        self.resumeRef = resume
         start(approve: approve, extraArgs: extraArgs)
     }
 
     /// A session with no process, fed recorded output (tests).
-    init(replaying kind: AgentKind) {
+    init(replaying kind: AgentKind, folder: URL = URL(filePath: "/tmp")) {
         self.kind = kind
-        self.folder = URL(filePath: "/tmp")
-        self.title = "replay"
+        self.folder = folder
+        self.title = folder.lastPathComponent
         self.state = .idle
+        self.resumeRef = nil
     }
 
     /// Feeds the agent's stdout as it would arrive (tests).
@@ -143,6 +188,7 @@ final class AgentSession: Identifiable {
         case .opencode:
             flags = []
         }
+        if let r = resumeRef { flags += kind == .claude ? ["--resume", r] : ["--session", r] }
         flags += extraArgs
         let p = Process()
         p.executableURL = bin
@@ -179,7 +225,14 @@ final class AgentSession: Identifiable {
             try p.run()
             process = p
             stdin = inPipe.fileHandleForWriting
-            if kind == .claude { state = .idle } else { request(["type": "get_state"]) }
+            if kind == .claude {
+                state = .idle
+                if let r = resumeRef { sessionFile = r; items.append(TranscriptItem(.notice("Continuing Claude Code session \(r.prefix(8))"))) }
+            } else {
+                request(["type": "get_state"])
+                request(["type": "get_available_thinking_levels"])
+                if resumeRef != nil { request(["type": "get_messages"]) }
+            }
         } catch {
             state = .exited(126)
             items.append(TranscriptItem(.error(error.localizedDescription)))
@@ -235,6 +288,47 @@ final class AgentSession: Identifiable {
 
     func compact() { if kind != .claude { request(["type": "compact"]) } }
 
+    /// Runs a shell command in the session's folder, as `!command` does in the terminal: its
+    /// output goes into the conversation (Saetta Code and pi).
+    func shell(_ command: String) {
+        guard kind == .code || kind == .pi, isRunning else { return }
+        let it = TranscriptItem(.shell(command: command, output: "", exitCode: nil, running: true))
+        items.append(it)
+        let id = "app_\(nextID)"
+        pending[id] = it.id
+        request(["type": "bash", "command": command])
+    }
+
+    func setThinking(_ level: String) {
+        guard kind == .code || kind == .pi else { return }
+        request(["type": "set_thinking_level", "level": level])
+        thinkingLevel = level
+    }
+
+    var canSteer: Bool { kind == .code || kind == .pi }
+    /// Requests still waiting for their response (tests).
+    var pendingRequestIDs: [String] { Array(pending.keys) }
+
+    /// The shell command that continues this conversation in a terminal.
+    var terminalCommand: String {
+        var c = "cd " + Self.shellQuote(folder.path) + "\n" + kind.cliCommand
+        if let r = sessionFile { c += kind == .claude ? " -- --resume \(r)" : " -- --session " + Self.shellQuote(r) }
+        return c
+    }
+
+    var resumeArgs: [String] {
+        guard let r = sessionFile else { return [] }
+        return kind == .claude ? ["--resume", r] : ["--session", r]
+    }
+
+    nonisolated static func shellQuote(_ s: String) -> String {
+        if s.allSatisfy({ $0.isLetter || $0.isNumber || "/._-~+".contains($0) }) {
+            let home = FileManager.default.homeDirectoryForCurrentUser.path
+            return s.hasPrefix(home + "/") ? "~" + s.dropFirst(home.count) : s
+        }
+        return "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
     // MARK: events
 
     private func receive(_ data: Data) {
@@ -247,6 +341,15 @@ final class AgentSession: Identifiable {
             }
         }
     }
+
+    private func beginThinking(_ id: UUID) { endThinking(); thinkingItem = id }
+    private func endThinking() {
+        guard let id = thinkingItem else { return }
+        update(id) { $0.seconds = Date().timeIntervalSince($0.started) }
+        thinkingItem = nil
+    }
+
+    private static let editTools: Set<String> = ["edit", "write", "multiedit", "notebookedit", "bash", "apply_patch"]
 
     private func update(_ id: UUID?, _ f: (inout TranscriptItem) -> Void) {
         guard let id, let i = items.lastIndex(where: { $0.id == id }) else { return }
@@ -276,7 +379,25 @@ final class AgentSession: Identifiable {
                 items.append(TranscriptItem(.error(err)))
                 if state == .working, cmd == "prompt" { state = .idle }
             }
+            if cmd == "bash", let rid = e["id"] as? String, let item = pending.removeValue(forKey: rid) {
+                let d = e["data"] as? [String: Any]
+                update(item) {
+                    if case .shell(let c, _, _, _) = $0.kind {
+                        $0.kind = .shell(command: c, output: (d?["output"] as? String) ?? (e["error"] as? String ?? ""),
+                                         exitCode: d?["exitCode"] as? Int ?? (e["success"] as? Bool == false ? -1 : nil), running: false)
+                    }
+                }
+                fileChanges += 1
+            }
+            if cmd == "get_available_thinking_levels", let d = e["data"] as? [String: Any] {
+                thinkingLevels = d["levels"] as? [String] ?? []
+                if let l = d["currentLevel"] as? String { thinkingLevel = l }
+            }
+            if cmd == "get_messages", let d = e["data"] as? [String: Any], let msgs = d["messages"] as? [[String: Any]] {
+                items.insert(contentsOf: Self.history(msgs), at: 0)
+            }
             if cmd == "get_state", let d = e["data"] as? [String: Any] {
+                if let l = d["thinkingLevel"] as? String { thinkingLevel = l }
                 if let m = d["model"] as? [String: Any] {
                     model = m["name"] as? String ?? m["id"] as? String
                     contextWindow = m["contextWindow"] as? Int
@@ -293,6 +414,7 @@ final class AgentSession: Identifiable {
             let idx = ev["contentIndex"] as? Int ?? 0
             switch t {
             case "text_start":
+                endThinking()
                 let it = TranscriptItem(.assistant(""))
                 streamText[idx] = it.id
                 items.append(it)
@@ -300,6 +422,9 @@ final class AgentSession: Identifiable {
                 let it = TranscriptItem(.thinking(""))
                 streamText[idx] = it.id
                 items.append(it)
+                beginThinking(it.id)
+            case "thinking_end":
+                endThinking()
             case "text_delta", "thinking_delta":
                 let delta = ev["delta"] as? String ?? ""
                 update(streamText[idx]) { item in
@@ -310,6 +435,7 @@ final class AgentSession: Identifiable {
                     }
                 }
             case "toolcall_end":
+                endThinking()
                 if let tc = ev["toolCall"] as? [String: Any], let id = tc["id"] as? String {
                     let it = TranscriptItem(.tool(name: tc["name"] as? String ?? "tool", args: Self.compactJSON(tc["arguments"]),
                                                   output: "", isError: false, running: false), toolID: id)
@@ -339,7 +465,15 @@ final class AgentSession: Identifiable {
             let out = Self.text(ofContent: res?["content"])
             let done = type == "tool_execution_end"
             let isErr = e["isError"] as? Bool ?? false
-            update(toolItems[id]) { if case .tool(let n, let a, _, _, _) = $0.kind { $0.kind = .tool(name: n, args: a, output: out, isError: isErr, running: !done) } }
+            let det = res?["details"] as? [String: Any]
+            let diff = (det?["patch"] as? String) ?? (det?["diff"] as? String)
+            update(toolItems[id]) {
+                if case .tool(let n, let a, _, _, _) = $0.kind {
+                    $0.kind = .tool(name: n, args: a, output: out, isError: isErr, running: !done)
+                    if done, let diff, !diff.isEmpty { $0.diff = diff }
+                    if done, Self.editTools.contains(n.lowercased()) { fileChanges += 1 }
+                }
+            }
         case "compaction_start":
             items.append(TranscriptItem(.notice("Compacting the conversation")))
         case "auto_retry_start":
@@ -357,6 +491,42 @@ final class AgentSession: Identifiable {
             }
         default: break
         }
+    }
+
+    /// A resumed session's messages (rpc get_messages: pi's message shapes) as transcript items.
+    static func history(_ msgs: [[String: Any]]) -> [TranscriptItem] {
+        var out: [TranscriptItem] = []
+        var tools: [String: Int] = [:]
+        for m in msgs {
+            switch m["role"] as? String {
+            case "user":
+                let t = text(ofContent: m["content"])
+                if !t.isEmpty { out.append(TranscriptItem(.user(t))) }
+            case "assistant":
+                for c in m["content"] as? [[String: Any]] ?? [] {
+                    switch c["type"] as? String {
+                    case "text": if let t = c["text"] as? String, !t.isEmpty { out.append(TranscriptItem(.assistant(t))) }
+                    case "thinking": if let t = c["thinking"] as? String, !t.isEmpty { out.append(TranscriptItem(.thinking(t))) }
+                    case "toolCall":
+                        let id = c["id"] as? String ?? UUID().uuidString
+                        tools[id] = out.count
+                        out.append(TranscriptItem(.tool(name: c["name"] as? String ?? "tool", args: compactJSON(c["arguments"]), output: "", isError: false, running: false), toolID: id))
+                    default: break
+                    }
+                }
+            case "toolResult":
+                if let id = m["toolCallId"] as? String, let i = tools[id], case .tool(let n, let a, _, _, _) = out[i].kind {
+                    out[i].kind = .tool(name: n, args: a, output: text(ofContent: m["content"]), isError: m["isError"] as? Bool ?? false, running: false)
+                    let det = m["details"] as? [String: Any]
+                    if let d = (det?["patch"] as? String) ?? (det?["diff"] as? String) { out[i].diff = d }
+                }
+            case "bashExecution":
+                out.append(TranscriptItem(.shell(command: m["command"] as? String ?? "", output: m["output"] as? String ?? "", exitCode: m["exitCode"] as? Int, running: false)))
+            default: break
+            }
+        }
+        if !out.isEmpty { out.append(TranscriptItem(.notice("Earlier in this session"))) }
+        return out
     }
 
     /// Claude Code's stream-json events.
@@ -378,8 +548,8 @@ final class AgentSession: Identifiable {
             case "content_block_start":
                 let cb = ev["content_block"] as? [String: Any]
                 switch cb?["type"] as? String {
-                case "text": let it = TranscriptItem(.assistant("")); streamText[idx] = it.id; items.append(it)
-                case "thinking": let it = TranscriptItem(.thinking("")); streamText[idx] = it.id; items.append(it)
+                case "text": endThinking(); let it = TranscriptItem(.assistant("")); streamText[idx] = it.id; items.append(it)
+                case "thinking": let it = TranscriptItem(.thinking("")); streamText[idx] = it.id; items.append(it); beginThinking(it.id)
                 default: break
                 }
             case "content_block_delta":
@@ -402,6 +572,7 @@ final class AgentSession: Identifiable {
                 let total = (u["input_tokens"] as? Int ?? 0) + (u["cache_read_input_tokens"] as? Int ?? 0) + (u["cache_creation_input_tokens"] as? Int ?? 0)
                 if total > 0 { contextTokens = total }
             }
+            endThinking()
             for c in content where c["type"] as? String == "tool_use" {
                 guard let id = c["id"] as? String, toolItems[id] == nil else { continue }
                 let it = TranscriptItem(.tool(name: c["name"] as? String ?? "tool", args: Self.compactJSON(c["input"]), output: "", isError: false, running: true), toolID: id)
@@ -420,7 +591,12 @@ final class AgentSession: Identifiable {
                 guard let id = c["tool_use_id"] as? String else { continue }
                 let out = Self.text(ofContent: c["content"])
                 let isErr = c["is_error"] as? Bool ?? false
-                update(toolItems[id]) { if case .tool(let n, let a, _, _, _) = $0.kind { $0.kind = .tool(name: n, args: a, output: out, isError: isErr, running: false) } }
+                update(toolItems[id]) {
+                    if case .tool(let n, let a, _, _, _) = $0.kind {
+                        $0.kind = .tool(name: n, args: a, output: out, isError: isErr, running: false)
+                        if Self.editTools.contains(n.lowercased()) { fileChanges += 1 }
+                    }
+                }
             }
         case "result":
             if (e["terminal_reason"] as? String)?.hasPrefix("aborted") == true {
@@ -441,7 +617,7 @@ final class AgentSession: Identifiable {
 enum TerminalLauncher {
     static let apps = ["Terminal", "iTerm", "Ghostty"]
 
-    static func open(_ kind: AgentKind, folder: URL, app: String) throws {
+    static func open(_ kind: AgentKind, folder: URL, app: String, args: [String] = []) throws {
         guard let bin = CLI.binary else { throw CLI.Failure.notFound }
         let dir = FileManager.default.temporaryDirectory.appending(path: "saetta-app", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -451,9 +627,25 @@ enum TerminalLauncher {
         #!/bin/zsh -l
         cd \(q(folder.path)) || exit 1
         rm -f \(q(file.path))
-        exec \(q(bin.path)) start \(kind.rawValue) --join
+        exec \(q(bin.path)) start \(kind.rawValue)\(args.isEmpty ? "" : " -- " + args.map(q).joined(separator: " "))
 
         """
+        try script.write(to: file, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = true
+        let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID(app)) ??
+            NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal")!
+        NSWorkspace.shared.open([file], withApplicationAt: appURL, configuration: cfg)
+    }
+
+    /// Runs a shell command in a new terminal window (an installer, for one).
+    static func run(_ command: String, in folder: URL?, app: String) throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "saetta-app", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appending(path: "run-\(UUID().uuidString.prefix(8)).command")
+        func q(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        let script = "#!/bin/zsh -l\n" + (folder.map { "cd \(q($0.path)) || exit 1\n" } ?? "") + "rm -f \(q(file.path))\n" + command + "\n"
         try script.write(to: file, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
         let cfg = NSWorkspace.OpenConfiguration()
@@ -473,5 +665,17 @@ enum TerminalLauncher {
 
     static func available() -> [String] {
         apps.filter { NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID($0)) != nil }
+    }
+}
+
+/// Another process's working folder (an agent started from a terminal), through proc_pidinfo.
+enum ProcessInfoReader {
+    static func cwd(_ pid: Int32) -> String? {
+        var info = proc_vnodepathinfo()
+        let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return nil }
+        return withUnsafePointer(to: &info.pvi_cdir.vip_path) {
+            $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
+        }
     }
 }

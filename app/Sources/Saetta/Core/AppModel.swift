@@ -50,6 +50,18 @@ final class AppModel {
             self?.models.list?.models.first { $0.packArg == pack }?.ctx.flatMap { $0 > 0 ? $0 : nil }
         }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        // Development: SAETTA_APP_REPLAY=<events.jsonl>[:<folder>] opens a recorded Saetta Code
+        // session, to work on the session view without a model loaded.
+        if let spec = ProcessInfo.processInfo.environment["SAETTA_APP_REPLAY"] {
+            let parts = spec.split(separator: ":", maxSplits: 1).map(String.init)
+            let folder = parts.count > 1 ? URL(filePath: parts[1]) : URL(filePath: NSTemporaryDirectory())
+            let s = AgentSession(replaying: .code, folder: folder)
+            s.items.append(TranscriptItem(.user("Replace alpha with gamma in a.txt")))
+            if let d = try? Data(contentsOf: URL(filePath: parts[0])) { s.ingest(d) }
+            sessions.append(s)
+            selection = .session(s.id)
+        }
+        if let show = ProcessInfo.processInfo.environment["SAETTA_APP_SHOW"], let sec = Section(rawValue: show) { selection = .section(sec) }
     }
 
     /// Agents using the server that the app did not start (their pids are not ours).
@@ -60,13 +72,51 @@ final class AppModel {
 
     func session(_ id: UUID) -> AgentSession? { sessions.first { $0.id == id } }
 
-    func newSession(kind: AgentKind, folder: URL, approve: Bool, extraArgs: [String] = []) {
-        let s = AgentSession(kind: kind, folder: folder, approve: approve, extraArgs: extraArgs)
+    func newSession(kind: AgentKind, folder: URL, approve: Bool, extraArgs: [String] = [], prompt: String = "", resume: String? = nil, at index: Int? = nil) {
+        let s = AgentSession(kind: kind, folder: folder, approve: approve, extraArgs: extraArgs, resume: resume)
         s.onTurnEnd = { [weak self] s in self?.turnEnded(s) }
-        sessions.append(s)
+        s.launchArgs = (approve, extraArgs)
+        if let index, index <= sessions.count { sessions.insert(s, at: index) } else { sessions.append(s) }
         selection = .session(s.id)
+        noteFolder(folder, kind: kind)
+        let p = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !p.isEmpty { s.send(p) }
+    }
+
+    /// Folders sessions started in, newest first, for the folder menu.
+    var recentFolders: [URL] = (UserDefaults.standard.stringArray(forKey: "recentFolders") ?? [])
+        .filter { FileManager.default.fileExists(atPath: $0) }.map { URL(filePath: $0) }
+
+    func noteFolder(_ folder: URL, kind: AgentKind) {
         UserDefaults.standard.set(folder.path, forKey: "lastFolder")
         UserDefaults.standard.set(kind.rawValue, forKey: "lastAgent")
+        recentFolders = [folder] + recentFolders.filter { $0.path != folder.path }.prefix(7)
+        UserDefaults.standard.set(recentFolders.map(\.path), forKey: "recentFolders")
+    }
+
+    /// Starts the session again in its place: the same conversation (resume) or a fresh one.
+    func restart(_ s: AgentSession, fresh: Bool) {
+        let i = sessions.firstIndex { $0.id == s.id }
+        let resume = fresh ? nil : s.sessionFile
+        s.stop()
+        sessions.removeAll { $0.id == s.id }
+        newSession(kind: s.kind, folder: s.folder, approve: s.launchArgs.approve, extraArgs: s.launchArgs.extra, resume: resume, at: i)
+    }
+
+    /// Ends the session here and opens the same conversation in the person's terminal.
+    func continueInTerminal(_ s: AgentSession) {
+        let args = s.resumeArgs + (s.kind == .code && s.launchArgs.approve ? ["--approve"] : [])
+        let term = UserDefaults.standard.string(forKey: "terminalApp") ?? "Terminal"
+        s.stop()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            do {
+                try TerminalLauncher.open(s.kind, folder: s.folder, app: term, args: args)
+            } catch {
+                self?.server.lastError = error.localizedDescription
+            }
+        }
+        sessions.removeAll { $0.id == s.id }
+        if selection == .session(s.id) { selection = .section(.agents) }
     }
 
     func close(_ s: AgentSession) {

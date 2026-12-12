@@ -1,0 +1,29 @@
+{"type": "response", "command": "get_state", "success": true, "data": {"model": {"id": "qwen4-35b-a3b", "name": "Qwen4-35B-A3B (saetta)", "contextWindow": 1048576}, "thinkingLevel": "medium", "sessionFile": "/Users/u/.saetta/sessions/ws/s1.jsonl", "isStreaming": false}}
+{"type": "response", "command": "get_available_thinking_levels", "success": true, "data": {"levels": ["off", "low", "medium", "high"], "currentLevel": "medium"}}
+{"type": "agent_start"}
+{"type": "message_start"}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_start", "contentIndex": 0}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": "The user wants alpha replaced with gamma in a.txt. Read it first."}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_end", "contentIndex": 0}}
+{"type": "message_update", "assistantMessageEvent": {"type": "toolcall_end", "contentIndex": 1, "toolCall": {"id": "c1", "name": "read", "arguments": {"path": "a.txt"}}}}
+{"type": "message_end", "message": {"role": "assistant", "usage": {"totalTokens": 5120}}}
+{"type": "tool_execution_start", "toolCallId": "c1", "toolName": "read", "args": {"path": "a.txt"}}
+{"type": "tool_execution_end", "toolCallId": "c1", "result": {"content": [{"type": "text", "text": "alpha beta\nsecond line\n"}]}, "isError": false}
+{"type": "message_start"}
+{"type": "message_update", "assistantMessageEvent": {"type": "toolcall_end", "contentIndex": 0, "toolCall": {"id": "c2", "name": "edit", "arguments": {"path": "a.txt", "edits": [{"oldText": "alpha beta", "newText": "gamma beta"}]}}}}
+{"type": "message_end", "message": {"role": "assistant", "usage": {"totalTokens": 5302}}}
+{"type": "tool_execution_start", "toolCallId": "c2", "toolName": "edit", "args": {"path": "a.txt"}}
+{"type": "tool_execution_end", "toolCallId": "c2", "result": {"content": [{"type": "text", "text": "Successfully replaced 1 block(s) in a.txt."}], "details": {"diff": "-1 alpha beta\n+1 gamma beta\n 2 second line", "patch": "--- a.txt\n+++ a.txt\n@@ -1,2 +1,2 @@\n-alpha beta\n+gamma beta\n second line\n", "firstChangedLine": 1}}, "isError": false}
+{"type": "message_start"}
+{"type": "message_update", "assistantMessageEvent": {"type": "toolcall_end", "contentIndex": 0, "toolCall": {"id": "c3", "name": "bash", "arguments": {"command": "cat a.txt"}}}}
+{"type": "message_end", "message": {"role": "assistant", "usage": {"totalTokens": 5400}}}
+{"type": "tool_execution_start", "toolCallId": "c3", "toolName": "bash", "args": {"command": "cat a.txt"}}
+{"type": "tool_execution_end", "toolCallId": "c3", "result": {"content": [{"type": "text", "text": "gamma beta\nsecond line\n"}]}, "isError": false}
+{"type": "message_start"}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_start", "contentIndex": 0}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 0, "delta": "Done. "}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 0, "delta": "`a.txt` now reads:\n\n"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 0, "delta": "```text\ngamma beta\nsecond line\n```\n\n"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 0, "delta": "- replaced **alpha** with **gamma**\n- the second line is unchanged"}}
+{"type": "message_end", "message": {"role": "assistant", "usage": {"totalTokens": 5480}}}
+{"type": "agent_settled"}

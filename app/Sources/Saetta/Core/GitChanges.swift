@@ -23,6 +23,10 @@ final class GitChanges {
 
     let folder: URL
     var isRepo: Bool?
+    /// The repository's top folder: git's paths are relative to it, not to `folder`.
+    var root: URL?
+    /// `folder` inside the repository ("" at the top, else "sub/dir/").
+    var prefix = ""
     var branch: String?
     var upstream: String?
     var ahead = 0
@@ -37,9 +41,20 @@ final class GitChanges {
 
     var totals: (added: Int, removed: Int) { files.reduce((0, 0)) { ($0.0 + $1.added, $0.1 + $1.removed) } }
     func files(in g: File.Group) -> [File] { files.filter { $0.group == g } }
+    /// Where a changed file is on disk (git's path is relative to the repository).
+    /// Inside the folder it is the folder's own path (git resolves symlinks in the top folder,
+    /// and one file must not open in two tabs under two paths).
+    func url(of f: File) -> URL { folderPath(of: f).map { folder.appending(path: $0) } ?? (root ?? folder).appending(path: f.path) }
+    /// A changed file's path relative to `folder`, or nil when it is outside it.
+    func folderPath(of f: File) -> String? {
+        guard f.path.hasPrefix(prefix) else { return nil }
+        return String(f.path.dropFirst(prefix.count))
+    }
 
     private struct Snapshot: Sendable {
         var repo = false
+        var root: String?
+        var prefix = ""
         var branch: String?, upstream: String?
         var ahead = 0, behind = 0
         var commit: [String]?
@@ -62,6 +77,8 @@ final class GitChanges {
         let dir = folder
         let r = await Task.detached { Self.read(dir) }.value
         isRepo = r.repo
+        root = r.root.map { URL(filePath: $0) }
+        prefix = r.prefix
         branch = r.branch
         upstream = r.upstream
         ahead = r.ahead
@@ -75,6 +92,8 @@ final class GitChanges {
         var s = Snapshot()
         guard git(dir, ["rev-parse", "--is-inside-work-tree"]).code == 0 else { return s }
         s.repo = true
+        s.root = git(dir, ["rev-parse", "--show-toplevel"]).out.trimmingCharacters(in: .whitespacesAndNewlines)
+        s.prefix = git(dir, ["rev-parse", "--show-prefix"]).out.trimmingCharacters(in: .whitespacesAndNewlines)
         let b = git(dir, ["branch", "--show-current"]).out.trimmingCharacters(in: .whitespacesAndNewlines)
         s.branch = b.isEmpty ? git(dir, ["rev-parse", "--short", "HEAD"]).out.trimmingCharacters(in: .whitespacesAndNewlines) : b
         let up = git(dir, ["rev-parse", "--abbrev-ref", "@{upstream}"])

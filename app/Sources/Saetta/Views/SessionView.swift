@@ -9,7 +9,9 @@ struct SessionView: View {
     @Environment(AppModel.self) private var app
     let session: AgentSession
     @State private var changes: GitChanges
+    @State private var workspace: Workspace
     @AppStorage("showChanges") private var showChanges = true
+    @AppStorage("inspectorTab") private var inspectorTab = "changes"
     @State private var showDetails = false
     @AppStorage(Prefs.chatWidth) private var width = "default"
     @AppStorage(Prefs.chatTextSize) private var size = "default"
@@ -21,9 +23,64 @@ struct SessionView: View {
     init(session: AgentSession) {
         self.session = session
         _changes = State(initialValue: GitChanges(folder: session.folder))
+        _workspace = State(initialValue: AppModel.shared.workspace(for: session.folder))
     }
 
     var body: some View {
+        HSplitView {
+            conversation
+                .frame(minWidth: 420, idealWidth: workspace.openFiles.isEmpty ? 900 : 480, maxWidth: .infinity)
+            if !workspace.openFiles.isEmpty {
+                EditorArea(workspace: workspace)
+                    .frame(minWidth: 420, idealWidth: 760, maxWidth: .infinity)
+                    .layoutPriority(1)
+            }
+        }
+        .navigationTitle(session.title)
+        .navigationSubtitle(subtitle)
+        .inspector(isPresented: $showChanges) {
+            VStack(spacing: 0) {
+                Picker("Panel", selection: $inspectorTab) {
+                    Text("Files").tag("files")
+                    Text(changes.files.isEmpty ? "Changes" : "Changes \(changes.files.count)").tag("changes")
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+                .padding(.bottom, 2)
+                if inspectorTab == "files" {
+                    FilesPane(workspace: workspace, changes: changes)
+                } else {
+                    ChangesPane(changes: changes, session: session, workspace: workspace)
+                }
+            }
+            .inspectorColumnWidth(min: 260, ideal: 340, max: 640)
+        }
+        .toolbar { toolbar }
+        .sheet(isPresented: $showDetails) { SessionDetails(session: session) }
+        .task { await changes.refresh() }
+        .onChange(of: session.fileChanges) { _, _ in diskChanged() }
+        .onChange(of: session.state) { _, s in if s == .idle { diskChanged() } }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in diskChanged() }
+        .task(id: session.id) {
+            // open tabs follow the disk also for changes this session did not report (another
+            // session in the folder, an editor elsewhere): a date check per open file
+            while !Task.isCancelled {
+                workspace.syncWithDisk()
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+
+    /// The agent (or something else) changed files: Changes, the tree and the open tabs follow.
+    private func diskChanged() {
+        Task { await changes.refresh() }
+        workspace.syncWithDisk()
+        workspace.reloadExpanded()
+    }
+
+    private var conversation: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
@@ -59,13 +116,9 @@ struct SessionView: View {
                 }
             }
         }
-        .navigationTitle(session.title)
-        .navigationSubtitle(subtitle)
-        .inspector(isPresented: $showChanges) {
-            ChangesPane(changes: changes, session: session)
-                .inspectorColumnWidth(min: 280, ideal: 380, max: 640)
-        }
-        .toolbar {
+    }
+
+    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
             ToolbarItemGroup {
                 Button {
                     app.continueInTerminal(session)
@@ -75,6 +128,12 @@ struct SessionView: View {
                 .help("Close this window's session and continue the same conversation in your terminal")
                 .disabled(session.sessionFile == nil && !session.items.isEmpty)
                 Menu {
+                    Button("Go to File…") {
+                        showChanges = true
+                        inspectorTab = "files"
+                        workspace.searchRequest += 1
+                    }
+                    .keyboardShortcut("p", modifiers: .command)
                     Button("Reveal Folder in Finder") { NSWorkspace.shared.activateFileViewerSelecting([session.folder]) }
                     Button("Copy Terminal Command") { Pasteboard.copy(session.terminalCommand) }
                     if session.kind != .claude {
@@ -91,16 +150,11 @@ struct SessionView: View {
                 Button {
                     showChanges.toggle()
                 } label: {
-                    Label("Changes", systemImage: "sidebar.trailing")
+                    Label("Files and Changes", systemImage: "sidebar.trailing")
                 }
-                .help("Show the project's changes (⌥⌘I)")
+                .help("Show the project's files and changes (⌥⌘I)")
                 .keyboardShortcut("i", modifiers: [.command, .option])
             }
-        }
-        .sheet(isPresented: $showDetails) { SessionDetails(session: session) }
-        .task { await changes.refresh() }
-        .onChange(of: session.fileChanges) { _, _ in Task { await changes.refresh() } }
-        .onChange(of: session.state) { _, s in if s == .idle { Task { await changes.refresh() } } }
     }
 
     private var subtitle: String {
@@ -299,6 +353,7 @@ struct Composer: View {
             c.insert(SlashCommand(name: "/new", help: "start a fresh conversation in this folder"), at: 1)
         }
         c.append(SlashCommand(name: "/changes", help: "show the project's changes"))
+        c.append(SlashCommand(name: "/files", help: "show the project's files"))
         return c
     }
     private var matching: [SlashCommand] {
@@ -507,7 +562,9 @@ struct Composer: View {
             case "/compact": session.compact()
             case "/new": app.restart(session, fresh: true)
             case "/terminal": app.continueInTerminal(session)
-            case "/changes": UserDefaults.standard.set(true, forKey: "showChanges")
+            case "/changes", "/files":
+                UserDefaults.standard.set(true, forKey: "showChanges")
+                UserDefaults.standard.set(c.name == "/files" ? "files" : "changes", forKey: "inspectorTab")
             default: break
             }
             return
@@ -543,6 +600,8 @@ struct ContextMeter: View {
             }
             Text(window.map { "\(Fmt.tokens(used)) of \(Fmt.tokens($0))" } ?? "\(Fmt.tokens(used)) tokens")
                 .monospacedDigit()
+                .lineLimit(1)
+                .fixedSize()
         }
         .font(.caption)
         .foregroundStyle(.secondary)
@@ -678,6 +737,7 @@ private struct EndedBar: View {
 struct ChangesPane: View {
     let changes: GitChanges
     let session: AgentSession
+    var workspace: Workspace? = nil
     @State private var selected: String?
 
     var body: some View {
@@ -823,8 +883,9 @@ struct ChangesPane: View {
     }
 
     @ViewBuilder private func fileMenu(_ f: GitChanges.File) -> some View {
-        let url = session.folder.appending(path: f.path)
-        Button("Open") { NSWorkspace.shared.open(url) }
+        let url = changes.url(of: f)
+        if let workspace, f.code != "D" { Button("Open in Editor") { workspace.open(url: url) } }
+        Button("Open with Default App") { NSWorkspace.shared.open(url) }
         Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
         Divider()
         Button("Copy Path") { Pasteboard.copy(f.path) }

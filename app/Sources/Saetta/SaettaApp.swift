@@ -62,6 +62,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         MainActor.assumeIsolated {
             let app = AppModel.shared
+            let unsaved = app.unsavedFiles
+            if !unsaved.isEmpty {
+                let a = NSAlert()
+                a.messageText = unsaved.count == 1 ? "Save the changes to \(unsaved[0].name)?" : "Save the changes to \(unsaved.count) files?"
+                a.informativeText = "Your edits are lost if you don't save them."
+                a.addButton(withTitle: "Save")
+                a.addButton(withTitle: "Cancel")
+                a.addButton(withTitle: "Don't Save")
+                switch a.runModal() {
+                case .alertFirstButtonReturn:
+                    let failed = unsaved.filter { !$0.save() }
+                    if !failed.isEmpty {
+                        let b = NSAlert()
+                        b.messageText = failed.count == 1 ? "\(failed[0].name) was not saved" : "\(failed.count) files were not saved"
+                        b.informativeText = failed.map { f in
+                            "\(f.relativePath): " + (f.changedOnDisk ? "it changed on disk; choose Reload or Keep Mine in its tab" : f.needsUTF8 ? "it needs saving as UTF-8" : f.error ?? "write error")
+                        }.joined(separator: "\n") + "\n\nSaetta stays open."
+                        b.runModal()
+                        return .terminateCancel
+                    }
+                case .alertThirdButtonReturn: break
+                default: return .terminateCancel
+                }
+            }
             let working = app.sessions.filter { $0.state == .working }
             if !working.isEmpty && Prefs.bool(Prefs.confirmQuit) {
                 let a = NSAlert()

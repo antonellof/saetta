@@ -90,6 +90,12 @@ final class AppModel {
             if let d = try? Data(contentsOf: URL(filePath: parts[0])) { s.ingest(d) }
             sessions.append(s)
             selection = .session(s.id)
+            // SAETTA_APP_OPEN=<path>[,<path>...] opens those files of the folder in the editor
+            if let open = ProcessInfo.processInfo.environment["SAETTA_APP_OPEN"] {
+                let w = workspace(for: folder)
+                for p in open.split(separator: ",") { w.open(String(p)); w.reveal(String(p)) }
+                UserDefaults.standard.set("files", forKey: "inspectorTab")
+            }
         }
         if let show = ProcessInfo.processInfo.environment["SAETTA_APP_SHOW"], let sec = Section(rawValue: show) { selection = .section(sec) }
     }
@@ -128,6 +134,18 @@ final class AppModel {
         let p = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         if !p.isEmpty { s.send(p) }
     }
+
+    /// The project folders open in the Files pane and the editor, by path: shared by the
+    /// sessions in one folder, kept while the app runs.
+    @ObservationIgnored private var workspaceStore: [String: Workspace] = [:]
+    func workspace(for folder: URL) -> Workspace {
+        let k = folder.standardizedFileURL.path
+        if let w = workspaceStore[k] { return w }
+        let w = Workspace(folder: folder)
+        workspaceStore[k] = w
+        return w
+    }
+    var unsavedFiles: [OpenFile] { workspaceStore.values.flatMap(\.dirtyFiles) }
 
     /// A session asked for while no model was running: the app started the server for it, and
     /// it opens once the server answers /health (launchQueued, called as the status changes).

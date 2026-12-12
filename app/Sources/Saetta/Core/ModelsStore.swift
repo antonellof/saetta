@@ -45,11 +45,12 @@ final class ModelsStore {
     var downloaded: [ModelList.Model] { list?.models.filter(\.downloaded) ?? [] }
     var recommended: ModelList.Model? { list?.models.first { $0.recommended } }
 
-    /// The pack to start the server with when none is chosen: the last one used, else the
-    /// recommended one, else the first downloaded one that fits.
+    /// The pack to start the server with when none is chosen: the one picked in setup, else
+    /// the last one used, else the recommended one, else the first downloaded one that fits.
     var defaultPack: ModelList.Model? {
         let runnable = downloaded.filter(\.fits)
-        return runnable.first(where: \.last) ?? runnable.first(where: \.recommended) ?? runnable.first
+        let preferred = UserDefaults.standard.string(forKey: Prefs.preferredPack) ?? ""
+        return runnable.first(where: { !preferred.isEmpty && $0.packArg == preferred }) ?? runnable.first(where: \.last) ?? runnable.first(where: \.recommended) ?? runnable.first
     }
 
     func stateBytes(for m: ModelList.Model) -> UInt64 {

@@ -57,6 +57,9 @@ struct ContentView: View {
         .sheet(isPresented: $app.showNewSession) {
             NewSessionSheet()
         }
+        .sheet(isPresented: $app.showOnboarding) {
+            OnboardingView(start: app.onboardingStep)
+        }
         .dropDestination(for: URL.self) { urls, _ in
             guard let u = urls.first, u.hasDirectoryPath else { return false }
             app.pendingFolder = u

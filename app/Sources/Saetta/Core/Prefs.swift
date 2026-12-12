@@ -23,6 +23,9 @@ enum Prefs {
     static let notifySound = "notifySound"             // "Default", "None" or a system sound name
     // Updates
     static let autoCheckUpdates = "autoCheckUpdates"
+    // Setup
+    static let onboarded = "onboarded"                 // the first-run setup was finished or skipped
+    static let preferredPack = "preferredPack"         // the model chosen in setup (packArg); empty: automatic
 
     static let defaults: [String: Any] = [
         confirmQuit: true, dockBadge: true, trustByDefault: false,

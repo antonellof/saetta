@@ -53,6 +53,12 @@ final class AppModel {
         }
     }
     var showNewSession = false
+    /// The first-run setup (Views/OnboardingView.swift): on first launch, and from Quick Setup.
+    /// Development: SAETTA_APP_ONBOARDING=<step> opens it on that step (welcome, model, ...).
+    var showOnboarding = !UserDefaults.standard.bool(forKey: Prefs.onboarded) || ProcessInfo.processInfo.environment["SAETTA_APP_ONBOARDING"] != nil
+    var onboardingStep = ProcessInfo.processInfo.environment["SAETTA_APP_ONBOARDING"].flatMap { s in
+        OnboardingView.Step.allCases.first { $0.title.lowercased() == s.lowercased() }
+    } ?? .welcome
     /// A folder dropped on the window or the Dock icon, for the next new session.
     var pendingFolder: URL?
 
@@ -61,7 +67,10 @@ final class AppModel {
         server.defaultContext = { [weak self] pack in
             self?.models.list?.models.first { $0.packArg == pack }?.ctx.flatMap { $0 > 0 ? $0 : nil }
         }
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        // asked in the setup's Settings step on first run, where the reason is on screen
+        if Prefs.bool(Prefs.onboarded) {
+            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        }
         if Prefs.bool(Prefs.autoCheckUpdates) {
             Task { [updater] in
                 await updater.check()

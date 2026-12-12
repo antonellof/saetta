@@ -130,6 +130,13 @@ struct AppCommands: Commands {
     @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            Button("Quick Setup…") {
+                openWindow(id: "main")
+                app.onboardingStep = .welcome
+                app.showOnboarding = true
+            }
+        }
         CommandGroup(after: .newItem) {
             Button("New Agent Session…") {
                 openWindow(id: "main")

@@ -38,7 +38,7 @@ enum AgentKind: String, CaseIterable, Identifiable, Codable {
         }
     }
     /// The command a person types for it (from the project folder).
-    var cliCommand: String { "saetta start \(rawValue)" }
+    var cliCommand: String { CLI.commandName + " start \(rawValue)" }
     /// Whether the app can drive it natively (an rpc or stream-json mode).
     var native: Bool { self != .opencode }
     /// The command on PATH (Saetta Code is part of the saetta binary).
@@ -127,6 +127,12 @@ final class AgentSession: Identifiable {
     /// Thinking effort (Saetta Code and pi): the current level and the ones the model takes.
     var thinkingLevel: String?
     var thinkingLevels: [String] = []
+    /// Models this session can switch to (Saetta Code and pi: the loaded model and the
+    /// providers of models.json), from get_available_models.
+    struct ModelChoice: Hashable { let provider: String; let id: String; let name: String; let contextWindow: Int? }
+    var availableModels: [ModelChoice] = []
+    var modelID: String?
+    var modelProvider: String?
     /// When the running turn began, for the "Working 12s" line.
     var turnStarted: Date?
     /// Bumped when a tool that may change files finishes, so the Changes pane refreshes.
@@ -144,6 +150,7 @@ final class AgentSession: Identifiable {
     private var toolItems: [String: UUID] = [:]
     private var pending: [String: UUID] = [:] // request id -> item (bash)
     private var thinkingItem: UUID?
+    private var checkIdle = false
     private let resumeRef: String?
 
     /// resume: a session file (Saetta Code, pi) or session id (Claude Code) to continue.
@@ -231,6 +238,7 @@ final class AgentSession: Identifiable {
             } else {
                 request(["type": "get_state"])
                 request(["type": "get_available_thinking_levels"])
+                request(["type": "get_available_models"])
                 if resumeRef != nil { request(["type": "get_messages"]) }
             }
         } catch {
@@ -299,6 +307,12 @@ final class AgentSession: Identifiable {
         request(["type": "bash", "command": command])
     }
 
+    /// Switches this session to another of its models (Saetta Code and pi).
+    func setModel(_ m: ModelChoice) {
+        guard canSteer, isRunning else { return }
+        request(["type": "set_model", "provider": m.provider, "modelId": m.id])
+    }
+
     func setThinking(_ level: String) {
         guard kind == .code || kind == .pi else { return }
         request(["type": "set_thinking_level", "level": level])
@@ -312,9 +326,13 @@ final class AgentSession: Identifiable {
     /// The shell command that continues this conversation in a terminal.
     var terminalCommand: String {
         var c = "cd " + Self.shellQuote(folder.path) + "\n" + kind.cliCommand
-        if let r = sessionFile { c += kind == .claude ? " -- --resume \(r)" : " -- --session " + Self.shellQuote(r) }
+        let args = terminalArgs
+        if !args.isEmpty { c += " -- " + args.map(Self.shellQuote).joined(separator: " ") }
         return c
     }
+
+    /// The agent's arguments that continue this conversation in a terminal.
+    var terminalArgs: [String] { resumeArgs + (kind == .code && launchArgs.approve ? ["--approve"] : []) }
 
     var resumeArgs: [String] {
         guard let r = sessionFile else { return [] }
@@ -389,6 +407,20 @@ final class AgentSession: Identifiable {
                 }
                 fileChanges += 1
             }
+            if cmd == "get_available_models", let d = e["data"] as? [String: Any], let ms = d["models"] as? [[String: Any]] {
+                availableModels = ms.compactMap { m in
+                    guard let id = m["id"] as? String, let p = m["provider"] as? String else { return nil }
+                    return ModelChoice(provider: p, id: id, name: m["name"] as? String ?? id, contextWindow: m["contextWindow"] as? Int)
+                }
+            }
+            if cmd == "set_model", e["success"] as? Bool == true, let m = e["data"] as? [String: Any] {
+                model = m["name"] as? String ?? m["id"] as? String
+                modelID = m["id"] as? String
+                modelProvider = m["provider"] as? String
+                contextWindow = m["contextWindow"] as? Int
+                items.append(TranscriptItem(.notice("Model: \(model ?? "?")")))
+                request(["type": "get_available_thinking_levels"])
+            }
             if cmd == "get_available_thinking_levels", let d = e["data"] as? [String: Any] {
                 thinkingLevels = d["levels"] as? [String] ?? []
                 if let l = d["currentLevel"] as? String { thinkingLevel = l }
@@ -396,10 +428,22 @@ final class AgentSession: Identifiable {
             if cmd == "get_messages", let d = e["data"] as? [String: Any], let msgs = d["messages"] as? [[String: Any]] {
                 items.insert(contentsOf: Self.history(msgs), at: 0)
             }
+            if cmd == "steer" || cmd == "prompt", (e["data"] as? [String: Any])?["disposition"] as? String == "queued" {
+                // sent as the run ended: it waits for the next one, so check whether one runs
+                checkIdle = true
+                request(["type": "get_state"])
+            }
             if cmd == "get_state", let d = e["data"] as? [String: Any] {
+                if checkIdle, state == .working, d["isStreaming"] as? Bool == false {
+                    state = .idle
+                    items.append(TranscriptItem(.notice("Your message arrived as the turn ended: send it again to start a new turn")))
+                }
+                checkIdle = false
                 if let l = d["thinkingLevel"] as? String { thinkingLevel = l }
                 if let m = d["model"] as? [String: Any] {
                     model = m["name"] as? String ?? m["id"] as? String
+                    modelID = m["id"] as? String
+                    modelProvider = m["provider"] as? String
                     contextWindow = m["contextWindow"] as? Int
                 }
                 sessionFile = d["sessionFile"] as? String
@@ -483,12 +527,11 @@ final class AgentSession: Identifiable {
             state = .idle
             request(["type": "get_state"])
             onTurnEnd?(self)
-        case "agent_settled", "agent_end":
-            if type == "agent_settled" || state == .working {
-                state = .idle
-                request(["type": "get_state"])
-                if type == "agent_settled" { onTurnEnd?(self) }
-            }
+        case "agent_settled":
+            // the run is over (agent_end comes before a retry or a compaction that continues it)
+            state = .idle
+            request(["type": "get_state"])
+            onTurnEnd?(self)
         default: break
         }
     }
@@ -506,7 +549,12 @@ final class AgentSession: Identifiable {
                 for c in m["content"] as? [[String: Any]] ?? [] {
                     switch c["type"] as? String {
                     case "text": if let t = c["text"] as? String, !t.isEmpty { out.append(TranscriptItem(.assistant(t))) }
-                    case "thinking": if let t = c["thinking"] as? String, !t.isEmpty { out.append(TranscriptItem(.thinking(t))) }
+                    case "thinking":
+                        if let t = c["thinking"] as? String, !t.isEmpty {
+                            var it = TranscriptItem(.thinking(t))
+                            it.seconds = -1 // ended, length unknown
+                            out.append(it)
+                        }
                     case "toolCall":
                         let id = c["id"] as? String ?? UUID().uuidString
                         tools[id] = out.count
@@ -627,7 +675,7 @@ enum TerminalLauncher {
         #!/bin/zsh -l
         cd \(q(folder.path)) || exit 1
         rm -f \(q(file.path))
-        exec \(q(bin.path)) start \(kind.rawValue)\(args.isEmpty ? "" : " -- " + args.map(q).joined(separator: " "))
+        exec \(CLI.commandName == "saetta" ? "saetta" : q(bin.path)) start \(kind.rawValue)\(args.isEmpty ? "" : " -- " + args.map(q).joined(separator: " "))
 
         """
         try script.write(to: file, atomically: true, encoding: .utf8)
@@ -668,8 +716,27 @@ enum TerminalLauncher {
     }
 }
 
-/// Another process's working folder (an agent started from a terminal), through proc_pidinfo.
+/// Another process's working folder (an agent started from a terminal) and parent, through
+/// proc_pidinfo.
 enum ProcessInfoReader {
+    static func parent(_ pid: Int32) -> Int32? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return Int32(info.pbi_ppid)
+    }
+
+    /// Whether pid is ancestor or pid itself.
+    static func descends(_ pid: Int32, from ancestor: Int32) -> Bool {
+        var p = pid
+        for _ in 0..<8 {
+            if p == ancestor { return true }
+            guard let q = parent(p), q > 1 else { return false }
+            p = q
+        }
+        return false
+    }
+
     static func cwd(_ pid: Int32) -> String? {
         var info = proc_vnodepathinfo()
         let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)

@@ -47,4 +47,23 @@ import Testing
         #expect(UnifiedDiff(g.diffs[n.id] ?? "").lines.filter { $0.kind == .added }.map(\.new) == [1, 2])
         #expect(UnifiedDiff(g.diffs[a.id] ?? "").added == 2)
     }
+
+    @Test func quotedPathsAndRefreshQueue() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "saetta-git-\(UUID().uuidString.prefix(6))")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func sh(_ a: [String]) { _ = GitChanges.git(dir, a) }
+        sh(["init", "-q"])
+        let odd = "we \"ird\" name.txt"
+        try "a\n".write(to: dir.appending(path: odd), atomically: true, encoding: .utf8)
+        sh(["add", "."])
+        sh(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c"])
+        try "a\nb\nc\n".write(to: dir.appending(path: odd), atomically: true, encoding: .utf8)
+        let g = GitChanges(folder: dir)
+        async let first: Void = g.refresh()
+        async let second: Void = g.refresh() // during the first: runs again after it, not dropped
+        _ = await (first, second)
+        let f = try #require(g.files.first { $0.path == odd })
+        #expect(f.added == 2 && f.removed == 0)
+    }
 }

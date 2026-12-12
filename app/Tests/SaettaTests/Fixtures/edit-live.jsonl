@@ -1,0 +1,148 @@
+{"type": "response", "command": "get_state", "success": true, "data": {"model": {"id": "inkling-2-mini", "name": "inkling-2-mini", "contextWindow": 1048576}, "thinkingLevel": "medium", "isStreaming": false, "sessionFile": "/Users/u/.saetta/sessions/ws/live.jsonl"}}
+{"id": "2", "type": "response", "command": "get_available_thinking_levels", "success": true, "data": {"levels": ["off", "minimal", "low", "medium", "high"]}}
+{"id": "3", "type": "response", "command": "prompt", "success": true, "data": {"disposition": "started"}}
+{"type": "agent_start"}
+{"type": "message_start"}
+{"type": "message_start"}
+{"type": "message_start"}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_start", "contentIndex": 0}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": "The"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " user"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " wants"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " me"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " to"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " replace"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " \""}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": "alpha"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": "\""}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " with"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " \""}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": "gamma"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": "\""}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " in"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " a"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": "."}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": "txt"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " using"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " the"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " edit"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " tool"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": ","}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " then"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " reply"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " with"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " one"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " short"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " sentence"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": "."}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " Let"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " me"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " check"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " the"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " file"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " first"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": "."}}
+{"type": "message_update", "assistantMessageEvent": {"type": "toolcall_start", "contentIndex": 1}}
+{"type": "message_update", "assistantMessageEvent": {"type": "toolcall_delta", "contentIndex": 1, "delta": "{\"command\":\"ls -la && cat a.txt\"}"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_end", "contentIndex": 0}}
+{"type": "message_update", "assistantMessageEvent": {"type": "toolcall_end", "contentIndex": 1, "toolCall": {"type": "toolCall", "id": "call_ad17f274ecc258f2", "name": "bash", "arguments": {"command": "ls -la && cat a.txt"}}}}
+{"type": "message_end", "message": {"role": "assistant", "usage": {"input": 2146, "output": 74, "cacheRead": 0, "cacheWrite": 0, "reasoning": 0, "totalTokens": 2220, "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0, "totalFromProvider": false}}, "stopReason": "toolUse"}}
+{"type": "tool_execution_start", "toolCallId": "call_ad17f274ecc258f2", "toolName": "bash", "args": {"command": "ls -la && cat a.txt"}}
+{"type": "tool_execution_update", "toolCallId": "call_ad17f274ecc258f2", "toolName": "bash", "args": {"command": "ls -la && cat a.txt"}, "partialResult": {"content": [], "details": {}}}
+{"type": "tool_execution_update", "toolCallId": "call_ad17f274ecc258f2", "toolName": "bash", "args": {"command": "ls -la && cat a.txt"}, "partialResult": {"content": [{"type": "text", "text": "total 8\ndrwxr-xr-x@  4 u  wheel  128 Dec 12 09:14 .\ndrwxr-xr-x@ 18 u  wheel  576 Dec 12 09:14 ..\ndrwxr-xr-x@ 12 u  wheel  384 Dec 12 09:14 .git\n-rw-r--r--@  1 u  wheel   23 Dec 12 09:14 a.txt\n"}], "details": {}}}
+{"type": "tool_execution_update", "toolCallId": "call_ad17f274ecc258f2", "toolName": "bash", "args": {"command": "ls -la && cat a.txt"}, "partialResult": {"content": [{"type": "text", "text": "total 8\ndrwxr-xr-x@  4 u  wheel  128 Dec 12 09:14 .\ndrwxr-xr-x@ 18 u  wheel  576 Dec 12 09:14 ..\ndrwxr-xr-x@ 12 u  wheel  384 Dec 12 09:14 .git\n-rw-r--r--@  1 u  wheel   23 Dec 12 09:14 a.txt\nalpha beta\nsecond line\n"}], "details": {}}}
+{"type": "tool_execution_end", "toolCallId": "call_ad17f274ecc258f2", "toolName": "bash", "isError": false, "result": {"content": [{"type": "text", "text": "total 8\ndrwxr-xr-x@  4 u  wheel  128 Dec 12 09:14 .\ndrwxr-xr-x@ 18 u  wheel  576 Dec 12 09:14 ..\ndrwxr-xr-x@ 12 u  wheel  384 Dec 12 09:14 .git\n-rw-r--r--@  1 u  wheel   23 Dec 12 09:14 a.txt\nalpha beta\nsecond line\n"}], "details": {}}}
+{"type": "message_start"}
+{"type": "message_start"}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_start", "contentIndex": 0}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": "The"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " file"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " contains"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " \""}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": "alpha"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " beta"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": "\""}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " on"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " the"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " first"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " line"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": "."}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " I"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " need"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " to"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " replace"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " \""}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": "alpha"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": "\""}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " with"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " \""}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": "gamma"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": "\""}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " using"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " the"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " edit"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " tool"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": "."}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " The"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " word"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " \""}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": "alpha"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": "\""}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " appears"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " once"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": "."}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " Let"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " me"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " use"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " the"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " edit"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " tool"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": "."}}
+{"type": "message_update", "assistantMessageEvent": {"type": "toolcall_start", "contentIndex": 1}}
+{"type": "message_update", "assistantMessageEvent": {"type": "toolcall_delta", "contentIndex": 1, "delta": "{\"edits\":[{\"oldText\":\"alpha\",\"newText\":\"gamma\"}],\"path\":\"a.txt\"}"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_end", "contentIndex": 0}}
+{"type": "message_update", "assistantMessageEvent": {"type": "toolcall_end", "contentIndex": 1, "toolCall": {"type": "toolCall", "id": "call_5be8f3db1caf1c7d", "name": "edit", "arguments": {"edits": [{"oldText": "alpha", "newText": "gamma"}], "path": "a.txt"}}}}
+{"type": "message_end", "message": {"role": "assistant", "usage": {"input": 128, "output": 103, "cacheRead": 2219, "cacheWrite": 0, "reasoning": 0, "totalTokens": 2450, "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0, "totalFromProvider": false}}, "stopReason": "toolUse"}}
+{"type": "tool_execution_start", "toolCallId": "call_5be8f3db1caf1c7d", "toolName": "edit", "args": {"edits": [{"oldText": "alpha", "newText": "gamma"}], "path": "a.txt"}}
+{"type": "tool_execution_end", "toolCallId": "call_5be8f3db1caf1c7d", "toolName": "edit", "isError": false, "result": {"content": [{"type": "text", "text": "Successfully replaced 1 block(s) in a.txt."}], "details": {"diff": "-1 alpha beta\n+1 gamma beta\n 2 second line", "patch": "--- a.txt\n+++ a.txt\n@@ -1,2 +1,2 @@\n-alpha beta\n+gamma beta\n second line\n", "firstChangedLine": 1}}}
+{"type": "message_start"}
+{"type": "message_start"}
+{"type": "message_update", "assistantMessageEvent": {"type": "toolcall_start", "contentIndex": 0}}
+{"type": "message_update", "assistantMessageEvent": {"type": "toolcall_delta", "contentIndex": 0, "delta": "{\"command\":\"cat a.txt\"}"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "toolcall_end", "contentIndex": 0, "toolCall": {"type": "toolCall", "id": "call_fbf2fec525e8be2f", "name": "bash", "arguments": {"command": "cat a.txt"}}}}
+{"type": "message_end", "message": {"role": "assistant", "usage": {"input": 19, "output": 31, "cacheRead": 2449, "cacheWrite": 0, "reasoning": 0, "totalTokens": 2499, "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0, "totalFromProvider": false}}, "stopReason": "toolUse"}}
+{"type": "tool_execution_start", "toolCallId": "call_fbf2fec525e8be2f", "toolName": "bash", "args": {"command": "cat a.txt"}}
+{"type": "tool_execution_update", "toolCallId": "call_fbf2fec525e8be2f", "toolName": "bash", "args": {"command": "cat a.txt"}, "partialResult": {"content": [], "details": {}}}
+{"type": "tool_execution_update", "toolCallId": "call_fbf2fec525e8be2f", "toolName": "bash", "args": {"command": "cat a.txt"}, "partialResult": {"content": [{"type": "text", "text": "gamma beta\nsecond line\n"}], "details": {}}}
+{"type": "tool_execution_end", "toolCallId": "call_fbf2fec525e8be2f", "toolName": "bash", "isError": false, "result": {"content": [{"type": "text", "text": "gamma beta\nsecond line\n"}], "details": {}}}
+{"type": "message_start"}
+{"type": "message_start"}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_start", "contentIndex": 0}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": "Done"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": "."}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " Reply"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " with"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " one"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " short"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": " sentence"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": "."}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_start", "contentIndex": 1}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "Re"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "placed"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": " \""}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "alpha"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "\""}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": " with"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": " \""}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "gamma"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "\""}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": " in"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": " a"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "."}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "txt"}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "."}}
+{"type": "message_update", "assistantMessageEvent": {"type": "thinking_end", "contentIndex": 0}}
+{"type": "message_update", "assistantMessageEvent": {"type": "text_end", "contentIndex": 1}}
+{"type": "message_end", "message": {"role": "assistant", "usage": {"input": 10, "output": 29, "cacheRead": 2499, "cacheWrite": 0, "reasoning": 0, "totalTokens": 2538, "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0, "totalFromProvider": false}}, "stopReason": "stop"}}
+{"type": "agent_settled"}
+{"id": "4", "type": "response", "command": "bash", "success": true, "data": {"output": " a.txt | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n", "exitCode": 0, "cancelled": false, "truncated": false}}

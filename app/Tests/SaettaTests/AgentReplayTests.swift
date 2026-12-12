@@ -101,3 +101,81 @@ import Testing
         #expect(items[2].kind == .tool(name: "read", args: #"{"path":"a"}"#, output: "body", isError: false, running: false))
     }
 }
+
+// A recorded Saetta Code rpc session (2026-12-12, Inkling 2 Mini, joined through `saetta start
+// code --join` to a Saetta Code holding the model): an edit of a.txt. Reduced to the fields the
+// app reads (no system prompt, no local paths); the requests were sent by hand, so their ids are
+// not the app's and the `!git diff --stat` response at the end matches no item.
+@MainActor @Suite struct AgentLiveEditTests {
+    @Test func recordedEdit() throws {
+        let url = try #require(Bundle.module.url(forResource: "edit-live", withExtension: "jsonl", subdirectory: "Fixtures"))
+        let data = try Data(contentsOf: url)
+        let s = AgentSession(replaying: .code)
+        var i = 0
+        while i < data.count { s.ingest(data.subdata(in: i..<min(i + 900, data.count))); i += 900 }
+        #expect(s.model == "inkling-2-mini")
+        #expect(s.thinkingLevels.contains("medium"))
+        let edit = try #require(s.items.first { if case .tool("edit", _, _, false, false) = $0.kind { true } else { false } })
+        let d = UnifiedDiff(edit.diff ?? "")
+        #expect(d.added == 1 && d.removed == 1)
+        #expect(d.lines.contains { $0.kind == .added && $0.text.contains("gamma") && $0.new == 1 })
+        #expect(s.state == .idle)
+        #expect(s.fileChanges >= 1)
+        #expect(!s.items.contains { if case .error = $0.kind { true } else { false } })
+    }
+}
+
+// Model switching in a session: get_available_models fills the menu, a set_model response
+// (src/code_rpc.c: the model object) updates the model and its context.
+@MainActor @Suite struct AgentModelTests {
+    @Test func switchModel() throws {
+        let s = AgentSession(replaying: .code)
+        func feed(_ j: String) { s.ingest(Data(j.utf8) + [0x0A]) }
+        feed(#"{"type":"response","command":"get_state","success":true,"data":{"model":{"id":"inkling-2-mini","name":"inkling-2-mini","provider":"saetta","contextWindow":1048576}}}"#)
+        feed(#"{"type":"response","command":"get_available_models","success":true,"data":{"models":[{"id":"inkling-2-mini","name":"inkling-2-mini","provider":"saetta","contextWindow":1048576},{"id":"gpt-x","name":"GPT X","provider":"work","contextWindow":200000}]}}"#)
+        #expect(s.availableModels.count == 2)
+        #expect(s.modelID == "inkling-2-mini" && s.modelProvider == "saetta")
+        s.setModel(s.availableModels[1])
+        feed(#"{"type":"response","command":"set_model","success":true,"data":{"id":"gpt-x","name":"GPT X","provider":"work","contextWindow":200000}}"#)
+        #expect(s.model == "GPT X" && s.modelID == "gpt-x" && s.contextWindow == 200000)
+        feed(#"{"type":"response","command":"set_model","success":false,"error":"Model not found: a/b"}"#)
+        #expect(s.items.contains { $0.kind == .error("Model not found: a/b") })
+        #expect(s.model == "GPT X")
+    }
+}
+
+// Review findings 2026-12-12: agent_end before a retry does not end the turn; a steer queued as
+// the run ended returns the session to idle once get_state says nothing runs.
+@MainActor @Suite struct AgentStateTests {
+    func feed(_ s: AgentSession, _ j: String) { s.ingest(Data(j.utf8) + [0x0A]) }
+
+    @Test func agentEndIsNotTheEnd() {
+        let s = AgentSession(replaying: .code)
+        feed(s, #"{"type":"agent_start"}"#)
+        #expect(s.state == .working)
+        feed(s, #"{"type":"agent_end","willRetry":true}"#)
+        feed(s, #"{"type":"auto_retry_start"}"#)
+        #expect(s.state == .working)
+        feed(s, #"{"type":"agent_settled"}"#)
+        #expect(s.state == .idle)
+    }
+
+    @Test func queuedSteer() {
+        let s = AgentSession(replaying: .code)
+        feed(s, #"{"type":"agent_start"}"#)
+        s.send("also check b.txt") // a steer while working
+        feed(s, #"{"type":"response","command":"steer","success":true,"data":{"disposition":"queued"}}"#)
+        #expect(s.state == .working)
+        feed(s, #"{"type":"response","command":"get_state","success":true,"data":{"isStreaming":false}}"#)
+        #expect(s.state == .idle)
+        // a get_state that is not that check leaves a working session alone
+        feed(s, #"{"type":"agent_start"}"#)
+        feed(s, #"{"type":"response","command":"get_state","success":true,"data":{"isStreaming":false}}"#)
+        #expect(s.state == .working)
+    }
+
+    @Test func resumedThinkingIsNotLive() {
+        let items = AgentSession.history([["role": "assistant", "content": [["type": "thinking", "thinking": "hmm"]]]])
+        #expect(items.first?.seconds == -1)
+    }
+}

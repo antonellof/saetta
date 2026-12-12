@@ -29,6 +29,7 @@ final class GitChanges {
     var files: [File] = []
     var diffs: [String: String] = [:] // File.id -> unified diff
     var loading = false
+    private var again = false
 
     init(folder: URL) { self.folder = folder }
 
@@ -44,10 +45,18 @@ final class GitChanges {
         var diffs: [String: String] = [:]
     }
 
+    /// Reads the state again; a call while a read runs makes it run once more after.
     func refresh() async {
-        guard !loading else { return }
+        if loading { again = true; return }
         loading = true
         defer { loading = false }
+        repeat {
+            again = false
+            await readOnce()
+        } while again
+    }
+
+    private func readOnce() async {
         let dir = folder
         let r = await Task.detached { Self.read(dir) }.value
         isRepo = r.repo
@@ -78,21 +87,16 @@ final class GitChanges {
             s.commit = l.components(separatedBy: "\u{0}")
         }
         // numstat per side: staged (index vs HEAD) and unstaged (worktree vs index)
+        // numstat -z: "add\tdel\tpath\0", and for a rename "add\tdel\t\0old\0new\0"
         func numstat(_ args: [String]) -> [String: (Int, Int, Bool)] {
             var m: [String: (Int, Int, Bool)] = [:]
-            for l in git(dir, ["diff", "--numstat", "-M"] + args).out.split(separator: "\n") {
-                let p = l.split(separator: "\t", maxSplits: 2).map(String.init)
-                guard p.count == 3 else { continue }
-                var path = p[2]
-                if let r = path.range(of: " => ") { // a/{x => y}/z or x => y
-                    if let o = path.firstIndex(of: "{"), let c = path.firstIndex(of: "}") {
-                        let inner = path[path.index(after: o)..<c]
-                        let new = inner.components(separatedBy: " => ").last ?? ""
-                        path = String(path[..<o]) + new + String(path[path.index(after: c)...])
-                        path = path.replacingOccurrences(of: "//", with: "/")
-                    } else { path = String(path[r.upperBound...]) }
-                }
-                m[path] = (Int(p[0]) ?? 0, Int(p[1]) ?? 0, p[0] == "-")
+            var parts = git(dir, ["diff", "--numstat", "-z", "-M"] + args).out.split(separator: "\u{0}", omittingEmptySubsequences: false).map(String.init)[...]
+            while let head = parts.popFirst() {
+                let f = head.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
+                guard f.count == 3 else { continue }
+                var path = f[2]
+                if path.isEmpty { _ = parts.popFirst(); path = parts.popFirst() ?? "" }
+                m[path] = (Int(f[0]) ?? 0, Int(f[1]) ?? 0, f[0] == "-")
             }
             return m
         }
@@ -106,7 +110,8 @@ final class GitChanges {
             if wantOld { entries[entries.count - 1].1 = line; wantOld = false; continue }
             guard line.count > 3 else { continue }
             entries.append((line, nil))
-            wantOld = line.first == "R" || line.first == "C"
+            let xy = line.prefix(2)
+            wantOld = xy.contains("R") || xy.contains("C")
         }
         for raw in entries {
             let line = raw.0
@@ -115,9 +120,13 @@ final class GitChanges {
             let old = raw.1
             if x == "?" {
                 let url = dir.appending(path: path)
-                let data = (try? Data(contentsOf: url)) ?? Data()
-                let text = String(data: data.prefix(2_000_000), encoding: .utf8)
                 var f = File(path: path, oldPath: nil, code: "?", group: .untracked, added: 0, removed: 0)
+                // read only small files, and only the first few hundred (a build folder that is
+                // not ignored would mean thousands of reads on every refresh)
+                let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                let readable = size <= 512_000 && s.files.count(where: { $0.group == .untracked }) < 300
+                let data = readable ? ((try? Data(contentsOf: url)) ?? Data()) : Data()
+                let text = readable && !data.contains(0) ? String(decoding: data, as: UTF8.self) : nil
                 if let text {
                     let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
                     let n = text.hasSuffix("\n") ? lines.count - 1 : lines.count

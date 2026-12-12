@@ -10,14 +10,13 @@ struct AgentsView: View {
             VStack(alignment: .leading, spacing: 30) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Coding agents").font(.largeTitle.weight(.semibold))
-                    Text("Every agent shares the server and its model. Run one here, or in your terminal with the command shown.")
+                    Text("Every agent shares the server and its model. Pick one: run it in this window, or in your terminal with the command shown.")
                         .foregroundStyle(.secondary)
                 }
                 StartPanel()
                     .padding(20)
                     .background(.background.secondary, in: .rect(cornerRadius: 16))
                 RunningSessions()
-                AllAgents()
             }
             .padding(28)
             .frame(maxWidth: 900, alignment: .leading)
@@ -29,36 +28,50 @@ struct AgentsView: View {
 
 // MARK: start
 
-/// Pick the agent, the folder and where it runs. In this window: an optional first task and
-/// Start. In a terminal: the command to run, in full, with Copy and Open in Terminal.
+/// One view per agent: pick it in the tiles, and its card shows both ways to run it side by
+/// side: in this window (a first task and Start) and in a terminal (the full command, its
+/// continue form, Copy and Open in Terminal). An agent with no window mode, or not installed,
+/// shows only what applies.
 struct StartPanel: View {
     @Environment(AppModel.self) private var app
     var onStart: (() -> Void)? = nil
     @AppStorage("lastAgent") private var kindRaw = AgentKind.code.rawValue
-    @AppStorage("startInTerminal") private var inTerminal = false
     @AppStorage("claudePermissionMode") private var claudeMode = "default"
     @AppStorage("terminalApp") private var terminalApp = "Terminal"
     @State private var folder: URL? = UserDefaults.standard.string(forKey: "lastFolder").map { URL(filePath: $0) }
     @State private var approve = false
     @State private var task = ""
     @State private var error: String?
-    @FocusState private var taskFocused: Bool
 
     private var kind: AgentKind { AgentKind(rawValue: kindRaw) ?? .code }
-    private var terminal: Bool { inTerminal || !kind.native }
+    /// A running model this agent's window session can join: the server, or for Saetta Code a
+    /// Saetta Code holding the model in its process (saetta start code --join shares it).
+    private var canJoin: Bool { app.canJoin(kind) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            agentPicker
+            HStack(spacing: 10) {
+                ForEach(AgentKind.allCases) { k in
+                    AgentTile(kind: k, selected: k == kind) { kindRaw = k.rawValue }
+                }
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Image(systemName: kind.symbol).font(.title2).foregroundStyle(.tint)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(kind.title).font(.title3.weight(.semibold))
+                    Text(kind.blurb).font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.top, 4)
             folderRow
             optionsRow
-            Divider()
             if !kind.installed, let cmd = kind.installCommand {
-                installBox(cmd)
-            } else if terminal {
-                terminalBox
+                card("Install \(kind.title)", systemImage: "arrow.down.circle") { installBox(cmd) }
             } else {
-                inAppBox
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: 14) { ways }
+                    VStack(alignment: .leading, spacing: 14) { ways }
+                }
             }
             if let error { Text(error).foregroundStyle(.red).font(.callout) }
         }
@@ -67,12 +80,24 @@ struct StartPanel: View {
         }
     }
 
-    private var agentPicker: some View {
-        HStack(spacing: 10) {
-            ForEach(AgentKind.allCases) { k in
-                AgentTile(kind: k, selected: k == kind) { kindRaw = k.rawValue }
-            }
+    @ViewBuilder private var ways: some View {
+        if kind.native {
+            card("In Saetta", systemImage: "macwindow") { inAppBox }
+                .frame(minWidth: 330, maxWidth: .infinity)
         }
+        card("In your terminal", systemImage: "apple.terminal") { terminalBox }
+            .frame(minWidth: 380, maxWidth: .infinity)
+    }
+
+    private func card<C: View>(_ title: String, systemImage: String, @ViewBuilder _ content: () -> C) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(title, systemImage: systemImage).font(.headline)
+            content()
+        }
+        .padding(14)
+        .frame(maxHeight: .infinity, alignment: .topLeading)
+        .background(.background, in: .rect(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.quaternary))
     }
 
     private var folderRow: some View {
@@ -95,17 +120,6 @@ struct StartPanel: View {
             .menuStyle(.button)
             .fixedSize(horizontal: false, vertical: true)
             Spacer()
-            if kind.native {
-                Picker("Run", selection: $inTerminal) {
-                    Label("In Saetta", systemImage: "macwindow").tag(false)
-                    Label("In Terminal", systemImage: "apple.terminal").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-            } else {
-                Label("Runs in your terminal", systemImage: "apple.terminal").font(.callout).foregroundStyle(.secondary)
-            }
         }
     }
 
@@ -113,60 +127,75 @@ struct StartPanel: View {
         if kind == .code {
             Toggle("Trust this project: load its AGENTS.md, skills and MCP servers", isOn: $approve)
                 .toggleStyle(.checkbox)
-        } else if kind == .claude && !terminal {
-            HStack {
-                Text("When a tool needs approval")
-                Picker("When a tool needs approval", selection: $claudeMode) {
-                    Text("Refuse it").tag("default")
-                    Text("Allow file edits").tag("acceptEdits")
-                    Text("Allow everything").tag("bypassPermissions")
-                }
-                .labelsHidden()
-                .fixedSize()
-                Text("The window cannot ask, as the terminal does.").font(.caption).foregroundStyle(.secondary)
-            }
         }
     }
 
     private var inAppBox: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .bottom, spacing: 10) {
-                TextField("What should \(kind.title) do? (optional)", text: $task, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .lineLimit(2...6)
-                    .focused($taskFocused)
-                    .padding(10)
-                    .background(.background, in: .rect(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.quaternary))
-                    .onSubmit(start)
-                Button(action: start) {
-                    Label("Start", systemImage: "arrow.up").frame(minWidth: 70)
+            TextField("What should \(kind.title) do? (optional)", text: $task, axis: .vertical)
+                .textFieldStyle(.plain)
+                .lineLimit(3...6)
+                .padding(10)
+                .background(.background.secondary, in: .rect(cornerRadius: 8))
+                .onSubmit(start)
+            if kind == .claude {
+                HStack {
+                    Text("Tools that need approval").font(.callout)
+                    Picker("Tools that need approval", selection: $claudeMode) {
+                        Text("Refuse").tag("default")
+                        Text("Allow file edits").tag("acceptEdits")
+                        Text("Allow all").tag("bypassPermissions")
+                    }
+                    .labelsHidden()
+                    .fixedSize()
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .keyboardShortcut(.return, modifiers: .command)
-                .disabled(folder == nil || !app.server.isUp)
+                .help("The window cannot ask, as the terminal does: Claude Code's --permission-mode")
             }
-            if !app.server.isUp {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
-                    Text("Sessions in this window join the server, and none is running.")
+            HStack {
+                if kind == .code && app.windowHoldsModel {
+                    Label("A session in this window loaded the model for itself: close it first", systemImage: "exclamationmark.circle")
+                        .font(.callout).foregroundStyle(.orange)
+                } else if !canJoin {
+                    Label(kind == .code ? "No model running" : "No server running", systemImage: "exclamationmark.circle")
+                        .font(.callout).foregroundStyle(.orange)
                     Button("Start Server") {
                         if let p = app.models.defaultPack?.packArg { app.server.start(pack: p) }
                     }
-                    .disabled(app.models.defaultPack == nil)
+                    .disabled(app.models.defaultPack == nil || app.server.status?.inproc != nil)
+                    .help(app.server.status?.inproc != nil ? "Saetta Code holds the model in its process; close it to start the server" : "")
+                } else if app.server.status?.inproc != nil && !app.server.isUp {
+                    Text("Shares the model of the Saetta Code that holds it").font(.caption).foregroundStyle(.secondary)
                 }
-                .font(.callout)
+                Spacer()
+                Button(action: start) {
+                    Label("Start", systemImage: "arrow.up").frame(minWidth: 60)
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(folder == nil || !canJoin)
             }
         }
     }
 
     private var terminalBox: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Run this in your terminal").font(.headline)
-            CommandBox(command: command)
+            CommandBox(command: command())
+            if kind != .opencode {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Continue the last conversation in this folder").font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Open") { openTerminal(extra: ["--continue"]) }
+                            .controlSize(.small)
+                            .disabled(folder == nil)
+                    }
+                    CommandBox(command: command(extra: ["--continue"]))
+                }
+            }
             HStack {
-                Text(app.server.isUp ? "It joins the running server." : "It starts the server if none is running, and stops it with the last agent.")
+                Text(app.server.isUp ? "Joins the running server." :
+                        kind == .code && app.server.status?.inproc != nil ? "Shares the model Saetta Code holds." :
+                        app.server.status?.inproc != nil ? "Saetta Code holds the model: close it first." : "Starts the server if none runs.")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Picker("Terminal", selection: $terminalApp) {
@@ -174,17 +203,17 @@ struct StartPanel: View {
                 }
                 .labelsHidden()
                 .fixedSize()
-                Button("Open in \(terminalApp)") { openTerminal() }
-                    .buttonStyle(.borderedProminent)
+                Button("Open") { openTerminal() }
                     .disabled(folder == nil)
+                    .help("Open \(terminalApp) in the folder and run the command")
             }
         }
     }
 
     private func installBox(_ cmd: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("\(kind.title) is not installed").font(.headline)
-            Text("Install it with its official installer, then come back here.").font(.callout).foregroundStyle(.secondary)
+            Text("\(kind.title) is not installed. Install it with its official installer, then come back here.")
+                .font(.callout).foregroundStyle(.secondary)
             CommandBox(command: cmd)
             HStack {
                 Spacer()
@@ -193,15 +222,16 @@ struct StartPanel: View {
                 }
                 .buttonStyle(.borderedProminent)
             }
+            Text("Then: \(kind.cliCommand)").font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
         }
     }
 
     /// The command as a person would type it.
-    private var command: String {
+    private func command(extra: [String] = []) -> String {
         var c = ""
         if let f = folder { c += "cd " + AgentSession.shellQuote(f.path) + "\n" }
         c += kind.cliCommand
-        let args = extraArgs
+        let args = extraArgs + extra
         if !args.isEmpty { c += " -- " + args.joined(separator: " ") }
         return c
     }
@@ -219,7 +249,7 @@ struct StartPanel: View {
     }
 
     private func start() {
-        guard let folder, app.server.isUp else { return }
+        guard let folder, canJoin else { return }
         var extra: [String] = []
         if kind == .claude && claudeMode != "default" { extra = ["--permission-mode", claudeMode] }
         app.newSession(kind: kind, folder: folder, approve: approve, extraArgs: extra, prompt: task)
@@ -227,10 +257,10 @@ struct StartPanel: View {
         onStart?()
     }
 
-    private func openTerminal() {
+    private func openTerminal(extra: [String] = []) {
         guard let folder else { return }
         do {
-            try TerminalLauncher.open(kind, folder: folder, app: terminalApp, args: extraArgs)
+            try TerminalLauncher.open(kind, folder: folder, app: terminalApp, args: extraArgs + extra)
             app.noteFolder(folder, kind: kind)
             onStart?()
         } catch {
@@ -401,42 +431,6 @@ private struct ExternalCard: View {
         }
         .padding(14)
         .background(.background.secondary, in: .rect(cornerRadius: 14))
-    }
-}
-
-// MARK: every agent
-
-/// Each agent with how to run it by hand: the command in a box, always visible.
-private struct AllAgents: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("From your terminal").font(.title3.weight(.semibold))
-            Text("In a project folder, each command starts the agent on saetta's model. It joins the server when one runs, and starts one otherwise.")
-                .font(.callout).foregroundStyle(.secondary)
-            VStack(spacing: 0) {
-                ForEach(Array(AgentKind.allCases.enumerated()), id: \.element) { i, k in
-                    if i > 0 { Divider() }
-                    HStack(alignment: .center, spacing: 14) {
-                        Image(systemName: k.symbol).font(.title3).foregroundStyle(.secondary).frame(width: 26)
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text(k.title).font(.headline)
-                                if !k.installed { Text("not installed").font(.caption).foregroundStyle(.orange) }
-                            }
-                            Text(k.blurb).font(.caption).foregroundStyle(.secondary)
-                        }
-                        .frame(width: 250, alignment: .leading)
-                        CommandBox(command: k.installed ? k.cliCommand : (k.installCommand ?? k.cliCommand))
-                    }
-                    .padding(.vertical, 10)
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 4)
-            .background(.background.secondary, in: .rect(cornerRadius: 16))
-            Text("Arguments after -- go to the agent, for example: saetta start code -- --continue")
-                .font(.caption).foregroundStyle(.tertiary)
-        }
     }
 }
 

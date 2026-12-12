@@ -619,14 +619,16 @@ static Err session(Arena *a, Session *ss, Agent agent, const char *pack_arg, uin
             }
         }
     }
-    if (!joined && join_only) {
-        dbg("saetta: no server is running; --join needs one (start it with saetta serve, or from Saetta.app)\n");
-        *code = 1;
-        return OK;
-    }
     if (!joined) {
         int ipid = 0;
         Inproc in;
+        // --join: a running model to join, never one to load. A Saetta Code that holds the model in
+        // its process counts for Saetta Code, which shares it (Saetta.app's sessions beside it).
+        if (join_only && !(agent == AGENT_CODE && instance_inproc_info(&in))) {
+            dbg("saetta: no server is running; --join needs one (start it with saetta serve, or from Saetta.app)\n");
+            *code = 1;
+            return OK;
+        }
         if (agent == AGENT_CODE && instance_inproc_info(&in)) {
             // Saetta Code runs the model in its process (or is still loading it, or is exiting):
             // this Saetta Code shares it, waits for it, or loads it after it (code_share.c; another

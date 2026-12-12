@@ -62,6 +62,17 @@ enum CLI {
         return env
     }
 
+    /// How a person types the binary in their terminal: `saetta` when their login PATH has one,
+    /// else the app's own by its full path. Open in Terminal runs the same text, so the command the
+    /// app shows is the one it runs.
+    static let commandName: String = {
+        let onPath = loginPath.split(separator: ":").map { URL(filePath: String($0)).appending(path: "saetta") }
+            .first { FileManager.default.isExecutableFile(atPath: $0.path) }
+        if onPath != nil { return "saetta" }
+        if let b = binary { return AgentSession.shellQuote(b.path) }
+        return "saetta"
+    }()
+
     static var home: URL { FileManager.default.homeDirectoryForCurrentUser }
     static var runDir: URL { home.appending(path: ".saetta/run") }
 

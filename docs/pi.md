@@ -41,6 +41,6 @@ With an adapter, thinking is off by default, as the adapter was trained. See [Lo
 | `--default-chat-template-kwargs JSON` | chat template values a request leaves out (with adapters, `{"enable_thinking": false}` unless given) |
 | `--port N`, `--ctx N` | server port (8080) and context (204800 tokens) |
 | `--keep` | leave the server running when the agent exits |
-| `--join` | only join a server that is already running (one you started, or Saetta.app's); with none, stop instead of starting one |
+| `--join` | only join a model that is already running: a server (one you started, or Saetta.app's), or for `saetta start code` a Saetta Code holding the model in its process; with none, stop instead of starting one |
 
 `SAETTA_PORT` and `SAETTA_CTX` set the same defaults. When port 8080 is taken by another program, `saetta start` moves to the next free port; a port you chose is an error instead. A missing agent is reported with its official install command.

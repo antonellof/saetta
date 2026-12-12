@@ -63,6 +63,7 @@ struct SessionView: View {
                     Label("Continue in Terminal", systemImage: "apple.terminal")
                 }
                 .help("Close this window's session and continue the same conversation in your terminal")
+                .disabled(session.sessionFile == nil && !session.items.isEmpty)
                 Menu {
                     Button("Reveal Folder in Finder") { NSWorkspace.shared.activateFileViewerSelecting([session.folder]) }
                     Button("Copy Terminal Command") { Pasteboard.copy(session.terminalCommand) }
@@ -274,6 +275,7 @@ struct Composer: View {
     @State private var draft = ""
     @State private var history: [String] = []
     @State private var historyIndex: Int?
+    @State private var confirmPack: ModelList.Model?
     @FocusState private var focused: Bool
 
     private var isShell: Bool { session.canSteer && draft.hasPrefix("!") }
@@ -337,6 +339,12 @@ struct Composer: View {
                         Spacer(minLength: 8)
                         sendButton
                     }
+                    .background {
+                        // Escape stops the turn even while a steer is being typed
+                        if session.state == .working {
+                            Button("", action: session.abort).keyboardShortcut(.escape, modifiers: []).hidden()
+                        }
+                    }
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 12)
@@ -349,13 +357,17 @@ struct Composer: View {
         .frame(maxWidth: 820)
         .frame(maxWidth: .infinity)
         .onAppear { focused = true }
+        .confirmationDialog("Switch the server to \(confirmPack.map { $0.title ?? $0.name } ?? "")?", isPresented: Binding(get: { confirmPack != nil }, set: { if !$0 { confirmPack = nil } }), presenting: confirmPack) { m in
+            Button("Switch Model") { app.switchServerModel(to: m.packArg) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            let n = app.sessions.filter(\.isRunning).count + app.externalSessions.count
+            Text("Every agent on the server moves to the new model. \(n > 1 ? "The \(n) sessions" : "This session") stop while it loads, and the ones in this window continue their conversations on it. Agents in a terminal need a restart to see its context size.")
+        }
     }
 
     @ViewBuilder private var controls: some View {
-        Label(session.model ?? session.kind.title, systemImage: session.kind.symbol)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
+        modelMenu
         if !session.thinkingLevels.isEmpty {
             Menu {
                 ForEach(session.thinkingLevels, id: \.self) { l in
@@ -379,19 +391,73 @@ struct Composer: View {
         }
     }
 
+    /// The model: this session's choices (Saetta Code and pi switch among the loaded model and
+    /// their models.json providers), and the local packs the server can switch to.
+    private var modelMenu: some View {
+        Menu {
+            if session.canSteer && session.availableModels.count > 1 {
+                SwiftUI.Section("This session") {
+                    ForEach(session.availableModels, id: \.self) { m in
+                        Button {
+                            session.setModel(m)
+                        } label: {
+                            if isCurrent(m) { Label(m.name, systemImage: "checkmark") } else { Text(choiceLabel(m)) }
+                        }
+                        .disabled(session.state == .working)
+                    }
+                }
+            }
+            SwiftUI.Section(app.server.isUp ? "Local model, for every agent" : "Local model") {
+                let current = app.currentPack
+                ForEach(app.models.downloaded) { m in
+                    Button {
+                        if m.id != current?.id { confirmPack = m }
+                    } label: {
+                        if m.id == current?.id { Label(m.title ?? m.name, systemImage: "checkmark") } else { Text(m.title ?? m.name) }
+                    }
+                    .disabled(!app.server.isUp || m.fits == false)
+                }
+            }
+            Divider()
+            Button("Manage Models…") { app.selection = .section(.models) }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: session.kind.symbol)
+                Text(app.switchingModel.map { "Switching to \($0)…" } ?? session.model ?? session.kind.title).lineLimit(1)
+            }
+        }
+        .menuStyle(.button)
+        .buttonStyle(.borderless)
+        .font(.caption)
+        .fixedSize()
+        .help(app.server.isUp ? "Switch the model" : "This session shares a model Saetta Code holds; switch it there")
+    }
+
+    private func isCurrent(_ m: AgentSession.ModelChoice) -> Bool {
+        let sameID: Bool = m.id == session.modelID
+        let sameProvider: Bool = m.provider == session.modelProvider
+        return sameID && sameProvider
+    }
+
+    private func choiceLabel(_ m: AgentSession.ModelChoice) -> String {
+        m.provider == "saetta" ? m.name : m.name + "  ·  " + m.provider
+    }
+
     @ViewBuilder private var sendButton: some View {
         if session.state == .working && (draft.isEmpty || !session.canSteer) {
             Button(action: session.abort) {
-                Image(systemName: "stop.fill").frame(width: 18, height: 18)
-            }
-            .buttonStyle(.glass)
-            .help("Stop the turn (Escape)")
-            .keyboardShortcut(.escape, modifiers: [])
-        } else {
-            Button(action: submit) {
-                Image(systemName: "arrow.up").fontWeight(.semibold).frame(width: 18, height: 18)
+                Image(systemName: "stop.fill").font(.system(size: 11, weight: .bold)).frame(width: 22, height: 22)
             }
             .buttonStyle(.glassProminent)
+            .buttonBorderShape(.circle)
+            .tint(.primary)
+            .help("Stop the turn (Escape)")
+        } else {
+            Button(action: submit) {
+                Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold)).frame(width: 22, height: 22)
+            }
+            .buttonStyle(.glassProminent)
+            .buttonBorderShape(.circle)
             .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || session.state == .starting)
             .help(session.state == .working ? "Steer: send now, read at the next step (Return)" : "Send (Return)")
         }
@@ -414,7 +480,7 @@ struct Composer: View {
     private func submit() {
         let t = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
-        if t.hasPrefix("/"), let c = commands.first(where: { $0.name == t.lowercased() }) {
+        if t.hasPrefix("/"), let c = commands.first(where: { $0.name == t.lowercased() }) ?? (matching.count == 1 ? matching.first : nil) {
             draft = ""
             switch c.name {
             case "/compact": session.compact()
@@ -477,11 +543,11 @@ private struct EndedBar: View {
                     .buttonStyle(.glass)
                 Button("Resume Here") { app.restart(session, fresh: false) }
                     .buttonStyle(.glassProminent)
-                    .disabled(!app.server.isUp)
+                    .disabled(!app.canJoin(session.kind))
             } else {
                 Button("New Session Here") { app.restart(session, fresh: true) }
                     .buttonStyle(.glassProminent)
-                    .disabled(!app.server.isUp)
+                    .disabled(!app.canJoin(session.kind))
             }
         }
         .padding(.horizontal, 16)

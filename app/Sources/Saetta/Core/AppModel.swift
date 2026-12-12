@@ -72,6 +72,21 @@ final class AppModel {
 
     func session(_ id: UUID) -> AgentSession? { sessions.first { $0.id == id } }
 
+    /// Whether a window session of this agent has a running model to join: the server, or for
+    /// Saetta Code a Saetta Code holding the model in its process (it shares it).
+    func canJoin(_ kind: AgentKind) -> Bool {
+        if server.isUp { return true }
+        guard kind == .code, let ip = server.status?.inproc, ip.state == "serving" else { return false }
+        return !windowHoldsModel
+    }
+
+    /// A session of this window that ended up holding the model itself (its holder quit while it
+    /// was joined, and it loaded the model for itself: no one can join that one).
+    var windowHoldsModel: Bool {
+        guard let ip = server.status?.inproc else { return false }
+        return sessions.contains { s in s.processID.map { ProcessInfoReader.descends(ip.pid, from: $0) } ?? false }
+    }
+
     func newSession(kind: AgentKind, folder: URL, approve: Bool, extraArgs: [String] = [], prompt: String = "", resume: String? = nil, at index: Int? = nil) {
         let s = AgentSession(kind: kind, folder: folder, approve: approve, extraArgs: extraArgs, resume: resume)
         s.onTurnEnd = { [weak self] s in self?.turnEnded(s) }
@@ -103,9 +118,44 @@ final class AppModel {
         newSession(kind: s.kind, folder: s.folder, approve: s.launchArgs.approve, extraArgs: s.launchArgs.extra, resume: resume, at: i)
     }
 
+    /// Switches the server to another pack, for every agent on it. The window's sessions are
+    /// stopped first and started again on their conversations once the new model serves, so each
+    /// one is told the new model and its context (an agent left running would keep the old ones).
+    var switchingModel: String?
+    func switchServerModel(to pack: String) {
+        let running = sessions.filter(\.isRunning).map { s -> (AgentSession, Int) in (s, sessions.firstIndex { $0.id == s.id } ?? 0) }
+        let shown: UUID? = { if case .session(let id) = selection { id } else { nil } }()
+        for (s, _) in running { s.stop() }
+        switchingModel = models.list?.models.first { $0.packArg == pack }.map { $0.title ?? $0.name } ?? pack
+        Task {
+            await server.switchTo(pack: pack)
+            for _ in 0..<1200 where !server.isUp {
+                if case .failed = server.phase { break }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            switchingModel = nil
+            guard server.isUp else { return }
+            try? await Task.sleep(for: .seconds(1))
+            var reselect: Selection? = shown == nil ? selection : nil
+            for (s, _) in running {
+                let i = sessions.firstIndex { $0.id == s.id }
+                sessions.removeAll { $0.id == s.id }
+                newSession(kind: s.kind, folder: s.folder, approve: s.launchArgs.approve, extraArgs: s.launchArgs.extra, resume: s.sessionFile, at: i)
+                if let new = sessions.first(where: { $0.folder == s.folder && $0.kind == s.kind && $0.items.isEmpty }), s.id == shown { reselect = .session(new.id) }
+            }
+            if let reselect { selection = reselect }
+        }
+    }
+
+    /// The downloaded pack the server runs, if any.
+    var currentPack: ModelList.Model? {
+        guard let p = server.metrics?.pack, server.isUp else { return nil }
+        return models.downloaded.first { $0.dir?.hasSuffix("/" + p) ?? false }
+    }
+
     /// Ends the session here and opens the same conversation in the person's terminal.
     func continueInTerminal(_ s: AgentSession) {
-        let args = s.resumeArgs + (s.kind == .code && s.launchArgs.approve ? ["--approve"] : [])
+        let args = s.terminalArgs
         let term = UserDefaults.standard.string(forKey: "terminalApp") ?? "Terminal"
         s.stop()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in

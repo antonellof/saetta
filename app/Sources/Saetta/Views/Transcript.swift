@@ -594,7 +594,7 @@ struct ThinkingRow: View {
                         .rotationEffect(.degrees(open ? 90 : 0))
                         .foregroundStyle(.tertiary)
                     if let s = item.seconds {
-                        Text(s < 1 ? "Thought briefly" : "Thought for \(Fmt.duration(s))").foregroundStyle(.secondary)
+                        Text(s < 0 ? "Thought" : s < 1 ? "Thought briefly" : "Thought for \(Fmt.duration(s))").foregroundStyle(.secondary)
                     } else {
                         Text("Thinking").foregroundStyle(.secondary)
                             .phaseAnimator([0.45, 1.0]) { v, p in v.opacity(p) } animation: { _ in .easeInOut(duration: 0.9) }

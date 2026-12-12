@@ -142,14 +142,14 @@ struct StartPanel: View {
                 HStack {
                     Text("Tools that need approval").font(.callout)
                     Picker("Tools that need approval", selection: $claudeMode) {
-                        Text("Refuse").tag("default")
+                        Text("Ask").tag("default")
                         Text("Allow file edits").tag("acceptEdits")
                         Text("Allow all").tag("bypassPermissions")
                     }
                     .labelsHidden()
                     .fixedSize()
                 }
-                .help("The window cannot ask, as the terminal does: Claude Code's --permission-mode")
+                .help("Ask shows each request in the session for you to allow or deny; the others are Claude Code's --permission-mode")
             }
             HStack {
                 if kind == .code && app.windowHoldsModel {
@@ -376,7 +376,7 @@ private struct SessionCard: View {
                     .symbolEffect(.pulse, isActive: session.state == .working)
                 Text(session.title).font(.headline).lineLimit(1)
                 Spacer()
-                Text(session.state.label).font(.caption).foregroundStyle(session.state == .working ? .green : .secondary)
+                Text(session.statusLabel).font(.caption).foregroundStyle(session.pendingApproval != nil ? .orange : session.state == .working ? .green : .secondary)
             }
             Text(lastLine).font(.callout).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
             HStack {

@@ -87,7 +87,7 @@ struct SessionRow: View {
                             .accessibilityLabel("New since you last looked")
                     }
                 }
-                Text(session.kind.title + " · " + session.state.label)
+                Text(session.kind.title + " · " + session.statusLabel)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

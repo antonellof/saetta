@@ -17,6 +17,7 @@ enum Prefs {
     static let followOutput = "followOutput"
     // Notifications
     static let notifyTurn = "notifyTurn"
+    static let notifyApproval = "notifyApproval"
     static let notifyExit = "notifyExit"
     static let notifyOnlyAway = "notifyOnlyAway"
     static let notifySound = "notifySound"             // "Default", "None" or a system sound name
@@ -26,7 +27,7 @@ enum Prefs {
     static let defaults: [String: Any] = [
         confirmQuit: true, dockBadge: true, trustByDefault: false,
         chatTextSize: "default", chatWidth: "default", toolRuns: "auto", thinkingOpen: false, followOutput: true,
-        notifyTurn: true, notifyExit: true, notifyOnlyAway: true, notifySound: "Default",
+        notifyTurn: true, notifyApproval: true, notifyExit: true, notifyOnlyAway: true, notifySound: "Default",
         autoCheckUpdates: true,
     ]
 

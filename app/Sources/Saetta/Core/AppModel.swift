@@ -84,7 +84,8 @@ final class AppModel {
         if let spec = ProcessInfo.processInfo.environment["SAETTA_APP_REPLAY"] {
             let parts = spec.split(separator: ":", maxSplits: 1).map(String.init)
             let folder = parts.count > 1 ? URL(filePath: parts[1]) : URL(filePath: NSTemporaryDirectory())
-            let s = AgentSession(replaying: .code, folder: folder)
+            let kind = ProcessInfo.processInfo.environment["SAETTA_APP_REPLAY_KIND"].flatMap(AgentKind.init(rawValue:)) ?? .code
+            let s = AgentSession(replaying: kind, folder: folder)
             s.items.append(TranscriptItem(.user("Replace alpha with gamma in a.txt")))
             if let d = try? Data(contentsOf: URL(filePath: parts[0])) { s.ingest(d) }
             sessions.append(s)
@@ -119,6 +120,7 @@ final class AppModel {
     func newSession(kind: AgentKind, folder: URL, approve: Bool, extraArgs: [String] = [], prompt: String = "", resume: String? = nil, at index: Int? = nil) {
         let s = AgentSession(kind: kind, folder: folder, approve: approve, extraArgs: extraArgs, resume: resume)
         s.onTurnEnd = { [weak self] s in self?.turnEnded(s) }
+        s.onNeedsYou = { [weak self] s in self?.needsYou(s) }
         s.launchArgs = (approve, extraArgs)
         if let index, index <= sessions.count { sessions.insert(s, at: index) } else { sessions.append(s) }
         selection = .session(s.id)
@@ -220,6 +222,18 @@ final class AppModel {
             guard Prefs.bool(Prefs.notifyTurn) else { return }
             c.body = "Finished its turn and is waiting for you."
         }
+        Self.notify(c, id: s.id.uuidString)
+    }
+
+    private func needsYou(_ s: AgentSession) {
+        guard sessions.contains(where: { $0 === s }) else { return }
+        let watching = NSApp.isActive && selection == .session(s.id)
+        if !watching { unseen.insert(s.id) }
+        guard Prefs.bool(Prefs.notifyApproval), !(watching && Prefs.bool(Prefs.notifyOnlyAway)), let a = s.pendingApproval else { return }
+        let c = UNMutableNotificationContent()
+        c.title = "\(s.kind.title) in \(s.title) needs your approval"
+        let info = ToolInfo(name: a.tool, args: a.args)
+        c.body = a.tool + (info.subject.isEmpty ? "" : ": " + info.subject)
         Self.notify(c, id: s.id.uuidString)
     }
 

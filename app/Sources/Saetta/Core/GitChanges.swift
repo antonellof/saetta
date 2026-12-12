@@ -8,7 +8,7 @@ import Observation
 @MainActor @Observable
 final class GitChanges {
     struct File: Identifiable, Hashable {
-        enum Group: Int, CaseIterable { case staged, unstaged, untracked }
+        enum Group: Int, CaseIterable { case conflicted, staged, unstaged, untracked }
         var id: String { "\(group.rawValue):\(path)" }
         let path: String
         let oldPath: String?
@@ -136,6 +136,14 @@ final class GitChanges {
                 s.files.append(f)
                 continue
             }
+            // unmerged (DD AU UD UA DU AA UU): one entry, with git's combined diff of both sides
+            if x == "U" || y == "U" || (x == "A" && y == "A") || (x == "D" && y == "D") {
+                let d = git(dir, ["diff", "--", path]).out
+                let u = UnifiedDiff(d)
+                s.files.append(File(path: path, oldPath: nil, code: "U", group: .conflicted, added: u.added, removed: u.removed))
+                s.diffs["\(File.Group.conflicted.rawValue):\(path)"] = d
+                continue
+            }
             if x != " " {
                 let st = staged[path] ?? (0, 0, false)
                 var f = File(path: path, oldPath: old, code: x, group: .staged, added: st.0, removed: st.1, binary: st.2)
@@ -171,7 +179,7 @@ final class GitChanges {
 /// A unified diff as hunks of numbered lines, for drawing with gutters.
 struct UnifiedDiff {
     struct Line: Hashable {
-        enum Kind { case context, added, removed, hunk, note }
+        enum Kind { case context, added, removed, hunk, note, conflict }
         let kind: Kind
         let old: Int?
         let new: Int?
@@ -184,8 +192,27 @@ struct UnifiedDiff {
     init(_ diff: String) {
         var out: [Line] = []
         var o = 0, n = 0, inHunk = false
+        var columns = 1 // 2 in a combined diff (diff --cc of an unmerged file): one per parent
         for raw in diff.split(separator: "\n", omittingEmptySubsequences: false) {
             let l = String(raw)
+            if l.hasPrefix("@@@") {
+                // @@@ -a,b -c,d +e,f @@@: the result's lines are numbered, the parents' are not
+                columns = l.prefix(while: { $0 == "@" }).count - 1
+                let parts = l.split(separator: " ")
+                if let plus = parts.first(where: { $0.hasPrefix("+") }) { n = Int(plus.dropFirst().split(separator: ",").first ?? "") ?? 0 }
+                inHunk = true
+                out.append(Line(kind: .hunk, old: nil, new: nil, text: l))
+                continue
+            }
+            if columns > 1 && inHunk {
+                if l.isEmpty && raw.endIndex == diff.endIndex { continue }
+                let signs = l.prefix(columns), text = String(l.dropFirst(min(columns, l.count)))
+                let marker = ["<<<<<<<", "=======", ">>>>>>>", "|||||||"].contains { text.hasPrefix($0) }
+                if signs.contains("-") { out.append(Line(kind: .removed, old: nil, new: nil, text: text)); continue }
+                n += 1
+                out.append(Line(kind: marker ? .conflict : signs.contains("+") ? .added : .context, old: nil, new: n - 1, text: text))
+                continue
+            }
             if l.hasPrefix("@@") {
                 // @@ -a,b +c,d @@ context
                 let parts = l.split(separator: " ")

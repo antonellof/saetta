@@ -121,11 +121,11 @@ struct AgentSettings: View {
                     }
                     if k == .claude {
                         Picker("Tools that need approval, in the window", selection: $claudeMode) {
-                            Text("Refuse").tag("default")
+                            Text("Ask").tag("default")
                             Text("Allow file edits").tag("acceptEdits")
                             Text("Allow all").tag("bypassPermissions")
                         }
-                        .help("The window cannot ask, as the terminal does: Claude Code's --permission-mode")
+                        .help("Ask shows each request in the session for you to allow or deny; the others are Claude Code's --permission-mode")
                     }
                 } header: {
                     HStack {
@@ -222,6 +222,7 @@ struct ChatSettings: View {
 /// When Saetta tells you about a session, and how.
 struct NotificationSettings: View {
     @AppStorage(Prefs.notifyTurn) private var turn = true
+    @AppStorage(Prefs.notifyApproval) private var approval = true
     @AppStorage(Prefs.notifyExit) private var exit = true
     @AppStorage(Prefs.notifyOnlyAway) private var onlyAway = true
     @AppStorage(Prefs.notifySound) private var sound = "Default"
@@ -230,6 +231,7 @@ struct NotificationSettings: View {
         Form {
             SwiftUI.Section("Notify me when") {
                 Toggle("An agent finishes its turn", isOn: $turn)
+                Toggle("An agent asks for your approval", isOn: $approval)
                 Toggle("A session ends", isOn: $exit)
                 Toggle("Only when I am not looking at that session", isOn: $onlyAway)
             }

@@ -200,3 +200,49 @@ import Testing
         #expect(Prefs.split(#""a\b" c\"#) == [#"a\b"#, #"c\"#])
     }
 }
+
+// Claude Code's approvals: a can_use_tool request (recorded from Claude Code 2.1.345 with
+// --permission-prompt-tool stdio, paths replaced) and the replies the live check accepted.
+@MainActor @Suite struct AgentApprovalTests {
+    static let request = #"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","display_name":"Bash","input":{"command":"touch made.txt","description":"Create empty file made.txt"},"description":"Create empty file made.txt","permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"touch made.txt"}],"behavior":"allow","destination":"localSettings"},{"type":"addDirectories","directories":["/tmp/w"],"destination":"session"},{"type":"setMode","mode":"acceptEdits","destination":"session"}],"blocked_path":"/tmp/w/made.txt","tool_use_id":"toolu_1"}}"#
+
+    func session() -> AgentSession {
+        let s = AgentSession(replaying: .claude)
+        s.ingest(Data(Self.request.utf8) + [0x0A])
+        return s
+    }
+
+    func reply(_ s: AgentSession) -> [String: Any]? {
+        ((s.written.last?["response"] as? [String: Any])?["response"]) as? [String: Any]
+    }
+
+    @Test func asksAndAllowsForSession() {
+        let s = session()
+        #expect(s.pendingApproval?.tool == "Bash" && s.pendingApproval?.canRemember == true)
+        s.answer("r1", .allowedForSession)
+        let r = reply(s)
+        #expect(r?["behavior"] as? String == "allow")
+        #expect((r?["updatedInput"] as? [String: Any])?["command"] as? String == "touch made.txt")
+        let rules = r?["updatedPermissions"] as? [[String: Any]]
+        #expect(rules?.count == 1 && rules?.first?["destination"] as? String == "session")
+        #expect(s.pendingApproval == nil)
+    }
+
+    @Test func deny() {
+        let s = session()
+        s.answer("r1", .denied)
+        #expect(reply(s)?["behavior"] as? String == "deny")
+        #expect((s.written.last?["response"] as? [String: Any])?["request_id"] as? String == "r1")
+    }
+
+    @Test func cancelledAndUnknownRequests() {
+        let s = session()
+        s.ingest(Data(#"{"type":"control_cancel_request","request_id":"r1"}"#.utf8) + [0x0A])
+        #expect(s.pendingApproval == nil)
+        s.ingest(Data(#"{"type":"control_request","request_id":"r2","request":{"subtype":"hook_callback"}}"#.utf8) + [0x0A])
+        #expect((s.written.last?["response"] as? [String: Any])?["subtype"] as? String == "error")
+        let t = session()
+        t.ingest(Data(#"{"type":"result","subtype":"success","is_error":false,"result":""}"#.utf8) + [0x0A])
+        #expect(t.pendingApproval == nil)
+    }
+}

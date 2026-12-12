@@ -16,7 +16,7 @@ It needs macOS 26 or later. This is the first version: build it from source (bel
   - "Thinking" while the model reasons, then "Thought for 4s", open to read it;
   - the composer: Return sends, and while the agent works it steers Saetta Code and pi (read at its next step). `!command` runs a shell command in the folder, as in the terminal, and its output goes into the conversation. `/` lists the session commands (`/compact`, `/new`, `/terminal`, `/changes`). Up arrow recalls what you sent. Escape stops the turn, also while you type;
   - under it the model, the thinking effort (Saetta Code and pi) and the context used; click the context for its details: how full the window is and how much is free, the conversation's messages and tool calls, the session's tokens (read anew, reused, written), the model's window, and the server's largest context, kept conversations and last request's reuse, with Compact. The model menu switches this session among its models (Saetta Code and pi: the loaded model and the providers of your models.json) or the server's local model, for every agent: after asking, the app stops its sessions, loads the new model and continues their conversations on it;
-  - Changes, on the right (⌥⌘I): the project's Git state, refreshed as the agent edits. It shows the branch, how far it is ahead of or behind its upstream, and the last commit. Files come in three groups: staged, changes (unstaged) and untracked. Each file has its status letter and a diffstat bar. The selected file's diff has old and new line numbers. The app only reads; it never stages, commits or reverts;
+  - Changes, on the right (⌥⌘I): the project's Git state, refreshed as the agent edits. It shows the branch, how far it is ahead of or behind its upstream, and the last commit. Files come in groups: conflicts (during a merge, with git's combined diff and the conflict markers marked), staged, changes (unstaged) and untracked. Each file has its status letter and a diffstat bar. The selected file's diff has old and new line numbers. The app only reads; it never stages, commits or reverts;
   - Continue in Terminal: ends the session in the window and opens the same conversation in your terminal (`--session` for Saetta Code and pi, `--resume` for Claude Code). A session that ended can also resume in the window.
 
   When a session finishes its turn while you are elsewhere, a notification says so.
@@ -35,7 +35,7 @@ Each session in the window runs `saetta start <agent> --join` in its folder, wit
 
 `--join` makes `saetta start` use the running model and never start one: the server, or for Saetta Code a Saetta Code that holds the model in its own process (it shares it). With neither it stops. Joining, the agent is told the model and the context of the server it joined. Agents keep their own settings: `saetta start` does not edit them ([Claude Code](claude-code.md#what-saetta-start-sets), [pi](pi.md), [opencode](opencode.md)).
 
-Claude Code in the window runs in its print mode, which cannot ask permission questions: a tool that would need approval is refused. The start panel sets what it may do instead (refuse, allow file edits, or allow everything: Claude Code's `--permission-mode`); in your terminal it asks as usual.
+Claude Code in the window asks before a tool that needs approval, as in the terminal: the session shows what it wants to run or the edit it wants to make, with Deny, Allow, and Allow for This Session (the rule Claude Code suggests, or accepting file edits, until the session ends). The app passes `--permission-prompt-tool stdio`, so the questions come to the window over the same pipe. The sidebar says Needs your approval, and a notification tells you when you are not looking. The start panel can skip the questions instead: allow file edits, or allow everything (Claude Code's `--permission-mode`).
 
 ## Settings
 
@@ -51,11 +51,11 @@ Settings (⌘,) has six panes.
 | Agents | Start panel opens on | the agent the start panel shows first (it then remembers the last one) |
 | | Default arguments, per agent | added to every start of that agent, in the window and in the terminal command, e.g. `--thinking high` for Saetta Code; quoted as in a shell |
 | | Trust new projects (Saetta Code) | presets `--approve`: load the project's AGENTS.md, skills and MCP servers |
-| | Tools that need approval (Claude Code) | Refuse, Allow file edits or Allow all: `--permission-mode` for sessions in the window, which cannot ask |
+| | Tools that need approval (Claude Code) | Ask (the default), Allow file edits or Allow all (`--permission-mode`), for sessions in the window |
 | Chat | Size, Width | the conversation's text size and column width |
 | | Tool calls | open while they run then folded, always folded, or always open |
 | | Show thinking open, Scroll to the latest output | |
-| Notifications | An agent finishes its turn, A session ends | each can be turned off |
+| Notifications | An agent finishes its turn, asks for your approval, A session ends | each can be turned off |
 | | Only when I am not looking at that session | on by default |
 | | Sound | Default, None or a system sound; Send a Test Notification shows one |
 | Server | Port | the server's port (8080) |

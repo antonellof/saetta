@@ -71,7 +71,7 @@ struct ServerView: View {
                         .foregroundStyle(.secondary)
                 }
                 ForEach(ours) { s in
-                    LabeledContent(s.kind.title, value: "\(s.title) · \(s.state.label)")
+                    LabeledContent(s.kind.title, value: "\(s.title) · \(s.statusLabel)")
                 }
                 ForEach(app.externalSessions, id: \.self) { s in
                     LabeledContent(AgentKind(rawValue: s.agent)?.title ?? s.agent, value: "from a terminal, pid \(s.pid)")

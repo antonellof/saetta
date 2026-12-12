@@ -42,6 +42,7 @@ struct SessionView: View {
                 .frame(maxWidth: chatWidth, alignment: .leading)
                 .frame(maxWidth: .infinity)
                 .environment(\.chatScale, textScale)
+                .environment(\.agentSession, session)
                 .font(.system(size: 13 * textScale))
             }
             .defaultScrollAnchor(followOutput ? .bottom : .top)
@@ -105,7 +106,7 @@ struct SessionView: View {
     private var subtitle: String {
         var parts = [session.kind.title]
         if let b = changes.branch { parts.append(b) }
-        parts.append(session.state.label)
+        parts.append(session.statusLabel)
         return parts.joined(separator: " · ")
     }
 }
@@ -161,6 +162,8 @@ struct ItemView: View {
             .padding(.vertical, 2)
         case .notice(let t):
             Label(t, systemImage: "info.circle").chatFont(12).foregroundStyle(.secondary)
+        case .approval(let a):
+            ApprovalCard(approval: a)
         case .error(let t):
             Label {
                 Text(t).textSelection(.enabled)
@@ -643,7 +646,7 @@ private struct EndedBar: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: "stop.circle").foregroundStyle(.secondary)
-            Text(session.state.label).foregroundStyle(.secondary)
+            Text(session.statusLabel).foregroundStyle(.secondary)
             Spacer()
             if session.sessionFile != nil {
                 Button("Continue in Terminal") { app.continueInTerminal(session) }
@@ -829,6 +832,7 @@ struct ChangesPane: View {
 
     private func title(_ g: GitChanges.File.Group) -> String {
         switch g {
+        case .conflicted: "Conflicts"
         case .staged: "Staged"
         case .unstaged: "Changes"
         case .untracked: "Untracked"
@@ -872,7 +876,7 @@ struct StatusBadge: View {
     private var color: Color {
         switch code {
         case "A", "?": .gitAdded
-        case "D": .gitRemoved
+        case "D", "U": .gitRemoved
         case "R", "C": .gitRenamed
         default: .gitModified
         }
@@ -884,7 +888,7 @@ struct StatusBadge: View {
         case "D": "Deleted"
         case "R": "Renamed"
         case "C": "Copied"
-        case "U": "Unmerged"
+        case "U": "Conflict: resolve it, then stage the file"
         default: "Modified"
         }
     }
@@ -927,4 +931,89 @@ enum Pasteboard {
         NSPasteboard.general.setString(s, forType: .string)
     }
     static func tilde(_ p: String) -> String { (p as NSString).abbreviatingWithTildeInPath }
+}
+
+extension EnvironmentValues {
+    /// The session the transcript belongs to, for rows that act on it (approvals).
+    @Entry var agentSession: AgentSession?
+}
+
+/// Claude Code asking before a tool runs: what it wants to do, then Deny, Allow for this
+/// session (its suggested rule) or Allow. Once answered it folds to one line.
+struct ApprovalCard: View {
+    @Environment(\.agentSession) private var session
+    let approval: TranscriptItem.Approval
+
+    var body: some View {
+        let info = ToolInfo(name: approval.tool, args: approval.args)
+        if let d = approval.decision {
+            HStack(spacing: 6) {
+                Image(systemName: d == .denied || d == .cancelled ? "hand.raised" : "checkmark.shield")
+                    .foregroundStyle(d == .denied ? Color.red : d == .cancelled ? Color.secondary : Color.green)
+                Text(decided(d)).foregroundStyle(.secondary)
+                Text(info.subject).chatFont(12, design: .monospaced).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .chatFont(12)
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
+                    Text("\(session?.kind.title ?? "The agent") wants to \(action(info))")
+                        .chatFont(13, .semibold)
+                }
+                if let d = approval.description, !d.isEmpty, d != info.command {
+                    Text(d).chatFont(12).foregroundStyle(.secondary)
+                }
+                detail(info)
+                HStack {
+                    Spacer()
+                    Button("Deny", role: .destructive) { session?.answer(approval.requestID, .denied) }
+                    if approval.canRemember {
+                        Button(approval.remembersEdits ? "Allow Edits for This Session" : "Allow for This Session") { session?.answer(approval.requestID, .allowedForSession) }
+                            .help(approval.remembersEdits ? "Claude Code accepts file edits without asking until the session ends"
+                                                          : "Claude Code keeps the rule it suggested until the session ends")
+                    }
+                    Button("Allow") { session?.answer(approval.requestID, .allowed) }
+                        .buttonStyle(.borderedProminent)
+                }
+                .controlSize(.regular)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.orange.opacity(0.07), in: .rect(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.orange.opacity(0.35)))
+        }
+    }
+
+    private func action(_ i: ToolInfo) -> String {
+        switch i.kind {
+        case .shell: "run a command"
+        case .edit: "edit " + i.subject
+        case .write: "write " + i.subject
+        case .read: "read " + i.subject
+        case .web: "fetch " + i.subject
+        default: "use " + approval.tool
+        }
+    }
+
+    @ViewBuilder private func detail(_ i: ToolInfo) -> some View {
+        if let c = i.command {
+            TerminalBox(command: c, text: "", isError: false, exitCode: nil)
+        } else if let d = i.argumentDiff {
+            DiffView(diff: d, framed: true)
+        } else if let p = i.path {
+            Text(p).chatFont(11.5, design: .monospaced).textSelection(.enabled)
+        } else if !i.subject.isEmpty {
+            Text(i.subject).chatFont(11.5, design: .monospaced).textSelection(.enabled)
+        }
+    }
+
+    private func decided(_ d: TranscriptItem.Approval.Decision) -> String {
+        switch d {
+        case .allowed: "Allowed"
+        case .allowedForSession: "Allowed for this session"
+        case .denied: "Denied"
+        case .cancelled: "No longer asked"
+        }
+    }
 }

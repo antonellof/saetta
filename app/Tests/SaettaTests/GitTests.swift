@@ -66,4 +66,33 @@ import Testing
         let f = try #require(g.files.first { $0.path == odd })
         #expect(f.added == 2 && f.removed == 0)
     }
+
+    // A merge conflict: one Conflicts entry (not one under Staged and one under Changes), git's
+    // combined diff numbered on the result, and the conflict markers marked.
+    @Test func mergeConflict() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "saetta-git-\(UUID().uuidString.prefix(6))")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func sh(_ a: [String]) { _ = GitChanges.git(dir, ["-c", "user.name=t", "-c", "user.email=t@t"] + a) }
+        sh(["init", "-q", "-b", "main"])
+        try "top\nline\nend\n".write(to: dir.appending(path: "c.txt"), atomically: true, encoding: .utf8)
+        sh(["add", "."]); sh(["commit", "-qm", "base"])
+        sh(["checkout", "-qb", "other"])
+        try "top\ntheirs\nend\n".write(to: dir.appending(path: "c.txt"), atomically: true, encoding: .utf8)
+        sh(["commit", "-qam", "theirs"])
+        sh(["checkout", "-q", "main"])
+        try "top\nours\nend\n".write(to: dir.appending(path: "c.txt"), atomically: true, encoding: .utf8)
+        sh(["commit", "-qam", "ours"])
+        sh(["merge", "-q", "other"])
+        let g = GitChanges(folder: dir)
+        await g.refresh()
+        let c = g.files.filter { $0.path == "c.txt" }
+        #expect(c.count == 1 && c.first?.group == .conflicted && c.first?.code == "U")
+        let d = UnifiedDiff(g.diffs[c.first?.id ?? ""] ?? "")
+        #expect(d.lines.first?.kind == .hunk)
+        #expect(d.lines.filter { $0.kind == .conflict }.count == 3) // <<<<<<< ======= >>>>>>>
+        #expect(d.lines.filter { $0.kind == .context }.map(\.text) == ["top", "end"])
+        #expect(d.lines.filter { $0.kind == .context }.map(\.new) == [1, 7])
+    }
+
 }

@@ -73,6 +73,23 @@ struct TranscriptItem: Identifiable, Equatable {
         case turnEnd(seconds: Double)
         case notice(String)
         case error(String)
+        /// Claude Code asking before a tool runs (--permission-prompt-tool stdio).
+        case approval(Approval)
+    }
+
+    struct Approval: Equatable {
+        enum Decision: Equatable { case allowed, allowedForSession, denied, cancelled }
+        let requestID: String
+        let tool: String
+        /// The tool's input as JSON, for ToolInfo.
+        let args: String
+        /// Claude Code's own words for the call, when it gives them.
+        let description: String?
+        /// A rule Claude Code suggests (such as "Bash(touch made.txt)") can be kept for the session.
+        let canRemember: Bool
+        /// The session-wide answer is "accept edits" (Claude Code suggested a mode, not a rule).
+        var remembersEdits = false
+        var decision: Decision?
     }
     let id: UUID
     var kind: Kind
@@ -151,6 +168,23 @@ final class AgentSession: Identifiable {
     /// How it was started, to start it again (resume, new conversation).
     var launchArgs: (approve: Bool, extra: [String]) = (false, [])
     var onTurnEnd: ((AgentSession) -> Void)?
+    /// Claude Code asked for an approval.
+    var onNeedsYou: ((AgentSession) -> Void)?
+    /// What the tests read: messages written while there is no process.
+    private(set) var written: [[String: Any]] = []
+    /// For each open approval: the tool's input (sent back as updatedInput) and the rules
+    /// Claude Code suggested, turned to session scope.
+    private var approvalInput: [String: [String: Any]] = [:]
+    private var approvalRules: [String: [[String: Any]]] = [:]
+
+    /// The state as the sidebar and title show it.
+    var statusLabel: String { pendingApproval != nil ? "Needs your approval" : state.label }
+
+    /// The approval the session waits on, if any.
+    var pendingApproval: TranscriptItem.Approval? {
+        for it in items.reversed() { if case .approval(let a) = it.kind, a.decision == nil { return a } }
+        return nil
+    }
 
     private var process: Process?
     private var stdin: FileHandle?
@@ -202,7 +236,9 @@ final class AgentSession: Identifiable {
             flags = ["--mode", "rpc"]
             if approve && kind == .code { flags.append("--approve") }
         case .claude:
-            flags = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose"]
+            // --permission-prompt-tool stdio: Claude Code asks this window (can_use_tool) instead of refusing
+            flags = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose",
+                     "--permission-prompt-tool", "stdio"]
         case .opencode:
             flags = []
         }
@@ -265,6 +301,7 @@ final class AgentSession: Identifiable {
     }
 
     private func write(_ obj: [String: Any]) {
+        if process == nil { written.append(obj) }
         guard let h = stdin, let data = try? JSONSerialization.data(withJSONObject: obj) else { return }
         do {
             try h.write(contentsOf: data + Data([0x0A]))
@@ -613,9 +650,71 @@ final class AgentSession: Identifiable {
     }
 
     /// Claude Code's stream-json events.
+    /// Answers an approval: allow once, allow for the rest of the session (Claude Code's suggested
+    /// rules at session scope), or deny.
+    func answer(_ requestID: String, _ d: TranscriptItem.Approval.Decision) {
+        guard let i = items.lastIndex(where: { if case .approval(let a) = $0.kind { a.requestID == requestID && a.decision == nil } else { false } }),
+              case .approval(var a) = items[i].kind else { return }
+        var r: [String: Any]
+        switch d {
+        case .allowed, .allowedForSession:
+            r = ["behavior": "allow", "updatedInput": approvalInput[requestID] ?? [:]]
+            if d == .allowedForSession, let rules = approvalRules[requestID], !rules.isEmpty { r["updatedPermissions"] = rules }
+        case .denied, .cancelled:
+            r = ["behavior": "deny", "message": "The user denied this in Saetta."]
+        }
+        write(["type": "control_response", "response": ["subtype": "success", "request_id": requestID, "response": r]])
+        a.decision = d
+        items[i].kind = .approval(a)
+        approvalInput[requestID] = nil
+        approvalRules[requestID] = nil
+    }
+
+    /// Marks open approvals as no longer asked (the turn ended or Claude Code withdrew them).
+    private func cancelApprovals(_ only: String? = nil) {
+        for i in items.indices {
+            if case .approval(var a) = items[i].kind, a.decision == nil, only == nil || a.requestID == only {
+                a.decision = .cancelled
+                items[i].kind = .approval(a)
+                approvalInput[a.requestID] = nil
+                approvalRules[a.requestID] = nil
+            }
+        }
+    }
+
+    private func claudeControl(_ e: [String: Any]) {
+        guard let id = e["request_id"] as? String, let r = e["request"] as? [String: Any] else { return }
+        guard r["subtype"] as? String == "can_use_tool", let tool = r["tool_name"] as? String else {
+            // a request this window does not handle: say so, so Claude Code does not wait on it
+            write(["type": "control_response", "response": ["subtype": "error", "request_id": id, "error": "Not supported by Saetta.app"]])
+            return
+        }
+        let input = r["input"] as? [String: Any] ?? [:]
+        let args = (try? JSONSerialization.data(withJSONObject: input)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        // the suggested allow rules at session scope; failing those, its "accept edits" mode
+        let suggestions = r["permission_suggestions"] as? [[String: Any]] ?? []
+        var rules: [[String: Any]] = suggestions
+            .filter { $0["type"] as? String == "addRules" && $0["behavior"] as? String == "allow" }
+            .map { var s = $0; s["destination"] = "session"; return s }
+        var edits = false
+        if rules.isEmpty, let m = suggestions.first(where: { $0["type"] as? String == "setMode" && $0["mode"] as? String == "acceptEdits" }) {
+            var s = m; s["destination"] = "session"; rules = [s]; edits = true
+        }
+        approvalInput[id] = input
+        approvalRules[id] = rules
+        let a = TranscriptItem.Approval(requestID: id, tool: tool, args: args, description: r["description"] as? String,
+                                        canRemember: !rules.isEmpty, remembersEdits: edits, decision: nil)
+        items.append(TranscriptItem(.approval(a), toolID: r["tool_use_id"] as? String))
+        onNeedsYou?(self)
+    }
+
     private func claudeEvent(_ e: [String: Any]) {
         let type = e["type"] as? String ?? ""
         switch type {
+        case "control_request":
+            claudeControl(e)
+        case "control_cancel_request":
+            if let id = e["request_id"] as? String { cancelApprovals(id) }
         case "system":
             if e["subtype"] as? String == "init" {
                 model = e["model"] as? String
@@ -696,6 +795,7 @@ final class AgentSession: Identifiable {
                 let msg = (e["result"] as? String) ?? (e["subtype"] as? String) ?? "error"
                 items.append(TranscriptItem(.error(msg)))
             }
+            cancelApprovals()
             state = .idle
             onTurnEnd?(self)
         default: break

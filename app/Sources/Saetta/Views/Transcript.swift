@@ -398,14 +398,16 @@ private struct DiffLineView: View {
         switch line.kind {
         case .added: "+"
         case .removed: "−"
+        case .conflict: "!"
         default: ""
         }
     }
-    private var signColor: Color { line.kind == .added ? .gitAdded : .gitRemoved }
+    private var signColor: Color { line.kind == .added ? .gitAdded : line.kind == .conflict ? .orange : .gitRemoved }
     private var rowBackground: Color {
         switch line.kind {
         case .added: .gitAdded.opacity(0.13)
         case .removed: .gitRemoved.opacity(0.13)
+        case .conflict: .orange.opacity(0.22)
         default: .clear
         }
     }

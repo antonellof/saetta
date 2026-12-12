@@ -129,6 +129,35 @@ final class AppModel {
         if !p.isEmpty { s.send(p) }
     }
 
+    /// A session asked for while no model was running: the app started the server for it, and
+    /// it opens once the server answers /health (launchQueued, called as the status changes).
+    struct QueuedStart { var kind: AgentKind; var folder: URL; var approve: Bool; var extraArgs: [String]; var prompt: String }
+    var queuedStart: QueuedStart?
+
+    /// Opens the session now when a model runs, else starts the server with the default pack and
+    /// queues it. Returns why it cannot, for the start panel.
+    @discardableResult
+    func startSession(_ q: QueuedStart) -> String? {
+        if canJoin(q.kind) {
+            newSession(kind: q.kind, folder: q.folder, approve: q.approve, extraArgs: q.extraArgs, prompt: q.prompt)
+            return nil
+        }
+        if q.kind == .code && windowHoldsModel { return "A session in this window holds the model: close it first." }
+        if server.status?.inproc != nil { return "Saetta Code is running the model in its own process: close it, or start Saetta Code to share it." }
+        guard let pack = models.defaultPack else { return "No model downloaded yet: get one on the Models page." }
+        queuedStart = q
+        noteFolder(q.folder, kind: q.kind)
+        if !server.isUp { server.start(pack: pack.packArg) }
+        return nil
+    }
+
+    func launchQueued() {
+        guard let q = queuedStart else { return }
+        guard canJoin(q.kind), server.healthy || !server.isUp else { return }
+        queuedStart = nil
+        newSession(kind: q.kind, folder: q.folder, approve: q.approve, extraArgs: q.extraArgs, prompt: q.prompt)
+    }
+
     /// Folders sessions started in, newest first, for the folder menu.
     var recentFolders: [URL] = (UserDefaults.standard.stringArray(forKey: "recentFolders") ?? [])
         .filter { FileManager.default.fileExists(atPath: $0) }.map { URL(filePath: $0) }

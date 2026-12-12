@@ -51,6 +51,9 @@ struct ContentView: View {
                 .help("Start a coding agent in a folder (⌘N)")
             }
         }
+        .onChange(of: app.server.healthy) { app.launchQueued() }
+        .onChange(of: app.server.phase) { app.launchQueued() }
+        .onChange(of: app.server.status?.inproc?.state) { app.launchQueued() }
         .sheet(isPresented: $app.showNewSession) {
             NewSessionSheet()
         }

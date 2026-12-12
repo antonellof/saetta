@@ -10,12 +10,10 @@ struct AgentsView: View {
             VStack(alignment: .leading, spacing: 30) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Coding agents").font(.largeTitle.weight(.semibold))
-                    Text("Every agent shares the server and its model. Pick one: run it in this window, or in your terminal with the command shown.")
+                    Text("Pick an agent and a project, and say what to do. Every agent shares the server and its model.")
                         .foregroundStyle(.secondary)
                 }
                 StartPanel()
-                    .padding(20)
-                    .background(.background.secondary, in: .rect(cornerRadius: 16))
                 RunningSessions()
             }
             .padding(28)
@@ -28,170 +26,242 @@ struct AgentsView: View {
 
 // MARK: start
 
-/// One view per agent: pick it in the tiles, and its card shows both ways to run it side by
-/// side: in this window (a first task and Start) and in a terminal (the full command, its
-/// continue form, Copy and Open in Terminal). An agent with no window mode, or not installed,
-/// shows only what applies.
+/// Starting an agent, as one composer: pick the agent and the project, say what to do, Start.
+/// Start works from any state: with no model running it starts the server with the default
+/// pack and opens the session once the model answers. Running it in a terminal instead is a
+/// section below with the exact command (new or continue), Copy and Open. An agent the window
+/// cannot drive (opencode) shows that section as its main card; one not installed shows its
+/// installer.
 struct StartPanel: View {
     @Environment(AppModel.self) private var app
     var onStart: (() -> Void)? = nil
     @AppStorage("lastAgent") private var kindRaw = AgentKind.code.rawValue
     @AppStorage("claudePermissionMode") private var claudeMode = "default"
     @AppStorage("terminalApp") private var terminalApp = "Terminal"
+    @AppStorage("startTerminalOpen") private var terminalOpen = false
     @State private var folder: URL? = UserDefaults.standard.string(forKey: "lastFolder").map { URL(filePath: $0) }
     @State private var approve = Prefs.bool(Prefs.trustByDefault)
     @State private var task = ""
+    @State private var continueLast = false
     @State private var error: String?
+    @FocusState private var focused: Bool
 
     private var kind: AgentKind { AgentKind(rawValue: kindRaw) ?? .code }
-    /// A running model this agent's window session can join: the server, or for Saetta Code a
-    /// Saetta Code holding the model in its process (saetta start code --join shares it).
-    private var canJoin: Bool { app.canJoin(kind) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 10) {
-                ForEach(AgentKind.allCases) { k in
-                    AgentTile(kind: k, selected: k == kind) { kindRaw = k.rawValue }
-                }
-            }
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Image(systemName: kind.symbol).font(.title2).foregroundStyle(.tint)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(kind.title).font(.title3.weight(.semibold))
-                    Text(kind.blurb).font(.callout).foregroundStyle(.secondary)
-                }
-            }
-            .padding(.top, 4)
-            folderRow
-            optionsRow
+        VStack(alignment: .leading, spacing: 14) {
+            agentPicker
+            if let q = app.queuedStart { queuedBanner(q) }
             if !kind.installed, let cmd = kind.installCommand {
-                card("Install \(kind.title)", systemImage: "arrow.down.circle") { installBox(cmd) }
-            } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .top, spacing: 14) { ways }
-                    VStack(alignment: .leading, spacing: 14) { ways }
+                installCard(cmd)
+            } else if kind.native {
+                composer
+                recentRow
+                DisclosureGroup(isExpanded: $terminalOpen) {
+                    terminalBody(primary: false).padding(.top, 8)
+                } label: {
+                    Label("Run it in your terminal instead", systemImage: "apple.terminal")
+                        .foregroundStyle(.secondary)
+                        .contentShape(.rect)
+                        .onTapGesture { withAnimation { terminalOpen.toggle() } }
                 }
+            } else {
+                terminalCard
             }
-            if let error { Text(error).foregroundStyle(.red).font(.callout) }
+            if let error { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red).font(.callout) }
         }
         .onAppear {
             if let f = app.pendingFolder { folder = f; app.pendingFolder = nil }
+            focused = true
         }
+        .onChange(of: kindRaw) { error = nil; continueLast = false }
     }
 
-    @ViewBuilder private var ways: some View {
-        if kind.native {
-            card("In Saetta", systemImage: "macwindow") { inAppBox }
-                .frame(minWidth: 330, maxWidth: .infinity)
-        }
-        card("In your terminal", systemImage: "apple.terminal") { terminalBox }
-            .frame(minWidth: 380, maxWidth: .infinity)
-    }
+    // MARK: agent
 
-    private func card<C: View>(_ title: String, systemImage: String, @ViewBuilder _ content: () -> C) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label(title, systemImage: systemImage).font(.headline)
-            content()
-        }
-        .padding(14)
-        .frame(maxHeight: .infinity, alignment: .topLeading)
-        .background(.background, in: .rect(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.quaternary))
-    }
-
-    private var folderRow: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "folder").foregroundStyle(.secondary).frame(width: 18)
-            Menu {
-                ForEach(app.recentFolders, id: \.self) { f in
-                    Button(Pasteboard.tilde(f.path)) { folder = f }
+    private var agentPicker: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                ForEach(AgentKind.allCases) { k in
+                    AgentPill(kind: k, selected: k == kind) { kindRaw = k.rawValue }
                 }
-                if !app.recentFolders.isEmpty { Divider() }
-                Button("Choose…") { choose() }
-            } label: {
-                Text(folder.map { Pasteboard.tilde($0.path) } ?? "Choose a project folder")
-                    .foregroundStyle(folder == nil ? .secondary : .primary)
-                    .lineLimit(1)
-                    .truncationMode(.head)
-            } primaryAction: {
-                choose()
             }
-            .menuStyle(.button)
-            .fixedSize(horizontal: false, vertical: true)
-            Spacer()
+            Text(kind.blurb).font(.callout).foregroundStyle(.secondary)
         }
     }
 
-    @ViewBuilder private var optionsRow: some View {
-        if kind == .code {
-            Toggle("Trust this project: load its AGENTS.md, skills and MCP servers", isOn: $approve)
-                .toggleStyle(.checkbox)
-        }
-    }
+    // MARK: composer
 
-    private var inAppBox: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            TextField("What should \(kind.title) do? (optional)", text: $task, axis: .vertical)
-                .textFieldStyle(.plain)
-                .lineLimit(3...6)
-                .padding(10)
-                .background(.background.secondary, in: .rect(cornerRadius: 8))
-                .onSubmit(start)
-            if kind == .claude {
-                HStack {
-                    Text("Tools that need approval").font(.callout)
-                    Picker("Tools that need approval", selection: $claudeMode) {
-                        Text("Ask").tag("default")
-                        Text("Allow file edits").tag("acceptEdits")
-                        Text("Allow all").tag("bypassPermissions")
-                    }
-                    .labelsHidden()
-                    .fixedSize()
-                }
-                .help("Ask shows each request in the session for you to allow or deny; the others are Claude Code's --permission-mode")
-            }
-            HStack {
-                if kind == .code && app.windowHoldsModel {
-                    Label("A session in this window loaded the model for itself: close it first", systemImage: "exclamationmark.circle")
-                        .font(.callout).foregroundStyle(.orange)
-                } else if !canJoin {
-                    Label(kind == .code ? "No model running" : "No server running", systemImage: "exclamationmark.circle")
-                        .font(.callout).foregroundStyle(.orange)
-                    Button("Start Server") {
-                        if let p = app.models.defaultPack?.packArg { app.server.start(pack: p) }
-                    }
-                    .disabled(app.models.defaultPack == nil || app.server.status?.inproc != nil)
-                    .help(app.server.status?.inproc != nil ? "Saetta Code holds the model in its process; close it to start the server" : "")
-                } else if app.server.status?.inproc != nil && !app.server.isUp {
-                    Text("Shares the model of the Saetta Code that holds it").font(.caption).foregroundStyle(.secondary)
-                }
+    private var composer: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                folderChip
                 Spacer()
+                readinessLabel
+            }
+            .padding([.horizontal, .top], 12)
+            TextField(placeholder, text: $task, axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(.system(size: 15))
+                .lineLimit(4...10)
+                .focused($focused)
+                .onSubmit(start)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+            HStack(spacing: 8) {
+                options
+                Spacer()
+                Text("⌘↩").font(.caption).foregroundStyle(.tertiary)
                 Button(action: start) {
-                    Label("Start", systemImage: "arrow.up").frame(minWidth: 60)
+                    Label("Start", systemImage: "arrow.up").padding(.horizontal, 6)
                 }
                 .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
                 .keyboardShortcut(.return, modifiers: .command)
-                .disabled(folder == nil || !canJoin)
+                .disabled(readiness.blocked || app.queuedStart != nil)
+                .help(folder == nil ? "Choose the project folder, then start" : "Start \(kind.title) in \(folder!.lastPathComponent)")
+            }
+            .padding([.horizontal, .bottom], 12)
+        }
+        .background(.background.secondary, in: .rect(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(focused ? AnyShapeStyle(.tint.opacity(0.6)) : AnyShapeStyle(.quaternary), lineWidth: focused ? 1.5 : 1))
+    }
+
+    private var placeholder: String {
+        let where_ = folder.map { " in \($0.lastPathComponent)" } ?? ""
+        return "What should \(kind.title) do\(where_)? Leave it empty to just open the session."
+    }
+
+    private var folderChip: some View {
+        Menu {
+            ForEach(app.recentFolders, id: \.self) { f in
+                Button(Pasteboard.tilde(f.path)) { folder = f }
+            }
+            if !app.recentFolders.isEmpty { Divider() }
+            Button("Choose…") { choose() }
+        } label: {
+            Label(folder.map { Pasteboard.tilde($0.path) } ?? "Choose a project folder", systemImage: "folder")
+                .lineLimit(1)
+                .truncationMode(.head)
+        } primaryAction: {
+            choose()
+        }
+        .menuStyle(.button)
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
+        .tint(folder == nil ? .accentColor : nil)
+        .fixedSize()
+        .help("The project the agent works in. Click to choose, or pick a recent one from the arrow")
+    }
+
+    @ViewBuilder private var options: some View {
+        if kind == .code {
+            Toggle(isOn: $approve) {
+                Label("Trust project", systemImage: approve ? "checkmark.shield.fill" : "shield")
+            }
+            .toggleStyle(.button)
+            .buttonBorderShape(.capsule)
+            .help("Load the project's AGENTS.md, skills and MCP servers (--approve)")
+        } else if kind == .claude {
+            Picker(selection: $claudeMode) {
+                Text("Ask me each time").tag("default")
+                Text("Allow file edits").tag("acceptEdits")
+                Text("Allow everything").tag("bypassPermissions")
+            } label: {
+                Label("Approvals", systemImage: "hand.raised")
+            }
+            .pickerStyle(.menu)
+            .fixedSize()
+            .help("Tools that need approval: Ask shows each request in the session to allow or deny; the others are Claude Code's --permission-mode")
+        }
+    }
+
+    /// Whether Start can run now, and what it will do: shown above the text.
+    private var readiness: (text: String, color: Color, blocked: Bool) {
+        if app.canJoin(kind) {
+            if app.server.isUp {
+                let m = app.server.metrics.map { " · \($0.model)" } ?? ""
+                return (app.server.healthy ? "Server running\(m)" : "Loading the model\(m)", .green, false)
+            }
+            return ("Shares the model Saetta Code holds", .green, false)
+        }
+        if kind == .code && app.windowHoldsModel { return ("A session here holds the model: close it first", .orange, true) }
+        if app.server.status?.inproc != nil { return ("Saetta Code holds the model: close it first", .orange, true) }
+        guard let p = app.models.defaultPack else { return ("No model downloaded", .orange, true) }
+        return ("Start loads \(p.title ?? p.name) first", .secondary, false)
+    }
+
+    private var readinessLabel: some View {
+        let r = readiness
+        return HStack(spacing: 6) {
+            Circle().fill(r.color).frame(width: 7, height: 7)
+            Text(r.text).font(.caption).foregroundStyle(r.blocked ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary)).lineLimit(1)
+            if r.blocked && app.models.defaultPack == nil && app.server.status?.inproc == nil {
+                Button("Models") { app.selection = .section(.models); onStart?() }.controlSize(.small)
             }
         }
     }
 
-    private var terminalBox: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            CommandBox(command: command())
-            if kind != .opencode {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text("Continue the last conversation in this folder").font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Open") { openTerminal(extra: ["--continue"]) }
-                            .controlSize(.small)
-                            .disabled(folder == nil)
-                    }
-                    CommandBox(command: command(extra: ["--continue"]))
+    @ViewBuilder private var recentRow: some View {
+        let others = app.recentFolders.filter { $0.path != folder?.path }.prefix(5)
+        if !others.isEmpty {
+            HStack(spacing: 6) {
+                Text("Recent").font(.caption).foregroundStyle(.tertiary)
+                ForEach(Array(others), id: \.self) { f in
+                    Button(f.lastPathComponent) { folder = f }
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.small)
+                        .help(Pasteboard.tilde(f.path))
                 }
             }
+        }
+    }
+
+    private func queuedBanner(_ q: AppModel.QueuedStart) -> some View {
+        let failed: Bool = { if case .failed = app.server.phase { return true }; return false }()
+        return HStack(spacing: 10) {
+            if failed { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) } else { ProgressView().controlSize(.small) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(q.kind.title) in \(q.folder.lastPathComponent) opens when the model is ready").font(.callout.weight(.medium))
+                Text(app.server.phase.label).font(.caption).foregroundStyle(failed ? .orange : .secondary)
+            }
+            Spacer()
+            Button("Cancel") { app.queuedStart = nil }
+        }
+        .padding(12)
+        .background(.tint.opacity(0.08), in: .rect(cornerRadius: 12))
+    }
+
+    // MARK: terminal
+
+    private var terminalCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("\(kind.title) runs in your terminal", systemImage: "apple.terminal").font(.headline)
+                Spacer()
+                folderChip
+            }
+            terminalBody(primary: true)
+        }
+        .padding(14)
+        .background(.background.secondary, in: .rect(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.quaternary))
+    }
+
+    private func terminalBody(primary: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if kind != .opencode {
+                Picker("Conversation", selection: $continueLast) {
+                    Text("New conversation").tag(false)
+                    Text("Continue the last one").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+            }
+            CommandBox(command: command(extra: continueLast ? ["--continue"] : []))
             HStack {
                 Text(app.server.isUp ? "Joins the running server." :
                         kind == .code && app.server.status?.inproc != nil ? "Shares the model Saetta Code holds." :
@@ -203,27 +273,32 @@ struct StartPanel: View {
                 }
                 .labelsHidden()
                 .fixedSize()
-                Button("Open") { openTerminal() }
+                Button("Open in \(terminalApp)") { openTerminal(extra: continueLast ? ["--continue"] : []) }
+                    .buttonStyle(primary ? AnyButtonStyle(.borderedProminent) : AnyButtonStyle(.bordered))
                     .disabled(folder == nil)
-                    .help("Open \(terminalApp) in the folder and run the command")
+                    .help(folder == nil ? "Choose the project folder first" : "Open \(terminalApp) in the folder and run the command")
             }
         }
     }
 
-    private func installBox(_ cmd: String) -> some View {
+    private func installCard(_ cmd: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
+            Label("Install \(kind.title)", systemImage: "arrow.down.circle").font(.headline)
             Text("\(kind.title) is not installed. Install it with its official installer, then come back here.")
                 .font(.callout).foregroundStyle(.secondary)
             CommandBox(command: cmd)
             HStack {
+                Text("Then: \(kind.cliCommand)").font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
                 Spacer()
                 Button("Run in \(terminalApp)") {
                     do { try TerminalLauncher.run(cmd, in: nil, app: terminalApp) } catch { self.error = error.localizedDescription }
                 }
                 .buttonStyle(.borderedProminent)
             }
-            Text("Then: \(kind.cliCommand)").font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
         }
+        .padding(14)
+        .background(.background.secondary, in: .rect(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.quaternary))
     }
 
     /// The command as a person would type it.
@@ -239,22 +314,33 @@ struct StartPanel: View {
     /// --approve when trusted, then the agent's default arguments from Settings.
     private var extraArgs: [String] { (kind == .code && approve ? ["--approve"] : []) + Prefs.args(for: kind) }
 
-    private func choose() {
+    @discardableResult
+    private func choose() -> Bool {
         let p = NSOpenPanel()
         p.canChooseDirectories = true
         p.canChooseFiles = false
         p.allowsMultipleSelection = false
         p.prompt = "Choose"
+        p.message = "The project folder \(kind.title) works in"
         p.directoryURL = folder
-        if p.runModal() == .OK, let u = p.url { folder = u }
+        if p.runModal() == .OK, let u = p.url { folder = u; return true }
+        return false
     }
 
     private func start() {
-        guard let folder, canJoin else { return }
+        guard !readiness.blocked, app.queuedStart == nil else { return }
+        if folder == nil && !choose() { return }
+        guard let folder else { return }
         var extra = Prefs.args(for: kind)
         if kind == .claude && claudeMode != "default" && !extra.contains(where: { $0 == "--permission-mode" || $0.hasPrefix("--permission-mode=") }) { extra += ["--permission-mode", claudeMode] }
-        app.newSession(kind: kind, folder: folder, approve: approve, extraArgs: extra, prompt: task)
+        let queued = !app.canJoin(kind)
+        if let why = app.startSession(.init(kind: kind, folder: folder, approve: approve, extraArgs: extra, prompt: task)) {
+            error = why
+            return
+        }
+        error = nil
         task = ""
+        if queued { app.selection = .section(.agents) }
         onStart?()
     }
 
@@ -270,33 +356,38 @@ struct StartPanel: View {
     }
 }
 
-private struct AgentTile: View {
+private struct AnyButtonStyle: PrimitiveButtonStyle {
+    private let make: (Configuration) -> AnyView
+    init<S: PrimitiveButtonStyle>(_ s: S) { make = { AnyView(s.makeBody(configuration: $0)) } }
+    func makeBody(configuration: Configuration) -> some View { make(configuration) }
+}
+
+/// One agent in the picker: its icon and name, with a tag when it runs only in a terminal or is
+/// not installed.
+private struct AgentPill: View {
     let kind: AgentKind
     let selected: Bool
     let action: () -> Void
     var body: some View {
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Image(systemName: kind.symbol).font(.title3).foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                    Spacer()
-                    if !kind.installed {
-                        Text("Not installed").font(.caption2).foregroundStyle(.secondary)
-                    } else if !kind.native {
-                        Image(systemName: "apple.terminal").font(.caption).foregroundStyle(.tertiary).help("Runs in your terminal")
-                    }
+            HStack(spacing: 6) {
+                Image(systemName: kind.symbol)
+                Text(kind.title).fontWeight(selected ? .semibold : .regular)
+                if !kind.installed {
+                    Text("Install").font(.caption2).foregroundStyle(.secondary)
+                } else if !kind.native {
+                    Image(systemName: "apple.terminal").font(.caption2).foregroundStyle(.secondary)
                 }
-                Text(kind.title).font(.headline).foregroundStyle(.primary)
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(selected ? AnyShapeStyle(.tint.opacity(0.12)) : AnyShapeStyle(.background), in: .rect(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary), lineWidth: selected ? 1.5 : 1))
-            .contentShape(.rect)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+            .background(selected ? AnyShapeStyle(.tint.opacity(0.15)) : AnyShapeStyle(.background.secondary), in: .capsule)
+            .overlay(Capsule().strokeBorder(selected ? AnyShapeStyle(.tint.opacity(0.7)) : AnyShapeStyle(.quaternary)))
+            .contentShape(.capsule)
         }
         .buttonStyle(.plain)
-        .opacity(kind.installed ? 1 : 0.7)
-        .help(kind.blurb)
+        .help(kind.installed ? (kind.native ? kind.blurb : "\(kind.blurb). Runs in your terminal") : "\(kind.title) is not installed")
     }
 }
 

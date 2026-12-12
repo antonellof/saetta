@@ -49,8 +49,18 @@ final class ModelsStore {
     /// the last one used, else the recommended one, else the first downloaded one that fits.
     var defaultPack: ModelList.Model? {
         let runnable = downloaded.filter(\.fits)
-        let preferred = UserDefaults.standard.string(forKey: Prefs.preferredPack) ?? ""
-        return runnable.first(where: { !preferred.isEmpty && $0.packArg == preferred }) ?? runnable.first(where: \.last) ?? runnable.first(where: \.recommended) ?? runnable.first
+        return runnable.first(where: { $0.packArg == Self.setupChoice }) ?? runnable.first(where: \.last) ?? runnable.first(where: \.recommended) ?? runnable.first
+    }
+
+    /// The pack chosen in setup, while no pack has been loaded since (saetta writes
+    /// ~/.saetta/last-pack each time one loads).
+    static var setupChoice: String? {
+        let d = UserDefaults.standard
+        guard let p = d.string(forKey: Prefs.preferredPack), !p.isEmpty else { return nil }
+        let chosen = d.double(forKey: Prefs.preferredPackDate)
+        let last = CLI.home.appending(path: ".saetta/last-pack").path
+        if let m = (try? FileManager.default.attributesOfItem(atPath: last))?[.modificationDate] as? Date, m.timeIntervalSince1970 > chosen { return nil }
+        return p
     }
 
     func stateBytes(for m: ModelList.Model) -> UInt64 {
@@ -59,7 +69,8 @@ final class ModelsStore {
 
     // MARK: download
 
-    func startDownload(_ m: ModelList.Model) {
+    /// makeDefault: the setup's Download, which makes the pack the default once it is complete.
+    func startDownload(_ m: ModelList.Model, makeDefault: Bool = false) {
         guard download == nil, let name = m.download, let bin = CLI.binary else { return }
         let p = Process()
         p.executableURL = bin
@@ -82,6 +93,7 @@ final class ModelsStore {
                 guard let self else { return }
                 self.download = nil
                 if code != 0 && reason == .exit && self.lastError == nil { self.lastError = "The download of \(name) failed (exit \(code)). Start it again to resume." }
+                if code == 0 && makeDefault { Prefs.prefer(pack: m.packArg) }
                 self.progress = nil
                 await self.refresh()
             }

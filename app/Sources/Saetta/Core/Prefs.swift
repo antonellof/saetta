@@ -26,6 +26,14 @@ enum Prefs {
     // Setup
     static let onboarded = "onboarded"                 // the first-run setup was finished or skipped
     static let preferredPack = "preferredPack"         // the model chosen in setup (packArg); empty: automatic
+    static let preferredPackDate = "preferredPackDate" // when it was chosen: a pack loaded later wins
+
+    /// Records the model chosen in setup. It is the default only until another pack is loaded
+    /// (Switch Model, `saetta start --pack`): saetta's last-pack file then names a newer choice.
+    static func prefer(pack: String) {
+        UserDefaults.standard.set(pack, forKey: preferredPack)
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: preferredPackDate)
+    }
 
     static let defaults: [String: Any] = [
         confirmQuit: true, dockBadge: true, trustByDefault: false,

@@ -59,6 +59,8 @@ struct OnboardingView: View {
             }
         }
         .frame(width: 780, height: 560)
+        // closed any other way (Escape): setup counts as seen, it does not come back each launch
+        .onDisappear { if !onboarded { finish() } }
     }
 
     private var sidebar: some View {
@@ -125,6 +127,12 @@ struct OnboardingView: View {
 
     private func finish() {
         onboarded = true
+        // asked here when the Settings step was skipped, not at the next launch
+        UNUserNotificationCenter.current().getNotificationSettings { s in
+            if s.authorizationStatus == .notDetermined {
+                UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+            }
+        }
         dismiss()
     }
 }
@@ -201,7 +209,8 @@ private struct Fact: View {
 
 private struct ModelStep: View {
     @Environment(AppModel.self) private var app
-    @AppStorage(Prefs.preferredPack) private var preferred = ""
+    @AppStorage(Prefs.preferredPack) private var preferredRaw = ""
+    @AppStorage(Prefs.preferredPackDate) private var preferredDate = 0.0
     @State private var showAll = false
 
     private var list: [ModelList.Model] { app.models.list?.models ?? [] }
@@ -212,7 +221,9 @@ private struct ModelStep: View {
         return top + fit.filter { !top.contains($0) }.sorted { $0.disk_gb < $1.disk_gb }.prefix(max(0, 4 - top.count))
     }
     private var others: [ModelList.Model] { list.filter { m in !suggested.contains(m) } }
-    private var chosen: String { preferred.isEmpty ? (app.models.defaultPack?.packArg ?? "") : preferred }
+    /// What the server starts with: defaultPack, which follows the setup's choice until another
+    /// pack is loaded (the @AppStorage values only make the view redraw when it changes).
+    private var chosen: String { _ = (preferredRaw, preferredDate); return app.models.defaultPack?.packArg ?? "" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -240,7 +251,8 @@ private struct ModelStep: View {
     }
 
     private func row(_ m: ModelList.Model) -> some View {
-        let isChosen = m.downloaded && m.packArg == chosen
+        let usable = m.downloaded && m.fits
+        let isChosen = usable && m.packArg == chosen
         let downloading = app.models.progress?.pack == m.download
         return HStack(alignment: .center, spacing: 12) {
             Image(systemName: isChosen ? "largecircle.fill.circle" : m.downloaded ? "circle" : "arrow.down.circle")
@@ -257,8 +269,8 @@ private struct ModelStep: View {
                     .font(.caption).foregroundStyle(.tertiary)
             }
             Spacer(minLength: 8)
-            if m.downloaded {
-                if !isChosen { Button("Use") { preferred = m.packArg } }
+            if usable {
+                if !isChosen { Button("Use") { Prefs.prefer(pack: m.packArg); preferredDate = Date().timeIntervalSince1970 } }
             } else if !m.fits {
                 Text("Needs more memory").font(.caption).foregroundStyle(.secondary)
             } else if !m.room {
@@ -266,10 +278,7 @@ private struct ModelStep: View {
             } else if downloading {
                 ProgressView().controlSize(.small)
             } else {
-                Button("Download") {
-                    preferred = m.packArg
-                    app.models.startDownload(m)
-                }
+                Button("Download") { app.models.startDownload(m, makeDefault: true) }
                 .disabled(app.models.isDownloading)
                 .help(app.models.isDownloading ? "One download at a time" : "Download \(Fmt.gb(m.disk_gb)) into \(app.models.list?.models_dir ?? "~/Models")")
             }
@@ -278,7 +287,7 @@ private struct ModelStep: View {
         .background(isChosen ? Color.accentColor.opacity(0.08) : Color.secondary.opacity(0.06), in: .rect(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(isChosen ? Color.accentColor.opacity(0.5) : .clear))
         .contentShape(.rect)
-        .onTapGesture { if m.downloaded { preferred = m.packArg } }
+        .onTapGesture { if usable { Prefs.prefer(pack: m.packArg); preferredDate = Date().timeIntervalSince1970 } }
     }
 }
 
@@ -462,6 +471,18 @@ private struct ReadyStep: View {
     let done: () -> Void
 
     private var pack: ModelList.Model? { app.models.defaultPack }
+    private var starting: Bool { [.starting, .loading].contains(app.server.phase) }
+    private var serverTitle: String {
+        if app.server.isUp { return "Server running" }
+        if starting { return "Server starting: \(app.server.phase.label.lowercased())" }
+        if case .failed = app.server.phase { return "The server did not start" }
+        return "Server not started"
+    }
+    private var serverDetail: String? {
+        if app.server.isUp { return "Port \(app.server.port)" }
+        if case .failed(let why) = app.server.phase { return why }
+        return nil
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -470,18 +491,20 @@ private struct ReadyStep: View {
             Check(ok: pack != nil, title: pack.map { "Model: \($0.download ?? $0.name)" } ?? "No model downloaded yet",
                   detail: app.models.progress.map { p in "Downloading \(p.pack)" + (p.fraction.map { String(format: ", %.0f%%", $0 * 100) } ?? "") })
             Check(ok: true, title: "Agent: \(AgentKind(rawValue: lastAgent)?.title ?? "Saetta Code")", detail: nil)
-            Check(ok: app.server.isUp, title: app.server.isUp ? "Server running" : "Server not started", detail: app.server.isUp ? "Port \(app.server.port)" : nil)
+            Check(ok: app.server.isUp, title: serverTitle, detail: serverDetail)
             HStack(spacing: 10) {
                 if !app.server.isUp {
                     Button("Start the Server") { if let p = pack { app.server.start(pack: p.packArg) } }
-                        .disabled(pack == nil)
+                        .disabled(pack == nil || starting)
                 }
-                Button("Open a Project…") {
+                Button("Start a Session…") {
                     done()
                     app.selection = .section(.agents)
+                    // after this sheet has gone: one sheet at a time on the window
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { app.showNewSession = true }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(pack == nil)
+                .help("Choose a project folder and an agent")
             }
             .controlSize(.large)
             .padding(.top, 6)

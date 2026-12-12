@@ -136,6 +136,7 @@ struct AppCommands: Commands {
                 app.onboardingStep = .welcome
                 app.showOnboarding = true
             }
+            .disabled(app.showOnboarding || app.showNewSession)
         }
         CommandGroup(after: .newItem) {
             Button("New Agent Session…") {
@@ -143,6 +144,7 @@ struct AppCommands: Commands {
                 app.showNewSession = true
             }
             .keyboardShortcut("n")
+            .disabled(app.showOnboarding)
         }
         CommandGroup(after: .sidebar) {
             ForEach(Array(Section.allCases.enumerated()), id: \.element) { i, s in

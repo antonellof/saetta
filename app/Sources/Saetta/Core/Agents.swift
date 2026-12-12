@@ -45,8 +45,12 @@ enum AgentKind: String, CaseIterable, Identifiable, Codable {
     var command: String? { self == .code ? nil : rawValue }
     var installed: Bool {
         guard let c = command else { return true }
-        return CLI.loginPath.split(separator: ":").contains {
-            FileManager.default.isExecutableFile(atPath: URL(filePath: String($0)).appending(path: c).path)
+        // the login PATH is read once per launch: an installer that adds its own folder to the
+        // shell's rc file (claude: ~/.local/bin, opencode: ~/.opencode/bin) is found here too
+        let home = CLI.home.path
+        let extra = ["\(home)/.local/bin", "\(home)/.opencode/bin", "\(home)/.bun/bin", "\(home)/.npm-global/bin", "/opt/homebrew/bin", "/usr/local/bin"]
+        return (CLI.loginPath.split(separator: ":").map(String.init) + extra).contains {
+            FileManager.default.isExecutableFile(atPath: URL(filePath: $0).appending(path: c).path)
         }
     }
     /// The official installer saetta's guided start offers (src/launch.c launch_install_command).

@@ -96,4 +96,16 @@ import Testing
         #expect(d == " def f():\n+    \"\"\"Doc.\"\"\"\n     return 1")
         #expect(ToolInfo.lineDiff("a", "b") == "-a\n+b")
     }
+
+    @MainActor @Test func setupChoiceLastsUntilAnotherPackLoads() throws {
+        let d = UserDefaults.standard
+        defer { d.removeObject(forKey: Prefs.preferredPack); d.removeObject(forKey: Prefs.preferredPackDate) }
+        Prefs.prefer(pack: "demo-pack")
+        #expect(ModelsStore.setupChoice == "demo-pack") // chosen after the last load
+        let last = CLI.home.appending(path: ".saetta/last-pack").path
+        if FileManager.default.fileExists(atPath: last) {
+            d.set(0.0, forKey: Prefs.preferredPackDate) // chosen before saetta loaded a pack
+            #expect(ModelsStore.setupChoice == nil)
+        }
+    }
 }

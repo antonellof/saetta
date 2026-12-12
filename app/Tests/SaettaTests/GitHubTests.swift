@@ -90,4 +90,10 @@ import Testing
         #expect(i.repoName == "o/r")
         #expect(i.agentPrompt.contains("gh pr diff 7 -R o/r"))
     }
+
+    @Test func editCardIsALineDiff() {
+        let d = ToolInfo.lineDiff("def f():\n    return 1", "def f():\n    \"\"\"Doc.\"\"\"\n    return 1")
+        #expect(d == " def f():\n+    \"\"\"Doc.\"\"\"\n     return 1")
+        #expect(ToolInfo.lineDiff("a", "b") == "-a\n+b")
+    }
 }

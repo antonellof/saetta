@@ -97,6 +97,20 @@ final class AppModel {
                 UserDefaults.standard.set("files", forKey: "inspectorTab")
             }
         }
+        // Development: SAETTA_APP_START=<agent>:<folder>[:<prompt>] starts a session as the Start
+        // button does (the server too, when none runs), once the first status has been read;
+        // SAETTA_APP_START_ARGS adds the agent's own arguments (space separated).
+        if let spec = ProcessInfo.processInfo.environment["SAETTA_APP_START"] {
+            let p = spec.split(separator: ":", maxSplits: 2).map(String.init)
+            if p.count >= 2, let kind = AgentKind(rawValue: p[0]) {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(3))
+                    if let e = self.startSession(.init(kind: kind, folder: URL(filePath: p[1]), approve: false, extraArgs: (ProcessInfo.processInfo.environment["SAETTA_APP_START_ARGS"] ?? "").split(separator: " ").map(String.init), prompt: p.count > 2 ? p[2] : "")) {
+                        NSLog("SAETTA_APP_START: %@", e)
+                    }
+                }
+            }
+        }
         if let show = ProcessInfo.processInfo.environment["SAETTA_APP_SHOW"], let sec = Section(rawValue: show) { selection = .section(sec) }
     }
 

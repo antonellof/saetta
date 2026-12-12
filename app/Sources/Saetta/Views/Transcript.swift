@@ -105,6 +105,30 @@ struct ToolInfo {
         }
     }
 
+    /// The lines of old and new as a diff: unchanged lines as context, so an edit that adds a
+    /// docstring shows one added line, not the whole block removed and written again.
+    static func lineDiff(_ old: String, _ new: String) -> String {
+        let o = old.split(separator: "\n", omittingEmptySubsequences: false)
+        let n = new.split(separator: "\n", omittingEmptySubsequences: false)
+        var removed = Set<Int>(), inserted = Set<Int>()
+        for c in n.difference(from: o) {
+            switch c {
+            case .remove(let off, _, _): removed.insert(off)
+            case .insert(let off, _, _): inserted.insert(off)
+            }
+        }
+        var out: [String] = []
+        var i = 0, j = 0
+        while i < o.count || j < n.count {
+            if i < o.count && removed.contains(i) { out.append("-" + o[i]); i += 1 }
+            else if j < n.count && inserted.contains(j) { out.append("+" + n[j]); j += 1 }
+            else if i < o.count && j < n.count { out.append(" " + o[i]); i += 1; j += 1 }
+            else if i < o.count { out.append("-" + o[i]); i += 1 }
+            else { out.append("+" + n[j]); j += 1 }
+        }
+        return out.joined(separator: "\n")
+    }
+
     /// The diff of an edit from its arguments, when the agent did not report one.
     var argumentDiff: String? {
         switch kind {
@@ -115,10 +139,7 @@ struct ToolInfo {
                 if let o = (e["oldText"] ?? e["old_string"]) as? String, let n = (e["newText"] ?? e["new_string"]) as? String { pairs.append((o, n)) }
             }
             guard !pairs.isEmpty else { return nil }
-            return pairs.map { o, n in
-                (o.split(separator: "\n", omittingEmptySubsequences: false).map { "-" + $0 } +
-                 n.split(separator: "\n", omittingEmptySubsequences: false).map { "+" + $0 }).joined(separator: "\n")
-            }.joined(separator: "\n@@\n")
+            return pairs.map { Self.lineDiff($0.0, $0.1) }.joined(separator: "\n@@\n")
         case .write:
             guard let c = args["content"] as? String else { return nil }
             return c.split(separator: "\n", omittingEmptySubsequences: false).prefix(400).map { "+" + $0 }.joined(separator: "\n")

@@ -60,6 +60,7 @@ struct SessionView: View {
                     ChangesPane(changes: changes, session: session, workspace: workspace)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .inspectorColumnWidth(min: 260, ideal: 340, max: 640)
         }
         .toolbar { toolbar }

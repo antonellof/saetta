@@ -5,7 +5,7 @@ import SwiftUI
 /// comment, merge, close, check out, hand to the agent). Runs on the GitHub CLI's sign-in.
 struct GitHubPane: View {
     let github: GitHubRepo
-    let session: AgentSession
+    let session: AgentSession?
     @AppStorage("githubTab") private var tab = "pr"
     @AppStorage("terminalApp") private var terminalApp = "Terminal"
     @State private var query = ""
@@ -54,7 +54,7 @@ struct GitHubPane: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .task(id: session.folder) {
+        .task(id: github.folder) {
             // the pane follows the repository while it is shown: once a minute, and when the
             // app comes forward (people merge and comment on github.com)
             while !Task.isCancelled {
@@ -86,7 +86,7 @@ struct GitHubPane: View {
             Text(text).font(.callout).foregroundStyle(.secondary)
             CommandBox(command: command)
             HStack {
-                Button("Open in \(terminalApp)") { try? TerminalLauncher.run(command, in: session.folder, app: terminalApp) }
+                Button("Open in \(terminalApp)") { try? TerminalLauncher.run(command, in: github.folder, app: terminalApp) }
                 Spacer()
                 Button("Check Again") { Task { github.phase = .loading; await github.refresh() } }
             }
@@ -235,7 +235,7 @@ struct GitHubPane: View {
     @ViewBuilder private func rowMenu(_ i: GHItem) -> some View {
         Button("Open") { open = Ref(kind: i.isPR ? .pr : .issue, number: i.number) }
         Button("Open on GitHub") { if let u = URL(string: i.url) { NSWorkspace.shared.open(u) } }
-        if session.isRunning {
+        if let session, session.isRunning {
             Button(i.isPR ? "Ask Agent to Review" : "Ask Agent to Fix") { session.composerInsert = i.agentPrompt }
         }
         Divider()
@@ -361,7 +361,7 @@ extension Color {
 
 struct GitHubDetail: View {
     let github: GitHubRepo
-    let session: AgentSession
+    let session: AgentSession?
     let kind: GHKind
     let number: Int
     let back: () -> Void
@@ -458,7 +458,7 @@ struct GitHubDetail: View {
             case .close: Text("Closes #\(number) without merging. It can be reopened.")
             case .checkout:
                 Text("Switches this session's folder to \(item?.headRefName ?? "the branch") of #\(number). Uncommitted changes in the folder move with it, and the agent then works on that branch."
-                     + (session.state == .working ? " The agent is working now: its next edits land on the new branch." : ""))
+                     + (session?.state == .working ? " The agent is working now: its next edits land on the new branch." : ""))
             }
         }
     }
@@ -526,7 +526,7 @@ struct GitHubDetail: View {
     @ViewBuilder private func actions(_ i: GHItem) -> some View {
         let open = i.state == "OPEN"
         FlowRow(spacing: 6) {
-            if session.isRunning && open {
+            if let session, session.isRunning && open {
                 Button {
                     session.composerInsert = i.agentPrompt
                 } label: {

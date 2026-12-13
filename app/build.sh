@@ -26,6 +26,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/Saetta"
 cp "$root/build/bin/saetta" "$app/Contents/Helpers/saetta"
 sed "s/__VERSION__/$version/g" Resources/Info.plist > "$app/Contents/Info.plist"
+cp "$root/LICENSE" "$app/Contents/Resources/LICENSE" # saetta's and the linked SwiftTerm's notices
 iconset="$out/AppIcon.iconset"
 rm -rf "$iconset"
 swift Scripts/make_icon.swift "$iconset"

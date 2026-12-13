@@ -30,6 +30,7 @@ enum Section: String, CaseIterable, Identifiable, Hashable {
 enum Selection: Hashable {
     case section(Section)
     case session(UUID)
+    case terminal(UUID)
 }
 
 @MainActor @Observable
@@ -40,7 +41,54 @@ final class AppModel {
     let models = ModelsStore()
     let updater = Updater()
     var sessions: [AgentSession] = [] {
-        didSet { unseen = unseen.filter { id in sessions.contains { $0.id == id } } }
+        didSet {
+            unseen = unseen.filter { id in sessions.contains { $0.id == id } }
+            // a session that went away leaves its project's tabs; a project with no tab left goes
+            for p in projects {
+                for case .agent(let id) in p.allTabs where !sessions.contains(where: { $0.id == id }) { p.remove(.agent(id)) }
+            }
+            for s in sessions where project(of: .agent(s.id)) == nil { project(for: s.folder).add(.agent(s.id)) }
+            projects.removeAll { $0.allTabs.isEmpty }
+        }
+    }
+    /// The project folders with sessions or terminals, in the order they were opened.
+    var projects: [Project] = []
+
+    func project(for folder: URL) -> Project {
+        let k = folder.standardizedFileURL.path
+        if let p = projects.first(where: { $0.id == k }) { return p }
+        let p = Project(folder: folder)
+        projects.append(p)
+        return p
+    }
+    func project(of t: TabRef) -> Project? { projects.first { $0.contains(t) } }
+    func terminal(_ id: UUID) -> (Project, TerminalTab)? {
+        for p in projects { if let t = p.terminals[id] { return (p, t) } }
+        return nil
+    }
+
+    /// A shell in the folder, as a tab of its project, shown.
+    @discardableResult
+    func newTerminal(in folder: URL, pane: Pane? = nil) -> TerminalTab {
+        let p = project(for: folder)
+        let t = p.newTerminal(font: AppFonts.nsCode(Prefs.string(Prefs.codeFont), size: Self.terminalFontSize), in: pane)
+        selection = .terminal(t.id)
+        return t
+    }
+    static var terminalFontSize: CGFloat {
+        let v = UserDefaults.standard.double(forKey: "editorFontSize")
+        return v > 0 ? v : 12
+    }
+
+    func closeTerminal(_ id: UUID) {
+        guard let p = project(of: .terminal(id)) else { return }
+        p.remove(.terminal(id))
+        if p.allTabs.isEmpty { projects.removeAll { $0 === p } }
+        if selection == .terminal(id) { selection = p.focused.current.map(\.selection) ?? .section(.agents) }
+    }
+
+    func closeAllTerminals() {
+        projects.forEach { $0.closeAllTerminals() }
     }
     var selection: Selection? = .section(.overview) {
         didSet { if case .session(let id) = selection { unseen.remove(id) } }
@@ -127,6 +175,15 @@ final class AppModel {
                 }
                 if let n = env["SAETTA_APP_SELECT"].flatMap(Int.init), n < self.sessions.count {
                     self.selection = .session(self.sessions[n].id)
+                    // SAETTA_APP_TERMINAL=<command>: a terminal in that session, running the command
+                    if let cmd = env["SAETTA_APP_TERMINAL"] {
+                        let proj = self.project(for: self.sessions[n].folder)
+                        let t = self.newTerminal(in: self.sessions[n].folder, pane: env["SAETTA_APP_SPLIT"] != nil ? proj.splitRight(nil) : nil)
+                        if !cmd.isEmpty {
+                            try? await Task.sleep(for: .seconds(1.5))
+                            t.view.send(txt: cmd + "\r")
+                        }
+                    }
                 }
             }
         }
@@ -176,11 +233,13 @@ final class AppModel {
     }
 
     @discardableResult
-    func newSession(kind: AgentKind, folder: URL, approve: Bool, extraArgs: [String] = [], prompt: String = "", resume: String? = nil, at index: Int? = nil) -> AgentSession {
+    func newSession(kind: AgentKind, folder: URL, approve: Bool, extraArgs: [String] = [], prompt: String = "", resume: String? = nil, at index: Int? = nil, replacing: UUID? = nil, pane: Pane? = nil) -> AgentSession {
         let s = AgentSession(kind: kind, folder: folder, approve: approve, extraArgs: extraArgs, resume: resume)
         s.onTurnEnd = { [weak self] s in self?.turnEnded(s) }
         s.onNeedsYou = { [weak self] s in self?.needsYou(s) }
         s.launchArgs = (approve, extraArgs)
+        let proj = project(for: folder)
+        if !(replacing.map { proj.replace(.agent($0), with: .agent(s.id)) } ?? false) { proj.add(.agent(s.id), to: pane) }
         if let index, index <= sessions.count { sessions.insert(s, at: index) } else { sessions.append(s) }
         selection = .session(s.id)
         noteFolder(folder, kind: kind)
@@ -260,8 +319,8 @@ final class AppModel {
         let i = sessions.firstIndex { $0.id == s.id }
         let resume = fresh ? nil : s.sessionFile
         s.stop()
+        let n = newSession(kind: s.kind, folder: s.folder, approve: s.launchArgs.approve, extraArgs: s.launchArgs.extra, resume: resume, at: i, replacing: s.id)
         sessions.removeAll { $0.id == s.id }
-        let n = newSession(kind: s.kind, folder: s.folder, approve: s.launchArgs.approve, extraArgs: s.launchArgs.extra, resume: resume, at: i)
         n.customName = s.customName
         if !fresh { n.autoName = s.autoName }
     }
@@ -287,8 +346,8 @@ final class AppModel {
             var reselect: Selection? = shown == nil ? selection : nil
             for (s, _) in running {
                 let i = sessions.firstIndex { $0.id == s.id }
+                newSession(kind: s.kind, folder: s.folder, approve: s.launchArgs.approve, extraArgs: s.launchArgs.extra, resume: s.sessionFile, at: i, replacing: s.id)
                 sessions.removeAll { $0.id == s.id }
-                newSession(kind: s.kind, folder: s.folder, approve: s.launchArgs.approve, extraArgs: s.launchArgs.extra, resume: s.sessionFile, at: i)
                 if let new = sessions.first(where: { $0.folder == s.folder && $0.kind == s.kind && $0.items.isEmpty }), s.id == shown { reselect = .session(new.id) }
             }
             if let reselect { selection = reselect }
@@ -319,8 +378,11 @@ final class AppModel {
 
     func close(_ s: AgentSession) {
         s.stop()
+        let p = project(of: .agent(s.id))
         sessions.removeAll { $0.id == s.id }
-        if selection == .session(s.id) { selection = .section(.agents) }
+        if selection == .session(s.id) {
+            selection = p.flatMap { q in projects.contains { $0 === q } ? q.focused.current?.selection : nil } ?? .section(.agents)
+        }
     }
 
     private func turnEnded(_ s: AgentSession) {

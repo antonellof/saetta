@@ -1,20 +1,15 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// One agent session, laid out like a coding agent's window: the conversation in a centered
-/// column, the composer floating at the bottom on Liquid Glass (the one custom glass control),
-/// and the project's Git changes in an inspector on the right. Everything the terminal agent
-/// does has a place here: `!command` runs a shell command, `/` lists the session commands, Escape
-/// stops the turn, and Continue in Terminal hands the same conversation to the real CLI.
+/// An agent session as a tab of its project: the conversation in a centered column and the
+/// composer floating at the bottom on Liquid Glass (the one custom glass control). Everything the
+/// terminal agent does has a place here: `!command` runs a shell command, `/` lists the session
+/// commands, Escape stops the turn. The project around it (Views/ProjectView.swift) holds the
+/// tabs, panes, editor, toolbar and the Files, Changes and GitHub panel.
 struct SessionView: View {
     @Environment(AppModel.self) private var app
     let session: AgentSession
-    @State private var changes: GitChanges
-    @State private var workspace: Workspace
-    @State private var github: GitHubRepo
-    @AppStorage("showChanges") private var showChanges = true
-    @AppStorage("inspectorTab") private var inspectorTab = "changes"
-    @State private var showDetails = false
+    @Binding var showDetails: Bool
     @AppStorage(Prefs.chatWidth) private var width = "default"
     @AppStorage(Prefs.chatTextSize) private var size = "default"
     @AppStorage(Prefs.textFont) private var textFamily = ""
@@ -23,69 +18,9 @@ struct SessionView: View {
     private var chatWidth: CGFloat { width == "narrow" ? 680 : width == "full" ? .infinity : 820 }
     private var textScale: CGFloat { size == "small" ? 0.9 : size == "large" ? 1.2 : 1 }
 
-    init(session: AgentSession) {
-        self.session = session
-        _changes = State(initialValue: GitChanges(folder: session.folder))
-        _workspace = State(initialValue: AppModel.shared.workspace(for: session.folder))
-        _github = State(initialValue: AppModel.shared.github(for: session.folder))
-    }
-
     var body: some View {
-        HSplitView {
-            conversation
-                .frame(minWidth: 420, idealWidth: workspace.openFiles.isEmpty ? 900 : 480, maxWidth: .infinity)
-            if !workspace.openFiles.isEmpty {
-                EditorArea(workspace: workspace)
-                    .frame(minWidth: 420, idealWidth: 760, maxWidth: .infinity)
-                    .layoutPriority(1)
-            }
-        }
-        .navigationTitle(session.title)
-        .navigationSubtitle(subtitle)
-        .inspector(isPresented: $showChanges) {
-            VStack(spacing: 0) {
-                Picker("Panel", selection: $inspectorTab) {
-                    Text("Files").tag("files")
-                    Text(changes.files.isEmpty ? "Changes" : "Changes \(changes.files.count)").tag("changes")
-                    Text("GitHub").tag("github")
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .padding(.horizontal, 12)
-                .padding(.top, 8)
-                .padding(.bottom, 2)
-                if inspectorTab == "files" {
-                    FilesPane(workspace: workspace, changes: changes)
-                } else if inspectorTab == "github" {
-                    GitHubPane(github: github, session: session)
-                } else {
-                    ChangesPane(changes: changes, session: session, workspace: workspace)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .inspectorColumnWidth(min: 260, ideal: 340, max: 640)
-        }
-        .toolbar { toolbar }
-        .sheet(isPresented: $showDetails) { SessionDetails(session: session) }
-        .task { await changes.refresh() }
-        .onChange(of: session.fileChanges) { _, _ in diskChanged() }
-        .onChange(of: session.state) { _, s in if s == .idle { diskChanged() } }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in diskChanged() }
-        .task(id: session.id) {
-            // open tabs follow the disk also for changes this session did not report (another
-            // session in the folder, an editor elsewhere): a date check per open file
-            while !Task.isCancelled {
-                workspace.syncWithDisk()
-                try? await Task.sleep(for: .seconds(2))
-            }
-        }
-    }
-
-    /// The agent (or something else) changed files: Changes, the tree and the open tabs follow.
-    private func diskChanged() {
-        Task { await changes.refresh() }
-        workspace.syncWithDisk()
-        workspace.reloadExpanded()
+        conversation
+            .sheet(isPresented: $showDetails) { SessionDetails(session: session) }
     }
 
     private var conversation: some View {
@@ -124,58 +59,6 @@ struct SessionView: View {
                 }
             }
         }
-    }
-
-    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-            ToolbarItemGroup {
-                Button {
-                    app.continueInTerminal(session)
-                } label: {
-                    Label("Continue in Terminal", systemImage: "apple.terminal")
-                }
-                .help("Close this window's session and continue the same conversation in your terminal")
-                .disabled(session.sessionFile == nil && !session.items.isEmpty)
-                Menu {
-                    Button("Go to File…") {
-                        showChanges = true
-                        inspectorTab = "files"
-                        workspace.searchRequest += 1
-                    }
-                    .keyboardShortcut("p", modifiers: .command)
-                    Button("Pull Requests and Issues") {
-                        showChanges = true
-                        inspectorTab = "github"
-                    }
-                    .keyboardShortcut("g", modifiers: [.command, .option])
-                    Button("Rename Session…") { app.renamingSession = session.id }
-                    Button("Reveal Folder in Finder") { NSWorkspace.shared.activateFileViewerSelecting([session.folder]) }
-                    Button("Copy Terminal Command") { Pasteboard.copy(session.terminalCommand) }
-                    if session.kind != .claude {
-                        Button("Compact Conversation") { session.compact() }
-                            .disabled(!session.isRunning || session.state == .working)
-                    }
-                    Divider()
-                    Button("Session Details…") { showDetails = true }
-                    Divider()
-                    Button("Close Session", role: .destructive) { app.close(session) }
-                } label: {
-                    Label("More", systemImage: "ellipsis")
-                }
-                Button {
-                    showChanges.toggle()
-                } label: {
-                    Label("Files, Changes and GitHub", systemImage: "sidebar.trailing")
-                }
-                .help("Show the project's files, changes, pull requests and issues (⌥⌘I)")
-                .keyboardShortcut("i", modifiers: [.command, .option])
-            }
-    }
-
-    private var subtitle: String {
-        var parts = [session.kind.title]
-        if let b = changes.branch { parts.append(b) }
-        parts.append(session.statusLabel)
-        return parts.joined(separator: " · ")
     }
 }
 
@@ -884,7 +767,7 @@ private struct EndedBar: View {
 /// the selected file's diff with line numbers below.
 struct ChangesPane: View {
     let changes: GitChanges
-    let session: AgentSession
+    let session: AgentSession?
     var workspace: Workspace? = nil
     @State private var selected: String?
 

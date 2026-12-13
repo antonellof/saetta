@@ -100,6 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 if r != .alertFirstButtonReturn { return .terminateCancel }
             }
             app.sessions.forEach { $0.stopNow() }
+            app.closeAllTerminals()
             if UserDefaults.standard.bool(forKey: "stopServerOnQuit"), app.server.isUp {
                 Task {
                     await app.server.stop()

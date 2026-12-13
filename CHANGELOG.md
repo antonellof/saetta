@@ -10,6 +10,7 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 ### Added
 
 - Saetta.app:
+  - projects, tabs and terminals: the sidebar lists each project folder with its sessions and terminals; a project shows them as tabs, and Split Right (⌘D) puts a tab in a pane beside it, so an agent and a terminal or two agents sit side by side. A terminal (⌃`) is your login shell in the project's folder, inside the window (SwiftTerm), and keeps running while you switch tabs;
   - each session shows its agent's icon, takes its name from its first task, and can be renamed (right-click it in the sidebar, or the session's ⋯ menu);
   - attach images to a message with the paperclip, ⌘V or a drop. The app keeps a copy in `~/.saetta/attachments` and gives the agent its path; saetta's models read text only, so the agent uses the file with its tools, and a pi session on a model that reads images also gets the image itself;
   - Settings, Chat, Fonts: the interface font (system, SF Mono, SF Pro Rounded or New York), the conversation's font and the code font (SF Mono by default), with a preview;

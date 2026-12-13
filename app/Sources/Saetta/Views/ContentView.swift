@@ -27,20 +27,38 @@ struct ContentView: View {
                     }
                     .buttonStyle(.plain)
                     .help("Start a coding agent in a folder (⌘N)")
-                    if !app.sessions.isEmpty {
-                        ForEach(app.sessions) { s in
-                            SessionRow(session: s)
-                                .tag(Selection.session(s.id))
-                                .contextMenu {
-                                    Button("Rename…") { app.renamingSession = s.id }
-                                    Button("Reveal Folder in Finder") { NSWorkspace.shared.activateFileViewerSelecting([s.folder]) }
-                                    Divider()
-                                    Button("Close Session", role: .destructive) { app.close(s) }
+                    ForEach(app.projects) { p in
+                        ProjectRow(project: p)
+                        ForEach(p.allTabs, id: \.self) { t in
+                            switch t {
+                            case .agent(let id):
+                                if let s = app.session(id) {
+                                    SessionRow(session: s)
+                                        .padding(.leading, 12)
+                                        .tag(Selection.session(s.id))
+                                        .contextMenu {
+                                            Button("Rename…") { app.renamingSession = s.id }
+                                            Button("Split Right") { p.splitRight(t); app.selection = .session(s.id) }
+                                            Divider()
+                                            Button("Close Session", role: .destructive) { app.close(s) }
+                                        }
                                 }
+                            case .terminal(let id):
+                                if let term = p.terminals[id] {
+                                    TerminalRow(tab: term)
+                                        .padding(.leading, 12)
+                                        .tag(Selection.terminal(id))
+                                        .contextMenu {
+                                            Button("Split Right") { p.splitRight(t); app.selection = .terminal(id) }
+                                            Divider()
+                                            Button("Close Terminal", role: .destructive) { app.closeTerminal(id) }
+                                        }
+                                }
+                            }
                         }
                     }
                 } header: {
-                    Text("Sessions")
+                    Text("Projects")
                 }
             }
             .navigationSplitViewColumnWidth(min: 200, ideal: 230)
@@ -103,7 +121,9 @@ struct ContentView: View {
         case .section(.monitor): MonitorView()
         case .section(.agents): AgentsView()
         case .session(let id):
-            if let s = app.session(id) { SessionView(session: s).id(s.id) } else { AgentsView() }
+            if let p = app.project(of: .agent(id)) { ProjectView(project: p).id(p.id) } else { AgentsView() }
+        case .terminal(let id):
+            if let p = app.project(of: .terminal(id)) { ProjectView(project: p).id(p.id) } else { AgentsView() }
         }
     }
 }
@@ -145,9 +165,9 @@ struct SessionRow: View {
         .help("\(session.kind.title) in \(Pasteboard.tilde(session.folder.path))")
     }
 
-    /// The folder when the name is not the folder's, then the state.
+    /// The agent and its state (the project above names the folder).
     private var subtitle: String {
-        (session.hasOwnName ? session.folder.lastPathComponent + " · " : "") + session.statusLabel
+        session.kind.title + " · " + session.statusLabel
     }
 
     private func commit() {
@@ -273,5 +293,55 @@ struct StateDot: View {
             .fill(color)
             .frame(width: 8, height: 8)
             .accessibilityLabel(Text("Engine \(state)"))
+    }
+}
+
+/// A project folder in the sidebar: its name, and + for a terminal or an agent in it. A click
+/// shows the project on the tab its focused pane has.
+struct ProjectRow: View {
+    @Environment(AppModel.self) private var app
+    let project: Project
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "folder.fill").foregroundStyle(.secondary).font(.system(size: 12))
+            Text(project.name).fontWeight(.semibold).lineLimit(1)
+            Spacer(minLength: 4)
+            Menu {
+                NewTabItems(project: project, pane: nil)
+                Divider()
+                Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([project.folder]) }
+            } label: {
+                Image(systemName: "plus").font(.system(size: 11, weight: .semibold))
+            }
+            .menuStyle(.button)
+            .buttonStyle(.borderless)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("New terminal or agent session in \(project.name)")
+        }
+        .padding(.top, 6)
+        .contentShape(.rect)
+        .onTapGesture { if let t = project.focused.current { app.selection = t.selection } }
+        .help(Pasteboard.tilde(project.folder.path))
+    }
+}
+
+/// A terminal tab in the sidebar.
+struct TerminalRow: View {
+    let tab: TerminalTab
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Image(systemName: "terminal")
+                .font(.system(size: 11, weight: .medium))
+                .frame(width: 24, height: 24)
+                .background(Color.primary.opacity(0.08), in: .rect(cornerRadius: 6, style: .continuous))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(tab.label).lineLimit(1).truncationMode(.middle)
+                Text(Pasteboard.tilde(tab.directory.path)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
+            }
+        }
+        .padding(.vertical, 2)
     }
 }

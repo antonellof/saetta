@@ -211,7 +211,7 @@ struct GitHubPane: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 5) {
                 Image(systemName: "arrow.triangle.branch").font(.caption)
-                Text(b).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
+                Text(b).codeFont(10).lineLimit(1).truncationMode(.middle)
                 Spacer()
             }
             .foregroundStyle(.secondary)
@@ -491,9 +491,9 @@ struct GitHubDetail: View {
             }
             if i.isPR {
                 HStack(spacing: 4) {
-                    Text(i.headRefName ?? "").font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
+                    Text(i.headRefName ?? "").codeFont(10).lineLimit(1).truncationMode(.middle)
                     Image(systemName: "arrow.right").font(.caption2)
-                    Text(i.baseRefName ?? "").font(.caption.monospaced()).lineLimit(1)
+                    Text(i.baseRefName ?? "").codeFont(10).lineLimit(1)
                     Spacer(minLength: 6)
                     if let a = i.additions, let d = i.deletions { DiffStat(added: a, removed: d).layoutPriority(1) }
                 }
@@ -850,8 +850,8 @@ private struct NewPRSheet: View {
     var body: some View {
         Form {
             SwiftUI.Section {
-                LabeledContent("From") { Text(from.isEmpty ? "no branch" : from).font(.body.monospaced()) }
-                TextField("Into", text: $base).font(.body.monospaced())
+                LabeledContent("From") { Text(from.isEmpty ? "no branch" : from).codeFont(13) }
+                TextField("Into", text: $base).codeFont(13)
                 TextField("Title", text: $title)
                 TextField("Description (Markdown)", text: $body_, axis: .vertical).lineLimit(6...14)
                 Toggle("Open as a draft", isOn: $draft)

@@ -246,7 +246,7 @@ struct StatusLetter: View {
     let code: Character
     var body: some View {
         Text(code == "?" ? "U" : String(code))
-            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+            .codeFont(10, .semibold)
             .foregroundStyle(code == "A" || code == "?" ? Color.gitAdded : code == "D" || code == "U" ? Color.gitRemoved : Color.gitModified)
             .help(code == "?" ? "Untracked" : code == "U" ? "Conflict" : code == "A" ? "Added" : code == "D" ? "Deleted" : "Modified")
     }

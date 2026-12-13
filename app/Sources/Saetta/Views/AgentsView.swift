@@ -289,7 +289,7 @@ struct StartPanel: View {
                 .font(.callout).foregroundStyle(.secondary)
             CommandBox(command: cmd)
             HStack {
-                Text("Then: \(kind.cliCommand)").font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                Text("Then: \(kind.cliCommand)").codeFont(10).foregroundStyle(.secondary).textSelection(.enabled)
                 Spacer()
                 Button("Run in \(terminalApp)") {
                     do { try TerminalLauncher.run(cmd, in: nil, app: terminalApp) } catch { self.error = error.localizedDescription }
@@ -399,7 +399,7 @@ struct CommandBox: View {
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
             Text(command)
-                .font(.system(.callout, design: .monospaced))
+                .codeFont(12)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 2)

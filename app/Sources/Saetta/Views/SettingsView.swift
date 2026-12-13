@@ -162,11 +162,11 @@ struct ArgsField: View {
             LabeledContent("Default arguments") {
                 TextField("Default arguments", text: $text, prompt: Text(placeholder))
                     .labelsHidden()
-                    .font(.body.monospaced())
+                    .codeFont(13)
                     .multilineTextAlignment(.trailing)
             }
             Text(kind.cliCommand + (Prefs.split(text).isEmpty ? "" : " -- " + Prefs.split(text).map(AgentSession.shellQuote).joined(separator: " ")))
-                .font(.caption.monospaced())
+                .codeFont(10)
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
                 .lineLimit(2)

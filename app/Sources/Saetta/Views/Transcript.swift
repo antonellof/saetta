@@ -663,12 +663,22 @@ enum AppFonts {
         }
     }
 
+    // The defaults are made from NSFont, not Font.system: a system font follows the
+    // interface's .fontDesign (rounded, SF Mono), and the conversation and code keep their own.
     static func text(_ family: String, size: CGFloat, weight: Font.Weight = .regular) -> Font {
-        // design stated: the conversation keeps its own font when the interface is SF Mono
-        family.isEmpty ? .system(size: size, weight: weight, design: .default) : .custom(family, fixedSize: size).weight(weight)
+        family.isEmpty ? Font(NSFont.systemFont(ofSize: size, weight: ns(weight))) : .custom(family, fixedSize: size).weight(weight)
     }
     static func code(_ family: String, size: CGFloat, weight: Font.Weight = .regular) -> Font {
-        family.isEmpty ? .system(size: size, weight: weight, design: .monospaced) : .custom(family, fixedSize: size).weight(weight)
+        family.isEmpty ? Font(NSFont.monospacedSystemFont(ofSize: size, weight: ns(weight))) : .custom(family, fixedSize: size).weight(weight)
+    }
+    private static func ns(_ w: Font.Weight) -> NSFont.Weight {
+        switch w {
+        case .bold: .bold
+        case .semibold: .semibold
+        case .medium: .medium
+        case .light: .light
+        default: .regular
+        }
     }
     /// The editor's font: the family's regular face, else SF Mono.
     static func nsCode(_ family: String, size: CGFloat) -> NSFont {
@@ -695,7 +705,18 @@ private struct ChatFont: ViewModifier {
     }
 }
 
+private struct CodeFont: ViewModifier {
+    @Environment(\.codeFontFamily) private var code
+    let size: CGFloat, weight: Font.Weight
+    func body(content: Content) -> some View { content.font(AppFonts.code(code, size: size, weight: weight)) }
+}
+
 extension View {
+    /// The code font from Settings at a fixed size (hashes, paths, commands, branch names).
+    func codeFont(_ size: CGFloat, _ weight: Font.Weight = .regular) -> some View {
+        modifier(CodeFont(size: size, weight: weight))
+    }
+
     /// A font of `size` points at the default scale, scaled with the chat's text size.
     func chatFont(_ size: CGFloat, _ weight: Font.Weight = .regular, design: Font.Design = .default) -> some View {
         modifier(ChatFont(size: size, weight: weight, design: design))

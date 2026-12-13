@@ -397,7 +397,7 @@ struct Composer: View {
                             submit()
                         } label: {
                             HStack {
-                                Text(c.name).font(.callout.monospaced())
+                                Text(c.name).codeFont(12)
                                 Text(c.help).font(.callout).foregroundStyle(.secondary)
                                 Spacer()
                             }
@@ -947,7 +947,7 @@ struct ChangesPane: View {
             }
             if let c = changes.lastCommit {
                 HStack(spacing: 6) {
-                    Text(c.hash).font(.caption.monospaced()).foregroundStyle(.secondary)
+                    Text(c.hash).codeFont(10).foregroundStyle(.secondary)
                     Text(c.subject).font(.caption).lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: 4)
                     Text(c.when).font(.caption).foregroundStyle(.tertiary).fixedSize()
@@ -990,7 +990,7 @@ struct ChangesPane: View {
                 HStack(spacing: 8) {
                     StatusBadge(code: f.code)
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(f.path).font(.callout.monospaced()).lineLimit(1).truncationMode(.head)
+                        Text(f.path).codeFont(12).lineLimit(1).truncationMode(.head)
                         if let o = f.oldPath { Text("renamed from \(o)").font(.caption).foregroundStyle(.secondary).lineLimit(1) }
                         if let n = f.note { Text(n).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
                     }
@@ -1077,7 +1077,7 @@ struct StatusBadge: View {
     let code: Character
     var body: some View {
         Text(code == "?" ? "U" : String(code))
-            .font(.system(size: 10, weight: .bold, design: .monospaced))
+            .codeFont(10, .bold)
             .foregroundStyle(color)
             .frame(width: 16, height: 16)
             .background(color.opacity(0.15), in: .rect(cornerRadius: 4))
@@ -1122,7 +1122,7 @@ struct SessionDetails: View {
             SwiftUI.Section("Log") {
                 ScrollView {
                     Text(session.log.isEmpty ? "Nothing logged." : session.log)
-                        .font(.caption.monospaced())
+                        .codeFont(10)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }

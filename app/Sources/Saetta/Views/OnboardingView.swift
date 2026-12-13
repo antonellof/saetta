@@ -344,7 +344,7 @@ private struct AgentsStep: View {
                         .help("Open the start panel on \(k.title)")
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
-                            Label(k.title, systemImage: k.symbol).font(.headline)
+                            Label { Text(k.title) } icon: { AgentIcon(kind: k, size: 20) }.font(.headline)
                             if lastAgent == k.rawValue { Badge(text: "Default", color: .accentColor) }
                             if installed[k] == true { Badge(text: k == .code ? "Built in" : "Installed", color: .gitAdded) }
                             if !k.native { Badge(text: "Runs in \(terminalApp)", color: .secondary) }

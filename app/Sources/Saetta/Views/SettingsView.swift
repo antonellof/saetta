@@ -129,7 +129,7 @@ struct AgentSettings: View {
                     }
                 } header: {
                     HStack {
-                        Label(k.title, systemImage: k.symbol)
+                        Label { Text(k.title) } icon: { AgentIcon(kind: k, size: 18) }
                         Spacer()
                         if installed[k] == false {
                             Text("not installed").font(.caption).foregroundStyle(.secondary)

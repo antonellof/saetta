@@ -145,6 +145,7 @@ struct SessionView: View {
                         inspectorTab = "github"
                     }
                     .keyboardShortcut("g", modifiers: [.command, .option])
+                    Button("Rename Session…") { app.renamingSession = session.id }
                     Button("Reveal Folder in Finder") { NSWorkspace.shared.activateFileViewerSelecting([session.folder]) }
                     Button("Copy Terminal Command") { Pasteboard.copy(session.terminalCommand) }
                     if session.kind != .claude {
@@ -273,11 +274,7 @@ private struct SessionHero: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            Image(systemName: session.kind.symbol)
-                .font(.system(size: 30, weight: .medium))
-                .foregroundStyle(.tint)
-                .frame(width: 64, height: 64)
-                .background(.tint.opacity(0.12), in: .rect(cornerRadius: 18))
+            AgentIcon(kind: session.kind, size: 64)
             Text("What should \(session.kind.title) do?").font(.title2.weight(.semibold))
             Label(Pasteboard.tilde(session.folder.path), systemImage: "folder")
                 .font(.callout)

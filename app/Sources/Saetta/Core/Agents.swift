@@ -127,7 +127,25 @@ final class AgentSession: Identifiable {
     let kind: AgentKind
     let folder: URL
     let created = Date()
-    var title: String
+    /// The name the person gave it (Rename), else one taken from its first task, else the folder.
+    var customName: String?
+    var autoName: String?
+    var title: String { customName ?? autoName ?? folder.lastPathComponent }
+    /// Whether the name says more than the folder (the row then shows the folder below it).
+    var hasOwnName: Bool { customName != nil || autoName != nil }
+    func rename(_ s: String) {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        customName = t.isEmpty ? nil : t
+    }
+    /// A short name from a task: its first line, cut at a word near 40 characters.
+    nonisolated static func name(fromTask t: String) -> String? {
+        let line = t.split(whereSeparator: \.isNewline).first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
+        guard !line.isEmpty else { return nil }
+        if line.count <= 40 { return line }
+        let cut = line.prefix(40)
+        let word = cut.lastIndex(of: " ").map { cut[..<$0] } ?? cut
+        return word.trimmingCharacters(in: .punctuationCharacters.union(.whitespaces)) + "…"
+    }
     var state: State = .starting {
         didSet {
             if state == .working, oldValue != .working { turnStarted = Date() }
@@ -208,7 +226,6 @@ final class AgentSession: Identifiable {
     init(kind: AgentKind, folder: URL, approve: Bool, extraArgs: [String] = [], resume: String? = nil) {
         self.kind = kind
         self.folder = folder
-        self.title = folder.lastPathComponent
         self.resumeRef = resume
         start(approve: approve, extraArgs: extraArgs)
     }
@@ -217,7 +234,6 @@ final class AgentSession: Identifiable {
     init(replaying kind: AgentKind, folder: URL = URL(filePath: "/tmp")) {
         self.kind = kind
         self.folder = folder
-        self.title = folder.lastPathComponent
         self.state = .idle
         self.resumeRef = nil
     }
@@ -330,6 +346,7 @@ final class AgentSession: Identifiable {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, isRunning else { return }
         items.append(TranscriptItem(.user(t)))
+        if autoName == nil, !t.hasPrefix("/") { autoName = Self.name(fromTask: t) }
         if kind == .claude { stats.userMessages += 1 }
         switch kind {
         case .code, .pi:

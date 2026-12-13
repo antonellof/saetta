@@ -372,7 +372,7 @@ private struct AgentPill: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 6) {
-                Image(systemName: kind.symbol)
+                AgentIcon(kind: kind, size: 18)
                 Text(kind.title).fontWeight(selected ? .semibold : .regular)
                 if !kind.installed {
                     Text("Install").font(.caption2).foregroundStyle(.secondary)
@@ -445,6 +445,7 @@ private struct RunningSessions: View {
                         Button { app.selection = .session(s.id) } label: { SessionCard(session: s) }
                             .buttonStyle(.plain)
                             .contextMenu {
+                                Button("Rename…") { app.renamingSession = s.id }
                                 Button("Continue in Terminal") { app.continueInTerminal(s) }
                                 Button("Reveal Folder in Finder") { NSWorkspace.shared.activateFileViewerSelecting([s.folder]) }
                                 Divider()
@@ -463,16 +464,14 @@ private struct SessionCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Image(systemName: session.kind.symbol)
-                    .foregroundStyle(.tint)
-                    .symbolEffect(.pulse, isActive: session.state == .working)
+                AgentIcon(kind: session.kind, size: 22, working: session.state == .working)
                 Text(session.title).font(.headline).lineLimit(1)
                 Spacer()
                 Text(session.statusLabel).font(.caption).foregroundStyle(session.pendingApproval != nil ? .orange : session.state == .working ? .green : .secondary)
             }
             Text(lastLine).font(.callout).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
             HStack {
-                Text(session.kind.title + " · in Saetta").font(.caption).foregroundStyle(.tertiary)
+                Text(session.kind.title + " · " + session.folder.lastPathComponent).font(.caption).foregroundStyle(.tertiary)
                 Spacer()
                 if let t = session.contextTokens { ContextMeter(used: t, window: session.contextWindow) }
             }
@@ -514,7 +513,7 @@ private struct ExternalCard: View {
         let cwd = ProcessInfoReader.cwd(session.pid)
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Image(systemName: kind?.symbol ?? "terminal").foregroundStyle(.secondary)
+                if let kind { AgentIcon(kind: kind, size: 22) } else { Image(systemName: "terminal").foregroundStyle(.secondary) }
                 Text(cwd.map { URL(filePath: $0).lastPathComponent } ?? (kind?.title ?? session.agent)).font(.headline).lineLimit(1)
                 Spacer()
                 Image(systemName: "apple.terminal").foregroundStyle(.tertiary)

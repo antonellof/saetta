@@ -53,6 +53,8 @@ final class AppModel {
         }
     }
     var showNewSession = false
+    /// The session whose name is being edited in the sidebar.
+    var renamingSession: UUID?
     /// The first-run setup (Views/OnboardingView.swift): on first launch, and from Quick Setup.
     /// Development: SAETTA_APP_ONBOARDING=<step> opens it on that step (welcome, model, ...).
     var showOnboarding = !UserDefaults.standard.bool(forKey: Prefs.onboarded) || ProcessInfo.processInfo.environment["SAETTA_APP_ONBOARDING"] != nil
@@ -165,7 +167,8 @@ final class AppModel {
         return sessions.contains { s in s.processID.map { ProcessInfoReader.descends(ip.pid, from: $0) } ?? false }
     }
 
-    func newSession(kind: AgentKind, folder: URL, approve: Bool, extraArgs: [String] = [], prompt: String = "", resume: String? = nil, at index: Int? = nil) {
+    @discardableResult
+    func newSession(kind: AgentKind, folder: URL, approve: Bool, extraArgs: [String] = [], prompt: String = "", resume: String? = nil, at index: Int? = nil) -> AgentSession {
         let s = AgentSession(kind: kind, folder: folder, approve: approve, extraArgs: extraArgs, resume: resume)
         s.onTurnEnd = { [weak self] s in self?.turnEnded(s) }
         s.onNeedsYou = { [weak self] s in self?.needsYou(s) }
@@ -175,6 +178,7 @@ final class AppModel {
         noteFolder(folder, kind: kind)
         let p = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         if !p.isEmpty { s.send(p) }
+        return s
     }
 
     /// The project folders open in the Files pane and the editor, by path: shared by the
@@ -249,7 +253,9 @@ final class AppModel {
         let resume = fresh ? nil : s.sessionFile
         s.stop()
         sessions.removeAll { $0.id == s.id }
-        newSession(kind: s.kind, folder: s.folder, approve: s.launchArgs.approve, extraArgs: s.launchArgs.extra, resume: resume, at: i)
+        let n = newSession(kind: s.kind, folder: s.folder, approve: s.launchArgs.approve, extraArgs: s.launchArgs.extra, resume: resume, at: i)
+        n.customName = s.customName
+        if !fresh { n.autoName = s.autoName }
     }
 
     /// Switches the server to another pack, for every agent on it. The window's sessions are
@@ -316,7 +322,7 @@ final class AppModel {
         if !watching { unseen.insert(s.id) }
         if watching && Prefs.bool(Prefs.notifyOnlyAway) { return }
         let c = UNMutableNotificationContent()
-        c.title = "\(s.kind.title) in \(s.title)"
+        c.title = s.hasOwnName ? "\(s.kind.title): \(s.title)" : "\(s.kind.title) in \(s.title)"
         switch s.state {
         case .exited(let code):
             guard Prefs.bool(Prefs.notifyExit) else { return }
@@ -334,7 +340,7 @@ final class AppModel {
         if !watching { unseen.insert(s.id) }
         guard Prefs.bool(Prefs.notifyApproval), !(watching && Prefs.bool(Prefs.notifyOnlyAway)), let a = s.pendingApproval else { return }
         let c = UNMutableNotificationContent()
-        c.title = "\(s.kind.title) in \(s.title) needs your approval"
+        c.title = "\(s.kind.title) needs your approval: \(s.title)"
         let info = ToolInfo(name: a.tool, args: a.args)
         c.body = a.tool + (info.subject.isEmpty ? "" : ": " + info.subject)
         Self.notify(c, id: s.id.uuidString)

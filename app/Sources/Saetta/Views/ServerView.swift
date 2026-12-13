@@ -179,7 +179,7 @@ private struct AgentLauncher: View {
             HStack(spacing: 8) {
                 ForEach(AgentKind.allCases) { k in
                     let button = Button { app.proposeAgent(k) } label: {
-                        Label(k.title, systemImage: k.symbol).padding(.horizontal, 4)
+                        HStack(spacing: 6) { AgentIcon(kind: k, size: 18); Text(k.title) }.padding(.horizontal, 2)
                     }
                     .controlSize(.large)
                     .disabled(!k.installed)

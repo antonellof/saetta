@@ -99,7 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 if a.suppressionButton?.state == .on { UserDefaults.standard.set(false, forKey: Prefs.confirmQuit) }
                 if r != .alertFirstButtonReturn { return .terminateCancel }
             }
-            app.sessions.forEach { $0.stop() }
+            app.sessions.forEach { $0.stopNow() }
             if UserDefaults.standard.bool(forKey: "stopServerOnQuit"), app.server.isUp {
                 Task {
                     await app.server.stop()

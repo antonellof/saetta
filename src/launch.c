@@ -2,6 +2,8 @@
 #include "launch.h"
 
 #include <dirent.h>
+#include <pthread.h>
+#include <sys/event.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -398,6 +400,40 @@ static void ignore_interrupt(void) {
     sigaction(SIGHUP, &act, NULL);
 }
 
+// The agent dies with this process's parent and with a SIGTERM sent here: Saetta.app stops a
+// session by terminating this launcher, and an app that quits or crashes would otherwise leave
+// the agent running with no one to talk to (seen with Claude Code in the middle of a turn).
+static volatile pid_t agent_child;
+
+static void forward_term(int sig) {
+    if (agent_child > 0) kill(agent_child, sig);
+}
+
+static void *watch_parent(void *arg) {
+    pid_t parent = (pid_t)(intptr_t)arg;
+    int kq = kqueue();
+    if (kq < 0) return NULL;
+    struct kevent ev;
+    EV_SET(&ev, (uintptr_t)parent, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
+    struct kevent out;
+    bool gone = kevent(kq, &ev, 1, &out, 1, NULL) == 1 || errno == ESRCH;
+    close(kq);
+    if (gone || getppid() != parent) forward_term(SIGTERM);
+    return NULL;
+}
+
+static void tie_agent(pid_t child) {
+    agent_child = child;
+    struct sigaction act = {0};
+    act.sa_handler = forward_term;
+    sigemptyset(&act.sa_mask);
+    sigaction(SIGTERM, &act, NULL);
+    pid_t parent = getppid();
+    if (parent <= 1) return;
+    pthread_t t;
+    if (pthread_create(&t, NULL, watch_parent, (void *)(intptr_t)parent) == 0) pthread_detach(t);
+}
+
 typedef VEC(const char *) Argv;
 
 static void claude_setup(Arena *a, Env *env, Argv *argv, const char *base, uint32_t ctx) {
@@ -751,6 +787,7 @@ static Err session(Arena *a, Session *ss, Agent agent, const char *pack_arg, uin
     }
     // the terminal's Ctrl-C belongs to the agent now; this process only waits for it
     ignore_interrupt();
+    tie_agent(child);
     int st = wait_child(child);
     if (st < 0) {
         e = err_errno(errno);

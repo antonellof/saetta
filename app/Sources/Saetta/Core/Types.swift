@@ -117,10 +117,17 @@ enum Fmt {
         ByteCountFormatter.string(fromByteCount: Int64(b), countStyle: .memory)
     }
     static func gb(_ n: Int) -> String { "\(n) GB" }
+    /// Token counts: 950, 4.4K, 30K, 1.0M. One decimal below 10K and on millions, never the
+    /// locale's thousands grouping ("4.436 of 1.0M" reads as four and a bit), and the
+    /// locale's decimal mark, as the memory sizes beside them use.
     static func tokens(_ n: Int) -> String {
-        n >= 1_000_000 ? String(format: "%.1fM", Double(n) / 1e6) : n >= 10_000 ? "\(n / 1000)K" : n.formatted()
+        if n >= 1_000_000 { return one(Double(n) / 1e6) + "M" }
+        if n >= 10_000 { return "\(n / 1000)K" }
+        if n >= 1000 { return one(Double(n) / 1e3) + "K" }
+        return String(n)
     }
-    static func rate(_ r: Double) -> String { r >= 100 ? String(format: "%.0f", r) : String(format: "%.1f", r) }
+    static func rate(_ r: Double) -> String { r >= 100 ? String(Int(r.rounded())) : one(r) }
+    private static func one(_ x: Double) -> String { x.formatted(.number.precision(.fractionLength(1)).grouping(.never)) }
     static func duration(_ s: Double) -> String {
         if s < 1 { return String(format: "%.0f ms", s * 1000) }
         if s < 60 { return String(format: "%.1f s", s) }

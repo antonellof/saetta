@@ -24,7 +24,7 @@ struct MonitorView: View {
                     LabeledContent("Swap", value: Fmt.memory(app.server.system.swapUsed))
                     LabeledContent("Thermal state", value: app.server.system.thermalLabel)
                     if let m = app.server.metrics {
-                        LabeledContent("Requests", value: m.requests.formatted())
+                        LabeledContent("Requests", value: String(m.requests))
                         LabeledContent("Prompt tokens reused", value: m.prompt_tokens > 0 ? String(format: "%.0f%%", 100 * Double(m.reused_tokens) / Double(m.prompt_tokens)) : "–")
                     }
                 }
@@ -74,7 +74,7 @@ struct MonitorView: View {
                 TableColumn("Reused") { r in Text(Fmt.tokens(r.reused)).monospacedDigit() }
                 TableColumn("First token") { r in Text(Fmt.duration(Double(r.prefill_ms) / 1000)).monospacedDigit() }
                 TableColumn("Read tok/s") { r in Text(r.prompt > r.reused ? Fmt.rate(r.prefillRate) : "–").monospacedDigit() }
-                TableColumn("Output") { r in Text(r.output.formatted()).monospacedDigit() }
+                TableColumn("Output") { r in Text(String(r.output)).monospacedDigit() }
                 TableColumn("Answer tok/s") { r in Text(Fmt.rate(r.decodeRate)).monospacedDigit() }
                 TableColumn("Finish", value: \.finish)
             }

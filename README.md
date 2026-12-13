@@ -217,7 +217,7 @@ The same engine serves Claude Code, pi and opencode over OpenAI- and Anthropic-c
 
 ```sh
 saetta start claude                      # or: saetta start pi, saetta start opencode
-saetta serve coder                       # any client: http://127.0.0.1:8080/v1 (OpenAI) or :8080 (Anthropic)
+saetta serve coder                       # any client: http://127.0.0.1:8080/v1 (OpenAI) or :8080 (Anthropic); --ctx N sets the context
 ```
 
 <p align="center">

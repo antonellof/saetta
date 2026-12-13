@@ -5,6 +5,28 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+## [0.43.0] - 2026-12-13
+
+### Added
+
+- Saetta.app:
+  - each session shows its agent's icon, takes its name from its first task, and can be renamed (right-click it in the sidebar, or the session's ⋯ menu);
+  - attach images to a message with the paperclip, ⌘V or a drop. The app keeps a copy in `~/.saetta/attachments` and gives the agent its path; saetta's models read text only, so the agent uses the file with its tools, and a pi session on a model that reads images also gets the image itself;
+  - Settings, Chat, Fonts: the interface font (system, SF Mono, SF Pro Rounded or New York), the conversation's font and the code font (SF Mono by default), with a preview;
+  - Monitor draws smooth graphs: live answer speed, GPU and memory, and per request the answer speed, prompt reading speed and time to first token, with the value under the pointer;
+  - once the server is up, its page offers a button per agent to start a session; New Session at the top of the sidebar's sessions and in the menu bar, and a Settings button at the foot of the sidebar.
+
+### Changed
+
+- `Saetta.dmg` is signed with a Developer ID and notarized by Apple: it opens without Open Anyway.
+
+### Fixed
+
+- `saetta serve <pack>` starts with the context `saetta start` uses (1M tokens on Qwen4-35B-A3B, Inkling 2 Mini and DeepSeek-V4.1-Flash, 200K on the others, lowered to what the Mac's memory holds) instead of 32K, which Claude Code's first prompt (about 27K tokens) filled until it stopped with "Autocompact is thrashing". `--ctx N` sets it, as `SAETTA_CTX` does.
+- An agent started by `saetta start` ends when the launcher gets SIGTERM or the program that started it exits: quitting or force-quitting Saetta.app no longer leaves Claude Code running in the background.
+- Saetta.app shows token counts as 4.4K, 30K and 1.0M, without the locale's thousands grouping ("4.623 of 1.0M" read as four and a bit).
+- Saetta.app: Claude Code and pi failed to start ("not installed or not on PATH") when their folder, such as `~/.local/bin`, is added to PATH in `~/.zshrc`, which the app's login shell does not read. The app now adds the agents' usual install folders to the PATH of everything it starts.
+
 ## [0.42.0] - 2026-12-12
 
 ### Added

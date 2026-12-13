@@ -46,7 +46,7 @@
 #include "weights.h"
 
 // Release version; keep equal to the git tag (v<version>).
-#define SAETTA_VERSION "0.42.0"
+#define SAETTA_VERSION "0.43.0"
 
 #define CFG_IN_MAX ((size_t)16384)
 #define CFG_OUT_MAX ((size_t)262144)
@@ -738,6 +738,8 @@ static Err run(Arena *arena, int argc, char **argv) {
                 port = (uint16_t)p;
             } else if (eq(argv[i], "--default-chat-template-kwargs") && i + 1 < argc) {
                 kwargs = argv[++i];
+            } else if (eq(argv[i], "--ctx") && i + 1 < argc) {
+                setenv("SAETTA_CTX", argv[++i], 1);
             } else if (eq(argv[i], "--dspark")) {
                 setenv("SAETTA_DSPARK", "1", 1); // Inkling 2 Mini's DSpark drafter (inkling.c)
             } else if (eq(argv[i], "--lora-modules")) {
@@ -749,7 +751,12 @@ static Err run(Arena *arena, int argc, char **argv) {
                 exit(64);
             }
         }
-        Err err = server_serve(arena, pack_arg(arena, argv[2]), port, loras.v, loras.n, kwargs, SAETTA_VERSION);
+        const char *pack = pack_arg(arena, argv[2]);
+        // the context `saetta start` asks for (1M on the 1M models), not the engine's small default,
+        // which a coding agent's first prompt can fill (Claude Code's is about 27K tokens); the
+        // server lowers it to what this Mac's memory holds
+        if (!getenv("SAETTA_CTX")) setenv("SAETTA_CTX", arena_printf(arena, "%u", download_default_ctx(arena, pack)), 1);
+        Err err = server_serve(arena, pack, port, loras.v, loras.n, kwargs, SAETTA_VERSION);
         if (err && !strcmp(err, "AlreadyRunning")) exit(1);
         if (err && !strcmp(err, "AddressInUse")) {
             dbg("error: port %u is in use by another program; choose another with --port N\n", port);
@@ -807,7 +814,7 @@ static Err run(Arena *arena, int argc, char **argv) {
                 "Agents and server (<pack> is a download name, such as coder or 27b-turbo, or a folder):\n"
                 "  start <claude|pi|opencode|code> [P | --pack P] [--lora-modules name=adapter ...] [--port N] [--ctx N] [--dspark] [--keep] [--join] [-- agent args]\n"
                 "  code [-p] [-c] [--mode json] [prompt]   Saetta Code, the built-in coding agent (pi-compatible; saetta code --help)\n"
-                "  serve <pack> [--port N] [--lora-modules name=path ...] [--default-chat-template-kwargs JSON] [--dspark]\n"
+                "  serve <pack> [--port N] [--ctx N] [--lora-modules name=path ...] [--default-chat-template-kwargs JSON] [--dspark]\n"
                 "  monitor | status | stop      live view, state, stop the running server (status --json: as JSON)\n"
                 "  state [clear [<pack>] | --json]   conversations saved on disk (~/.saetta/state), by pack; clear removes them\n"
                 "\n"

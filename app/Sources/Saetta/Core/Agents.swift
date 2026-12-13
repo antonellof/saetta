@@ -328,6 +328,14 @@ final class AgentSession: Identifiable {
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if p.isRunning { p.terminate() } }
     }
 
+    /// At quit: the app does not live the 3 s stop() waits, so the launcher gets SIGTERM now and
+    /// passes it to the agent (`saetta start` ends its agent with it, and when the app is gone).
+    func stopNow() {
+        guard let p = process, p.isRunning else { return }
+        try? stdin?.close()
+        p.terminate()
+    }
+
     private func write(_ obj: [String: Any]) {
         if process == nil { written.append(obj) }
         guard let h = stdin, let data = try? JSONSerialization.data(withJSONObject: obj) else { return }

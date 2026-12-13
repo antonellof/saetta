@@ -12,7 +12,7 @@ curl -fsSL https://saetta.dev/install.sh | sh -s -- --app
 
 installs the `saetta` command and Saetta.app (into /Applications, or ~/Applications when that is not writable). Or download [Saetta.dmg](https://saetta.dev/download/mac) from the latest release and drag the app to Applications. The app carries its own `saetta` binary, so it works without the command installed. It needs an Apple Silicon Mac and macOS 26 or later.
 
-The DMG is signed ad hoc and not notarized yet, so the first time you open a downloaded copy macOS refuses it: open System Settings, Privacy & Security, and click Open Anyway next to Saetta. The installer's copy opens directly. To build it yourself, see below.
+The DMG is signed with a Developer ID but not notarized yet, so the first time you open a downloaded copy macOS refuses it: open System Settings, Privacy & Security, and click Open Anyway next to Saetta. The installer's copy opens directly. To build it yourself, see below.
 
 ## What it does
 

@@ -17,6 +17,7 @@ struct SessionView: View {
     @State private var showDetails = false
     @AppStorage(Prefs.chatWidth) private var width = "default"
     @AppStorage(Prefs.chatTextSize) private var size = "default"
+    @AppStorage(Prefs.textFont) private var textFamily = ""
     @AppStorage(Prefs.followOutput) private var followOutput = true
 
     private var chatWidth: CGFloat { width == "narrow" ? 680 : width == "full" ? .infinity : 820 }
@@ -107,7 +108,7 @@ struct SessionView: View {
                 .frame(maxWidth: .infinity)
                 .environment(\.chatScale, textScale)
                 .environment(\.agentSession, session)
-                .font(.system(size: 13 * textScale))
+                .font(AppFonts.text(textFamily, size: 13 * textScale))
             }
             .defaultScrollAnchor(followOutput ? .bottom : .top)
             .onChange(of: session.items.count) { _, _ in
@@ -358,6 +359,8 @@ struct Composer: View {
     let session: AgentSession
     @State private var draft = ""
     @State private var attachments: [Attachment] = []
+    @AppStorage(Prefs.textFont) private var textFamily = ""
+    @AppStorage(Prefs.codeFont) private var codeFamily = ""
     @State private var attachError: String?
     @State private var dropTarget = false
     @State private var pasteMonitor: Any?
@@ -421,7 +424,7 @@ struct Composer: View {
                         }
                         TextField(placeholder, text: $draft, axis: .vertical)
                             .textFieldStyle(.plain)
-                            .font(isShell ? .body.monospaced() : .body)
+                            .font(isShell ? AppFonts.code(codeFamily, size: 13) : AppFonts.text(textFamily, size: 13))
                             .lineLimit(1...10)
                             .focused($focused)
                             .onSubmit(submit)

@@ -12,6 +12,7 @@ struct CodeEditor: NSViewRepresentable {
     var language: Syntax.Language
     var wrap: Bool
     var fontSize: CGFloat
+    var fontFamily: String = UserDefaults.standard.string(forKey: Prefs.codeFont) ?? ""
     var editable = true
     var onCursor: (Int, Int) -> Void = { _, _ in }
 
@@ -80,7 +81,7 @@ struct CodeEditor: NSViewRepresentable {
 
     private func apply(_ tv: NSTextView, _ c: Coordinator, force: Bool) {
         tv.isEditable = editable
-        let font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+        let font = AppFonts.nsCode(fontFamily, size: fontSize)
         let changed = force || tv.font != font || c.wrap != wrap || c.language != language
         guard changed else { return }
         tv.font = font
@@ -161,7 +162,7 @@ struct CodeEditor: NSViewRepresentable {
             guard let tv = textView, let storage = tv.textStorage else { return }
             // a large file is colored once, when it opens, not again while typing
             if storage.length > 400_000 && !force { return }
-            let font = NSFont.monospacedSystemFont(ofSize: parent.fontSize, weight: .regular)
+            let font = AppFonts.nsCode(parent.fontFamily, size: parent.fontSize)
             let full = NSRange(location: 0, length: storage.length)
             storage.beginEditing()
             storage.setAttributes([.font: font, .foregroundColor: NSColor.textColor], range: full)

@@ -3,6 +3,8 @@ import SwiftUI
 struct ContentView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.openSettings) private var openSettings
+    @AppStorage(Prefs.textFont) private var textFamily = ""
+    @AppStorage(Prefs.codeFont) private var codeFamily = ""
 
     var body: some View {
         @Bindable var app = app
@@ -73,6 +75,8 @@ struct ContentView: View {
                 .help("Start a coding agent in a folder (⌘N)")
             }
         }
+        .environment(\.textFontFamily, textFamily)
+        .environment(\.codeFontFamily, codeFamily)
         .onChange(of: app.server.healthy) { app.launchQueued() }
         .onChange(of: app.server.phase) { app.launchQueued() }
         .onChange(of: app.server.status?.inproc?.state) { app.launchQueued() }

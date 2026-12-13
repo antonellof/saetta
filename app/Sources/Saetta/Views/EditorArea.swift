@@ -149,6 +149,7 @@ private struct FileView: View {
     let wrap: Bool
     let fontSize: Double
     @Binding var cursor: (line: Int, col: Int)
+    @AppStorage(Prefs.codeFont) private var codeFamily = ""
 
     var body: some View {
         VStack(spacing: 0) {
@@ -217,7 +218,7 @@ private struct FileView: View {
                         .frame(maxWidth: .infinity)
                 }
             } else {
-                CodeEditor(text: $file.text, reloadToken: file.loads, language: Syntax.language(for: file.url), wrap: wrap, fontSize: fontSize) { l, c in
+                CodeEditor(text: $file.text, reloadToken: file.loads, language: Syntax.language(for: file.url), wrap: wrap, fontSize: fontSize, fontFamily: codeFamily) { l, c in
                     cursor = (l, c)
                 }
             }

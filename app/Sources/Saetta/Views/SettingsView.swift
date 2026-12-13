@@ -188,9 +188,38 @@ struct ChatSettings: View {
     @AppStorage(Prefs.toolRuns) private var toolRuns = "auto"
     @AppStorage(Prefs.thinkingOpen) private var thinkingOpen = false
     @AppStorage(Prefs.followOutput) private var followOutput = true
+    @AppStorage(Prefs.textFont) private var textFamily = ""
+    @AppStorage(Prefs.codeFont) private var codeFamily = ""
+    @AppStorage("editorFontSize") private var editorSize = 12.0
+    @State private var textFamilies: [String] = []
+    @State private var codeFamilies: [String] = []
+
+    private var scale: CGFloat { size == "small" ? 0.9 : size == "large" ? 1.2 : 1 }
 
     var body: some View {
         Form {
+            SwiftUI.Section {
+                Picker("Text font", selection: $textFamily) {
+                    Text("System (SF Pro)").tag("")
+                    Divider()
+                    ForEach(textFamilies, id: \.self) { f in Text(f).tag(f) }
+                }
+                Picker("Code font", selection: $codeFamily) {
+                    Text("SF Mono").tag("")
+                    Divider()
+                    ForEach(codeFamilies, id: \.self) { f in Text(f).tag(f) }
+                }
+                LabeledContent("Editor font size") {
+                    Stepper(value: $editorSize, in: 9...24, step: 1) {
+                        Text("\(Int(editorSize)) pt").monospacedDigit()
+                    }
+                }
+                preview
+            } header: {
+                Text("Fonts")
+            } footer: {
+                Text("The text font sets the conversation; the code font sets code, commands, tool output, diffs and the editor. The rest of the window keeps the system font.")
+            }
             SwiftUI.Section("Text") {
                 Picker("Size", selection: $size) {
                     Text("Small").tag("small")
@@ -216,6 +245,29 @@ struct ChatSettings: View {
             }
         }
         .formStyle(.grouped)
+        .task {
+            if textFamilies.isEmpty { textFamilies = AppFonts.families(monospaced: false) }
+            if codeFamilies.isEmpty { codeFamilies = AppFonts.families(monospaced: true) }
+        }
+    }
+
+    /// The conversation as it will read: a sentence, inline code and a code block.
+    private var preview: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("I added a mode function to stats.py and ran the tests.")
+                .font(AppFonts.text(textFamily, size: 13 * scale))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("def mode(xs):").foregroundStyle(.purple)
+                Text("    return max(set(xs), key=xs.count)")
+                Text("+ 3 passed in 0.02s  => != >= <=").foregroundStyle(.green)
+            }
+            .font(AppFonts.code(codeFamily, size: 12 * scale))
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.background.secondary, in: .rect(cornerRadius: 8))
+        }
+        .padding(.vertical, 4)
+        .accessibilityLabel("Preview of the fonts")
     }
 }
 

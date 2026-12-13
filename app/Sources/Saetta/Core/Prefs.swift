@@ -10,7 +10,9 @@ enum Prefs {
     static let trustByDefault = "trustByDefault"       // Saetta Code: --approve preset on
     static func argsKey(_ kind: AgentKind) -> String { "args." + kind.rawValue }
     // Chat
-    static let chatTextSize = "chatTextSize"           // small, default, large
+    static let chatTextSize = "chatTextSize"
+    static let textFont = "textFont"                   // a font family; "" is the system's
+    static let codeFont = "codeFont"                   // a monospaced family; "" is SF Mono           // small, default, large
     static let chatWidth = "chatWidth"                 // narrow, default, full
     static let toolRuns = "toolRuns"                   // auto, folded, open
     static let thinkingOpen = "thinkingOpen"

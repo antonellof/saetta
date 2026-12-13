@@ -110,15 +110,23 @@ final class AppModel {
         }
         // Development: SAETTA_APP_START=<agent>:<folder>[:<prompt>] starts a session as the Start
         // button does (the server too, when none runs), once the first status has been read;
-        // SAETTA_APP_START_ARGS adds the agent's own arguments (space separated).
-        if let spec = ProcessInfo.processInfo.environment["SAETTA_APP_START"] {
-            let p = spec.split(separator: ":", maxSplits: 2).map(String.init)
-            if p.count >= 2, let kind = AgentKind(rawValue: p[0]) {
-                Task { @MainActor in
-                    try? await Task.sleep(for: .seconds(3))
-                    if let e = self.startSession(.init(kind: kind, folder: URL(filePath: p[1]), approve: false, extraArgs: (ProcessInfo.processInfo.environment["SAETTA_APP_START_ARGS"] ?? "").split(separator: " ").map(String.init), prompt: p.count > 2 ? p[2] : "")) {
+        // several, separated by "|", start one after the other, and SAETTA_APP_SELECT=<n> shows
+        // the n-th (from 0) once they all run. SAETTA_APP_START_ARGS adds the agent's own
+        // arguments (space separated).
+        if let specs = ProcessInfo.processInfo.environment["SAETTA_APP_START"] {
+            let env = ProcessInfo.processInfo.environment
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(3))
+                for spec in specs.split(separator: "|") {
+                    let p = spec.split(separator: ":", maxSplits: 2).map(String.init)
+                    guard p.count >= 2, let kind = AgentKind(rawValue: p[0]) else { continue }
+                    if let e = self.startSession(.init(kind: kind, folder: URL(filePath: p[1]), approve: false, extraArgs: (env["SAETTA_APP_START_ARGS"] ?? "").split(separator: " ").map(String.init), prompt: p.count > 2 ? p[2] : "")) {
                         NSLog("SAETTA_APP_START: %@", e)
                     }
+                    try? await Task.sleep(for: .seconds(1))
+                }
+                if let n = env["SAETTA_APP_SELECT"].flatMap(Int.init), n < self.sessions.count {
+                    self.selection = .session(self.sessions[n].id)
                 }
             }
         }

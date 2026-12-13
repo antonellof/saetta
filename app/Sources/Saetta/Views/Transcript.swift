@@ -482,6 +482,7 @@ struct TerminalBox: View {
 /// code with its language and a copy button.
 struct MarkdownText: View {
     @Environment(\.chatScale) private var scale
+    @Environment(\.codeFontFamily) private var codeFamily
     let text: String
 
     enum Block: Hashable {
@@ -526,7 +527,7 @@ struct MarkdownText: View {
     private func inline(_ s: String) -> AttributedString {
         var a = (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
         for run in a.runs where run.inlinePresentationIntent?.contains(.code) == true {
-            a[run.range].font = .system(size: 12 * scale, design: .monospaced)
+            a[run.range].font = AppFonts.code(codeFamily, size: 12 * scale)
             a[run.range].backgroundColor = Color.secondary.opacity(0.12)
         }
         return a
@@ -645,12 +646,42 @@ struct ThinkingRow: View {
 extension EnvironmentValues {
     /// The chat's text scale from Settings, Chat, Size (macOS has no Dynamic Type to do it).
     @Entry var chatScale: CGFloat = 1
+    /// The font families from Settings, Chat, Fonts: "" is the system's (SF Pro, SF Mono).
+    @Entry var textFontFamily: String = ""
+    @Entry var codeFontFamily: String = ""
+}
+
+/// The fonts the person picked: the system's unless Settings names a family.
+enum AppFonts {
+    static func text(_ family: String, size: CGFloat, weight: Font.Weight = .regular) -> Font {
+        family.isEmpty ? .system(size: size, weight: weight) : .custom(family, fixedSize: size).weight(weight)
+    }
+    static func code(_ family: String, size: CGFloat, weight: Font.Weight = .regular) -> Font {
+        family.isEmpty ? .system(size: size, weight: weight, design: .monospaced) : .custom(family, fixedSize: size).weight(weight)
+    }
+    /// The editor's font: the family's regular face, else SF Mono.
+    static func nsCode(_ family: String, size: CGFloat) -> NSFont {
+        if !family.isEmpty, let f = NSFontManager.shared.font(withFamily: family, traits: [], weight: 5, size: size) { return f }
+        return .monospacedSystemFont(ofSize: size, weight: .regular)
+    }
+    /// Installed families, all or only the fixed-pitch ones, by name.
+    static func families(monospaced: Bool) -> [String] {
+        let fm = NSFontManager.shared
+        return fm.availableFontFamilies.filter { f in
+            guard monospaced else { return !f.hasPrefix(".") }
+            return !f.hasPrefix(".") && (fm.font(withFamily: f, traits: [], weight: 5, size: 12)?.isFixedPitch ?? false)
+        }
+    }
 }
 
 private struct ChatFont: ViewModifier {
     @Environment(\.chatScale) private var k
+    @Environment(\.textFontFamily) private var text
+    @Environment(\.codeFontFamily) private var code
     let size: CGFloat, weight: Font.Weight, design: Font.Design
-    func body(content: Content) -> some View { content.font(.system(size: size * k, weight: weight, design: design)) }
+    func body(content: Content) -> some View {
+        content.font(design == .monospaced ? AppFonts.code(code, size: size * k, weight: weight) : AppFonts.text(text, size: size * k, weight: weight))
+    }
 }
 
 extension View {

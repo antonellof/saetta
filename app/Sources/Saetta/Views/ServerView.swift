@@ -26,6 +26,13 @@ struct ServerView: View {
                         LabeledContent("GPU memory", value: "\(Fmt.memory(a)) of \(Fmt.memory(w))")
                     }
                 }
+                if app.server.phase == .starting || (app.server.isUp && !app.server.healthy) {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Loading the model into memory. Agents can start as soon as it answers.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 if let s = app.server.status?.server {
                     LabeledContent("Started by", value: s.autostop ? "saetta start (stops after its last session)" : app.server.startedPack != nil ? "this app" : "saetta serve")
                 }
@@ -64,18 +71,29 @@ struct ServerView: View {
                 }
             }
 
-            SwiftUI.Section("Agents on this server") {
+            SwiftUI.Section {
                 let ours = app.sessions.filter(\.isRunning)
-                if ours.isEmpty && app.externalSessions.isEmpty {
-                    Text("None yet. Start one with ⌘N, or run saetta start in a terminal.")
-                        .foregroundStyle(.secondary)
-                }
                 ForEach(ours) { s in
-                    LabeledContent(s.kind.title, value: "\(s.title) · \(s.statusLabel)")
+                    Button {
+                        app.selection = .session(s.id)
+                    } label: {
+                        LabeledContent(s.kind.title, value: "\(s.title) · \(s.statusLabel)").contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Show this session")
                 }
                 ForEach(app.externalSessions, id: \.self) { s in
                     LabeledContent(AgentKind(rawValue: s.agent)?.title ?? s.agent, value: "from a terminal, pid \(s.pid)")
                 }
+                if app.server.isUp || app.server.phase == .starting || app.server.phase == .loading {
+                    AgentLauncher(ready: app.server.isUp && app.server.healthy,
+                                  first: ours.isEmpty && app.externalSessions.isEmpty)
+                } else if ours.isEmpty && app.externalSessions.isEmpty {
+                    Text("Start the server, then run an agent on it here. ⌘N starts a session from any state: it starts the server first when none runs.")
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Agents on this server")
             }
         }
         .formStyle(.grouped)
@@ -140,5 +158,40 @@ struct ServerView: View {
             Text(app.models.lastError ?? "No model fits this Mac's memory.")
                 .foregroundStyle(.secondary)
         }
+    }
+}
+
+/// The step after starting the server: one button per agent, each opening the new-session sheet
+/// with that agent picked. The agent used last is the prominent one.
+private struct AgentLauncher: View {
+    @Environment(AppModel.self) private var app
+    @AppStorage("lastAgent") private var lastAgent = AgentKind.code.rawValue
+    let ready: Bool
+    let first: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(ready ? (first ? "The model is ready. Run an agent on it:" : "Run another agent:")
+                        : "Pick an agent now: it opens as soon as the model is loaded.",
+                  systemImage: ready ? "checkmark.circle.fill" : "hourglass")
+                .foregroundStyle(ready ? AnyShapeStyle(.green) : AnyShapeStyle(.secondary))
+                .font(.callout.weight(first && ready ? .semibold : .regular))
+            HStack(spacing: 8) {
+                ForEach(AgentKind.allCases) { k in
+                    let button = Button { app.proposeAgent(k) } label: {
+                        Label(k.title, systemImage: k.symbol).padding(.horizontal, 4)
+                    }
+                    .controlSize(.large)
+                    .disabled(!k.installed)
+                    .help(k.installed ? "Start \(k.title): \(k.blurb)" : "\(k.title) is not installed: Agents shows its installer")
+                    if k.rawValue == lastAgent && k.installed {
+                        button.buttonStyle(.borderedProminent)
+                    } else {
+                        button.buttonStyle(.bordered)
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 4)
     }
 }

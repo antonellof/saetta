@@ -205,6 +205,12 @@ final class AppModel {
     /// Opens the session now when a model runs, else starts the server with the default pack and
     /// queues it. Returns why it cannot, for the start panel.
     @discardableResult
+    /// Opens the new-session sheet with this agent picked (the server page's next step).
+    func proposeAgent(_ kind: AgentKind) {
+        UserDefaults.standard.set(kind.rawValue, forKey: "lastAgent")
+        showNewSession = true
+    }
+
     func startSession(_ q: QueuedStart) -> String? {
         if canJoin(q.kind) {
             newSession(kind: q.kind, folder: q.folder, approve: q.approve, extraArgs: q.extraArgs, prompt: q.prompt)

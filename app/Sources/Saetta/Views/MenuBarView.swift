@@ -47,6 +47,14 @@ struct MenuBarView: View {
                         .disabled(app.models.defaultPack == nil)
                 }
                 Spacer()
+                if app.server.isUp && app.server.healthy {
+                    Button("New Session…") {
+                        openWindow(id: "main")
+                        NSApp.activate()
+                        app.showNewSession = true
+                    }
+                    .help("Run an agent on the model")
+                }
                 Button("Open Saetta") {
                     openWindow(id: "main")
                     NSApp.activate()

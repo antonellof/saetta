@@ -5,6 +5,7 @@ import SwiftUI
 struct MenuBarView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.openWindow) private var openWindow
+    @AppStorage(Prefs.interfaceFont) private var interface = "default"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -64,5 +65,6 @@ struct MenuBarView: View {
         }
         .padding(14)
         .frame(width: 320)
+        .fontDesign(AppFonts.design(interface))
     }
 }

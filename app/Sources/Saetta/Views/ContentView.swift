@@ -5,6 +5,7 @@ struct ContentView: View {
     @Environment(\.openSettings) private var openSettings
     @AppStorage(Prefs.textFont) private var textFamily = ""
     @AppStorage(Prefs.codeFont) private var codeFamily = ""
+    @AppStorage(Prefs.interfaceFont) private var interface = "default"
 
     var body: some View {
         @Bindable var app = app
@@ -75,6 +76,7 @@ struct ContentView: View {
                 .help("Start a coding agent in a folder (⌘N)")
             }
         }
+        .fontDesign(AppFonts.design(interface))
         .environment(\.textFontFamily, textFamily)
         .environment(\.codeFontFamily, codeFamily)
         .onChange(of: app.server.healthy) { app.launchQueued() }

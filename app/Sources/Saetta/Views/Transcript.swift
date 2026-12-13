@@ -653,8 +653,19 @@ extension EnvironmentValues {
 
 /// The fonts the person picked: the system's unless Settings names a family.
 enum AppFonts {
+    /// The design of the interface's system font (Settings, Chat, Fonts, Interface).
+    static func design(_ pref: String) -> Font.Design {
+        switch pref {
+        case "monospaced": .monospaced
+        case "rounded": .rounded
+        case "serif": .serif
+        default: .default
+        }
+    }
+
     static func text(_ family: String, size: CGFloat, weight: Font.Weight = .regular) -> Font {
-        family.isEmpty ? .system(size: size, weight: weight) : .custom(family, fixedSize: size).weight(weight)
+        // design stated: the conversation keeps its own font when the interface is SF Mono
+        family.isEmpty ? .system(size: size, weight: weight, design: .default) : .custom(family, fixedSize: size).weight(weight)
     }
     static func code(_ family: String, size: CGFloat, weight: Font.Weight = .regular) -> Font {
         family.isEmpty ? .system(size: size, weight: weight, design: .monospaced) : .custom(family, fixedSize: size).weight(weight)

@@ -16,6 +16,7 @@ struct SettingsView: View {
     @AppStorage(Prefs.confirmQuit) private var confirmQuit = true
     @AppStorage(Prefs.dockBadge) private var dockBadge = true
     @AppStorage(Prefs.autoCheckUpdates) private var autoCheck = true
+    @AppStorage(Prefs.interfaceFont) private var interface = "default"
 
     var body: some View {
         TabView(selection: $pane) {
@@ -28,6 +29,7 @@ struct SettingsView: View {
         }
         .frame(width: 580, height: 560)
         .scenePadding()
+        .fontDesign(AppFonts.design(interface))
     }
 
     private var server: some View {
@@ -190,6 +192,7 @@ struct ChatSettings: View {
     @AppStorage(Prefs.followOutput) private var followOutput = true
     @AppStorage(Prefs.textFont) private var textFamily = ""
     @AppStorage(Prefs.codeFont) private var codeFamily = ""
+    @AppStorage(Prefs.interfaceFont) private var interface = "default"
     @AppStorage("editorFontSize") private var editorSize = 12.0
     @State private var textFamilies: [String] = []
     @State private var codeFamilies: [String] = []
@@ -199,7 +202,13 @@ struct ChatSettings: View {
     var body: some View {
         Form {
             SwiftUI.Section {
-                Picker("Text font", selection: $textFamily) {
+                Picker("Interface font", selection: $interface) {
+                    Text("System (SF Pro)").tag("default")
+                    Text("SF Mono").tag("monospaced")
+                    Text("SF Pro Rounded").tag("rounded")
+                    Text("New York").tag("serif")
+                }
+                Picker("Conversation font", selection: $textFamily) {
                     Text("System (SF Pro)").tag("")
                     Divider()
                     ForEach(textFamilies, id: \.self) { f in Text(f).tag(f) }
@@ -218,7 +227,7 @@ struct ChatSettings: View {
             } header: {
                 Text("Fonts")
             } footer: {
-                Text("The text font sets the conversation; the code font sets code, commands, tool output, diffs and the editor. The rest of the window keeps the system font.")
+                Text("The interface font sets the sidebar, pages, side panels, menu bar and Settings. The conversation font sets what you and the agent write; the code font sets code, commands, tool output, diffs and the editor.")
             }
             SwiftUI.Section("Text") {
                 Picker("Size", selection: $size) {

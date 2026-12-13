@@ -2,7 +2,7 @@
 
 Saetta.app is a Mac app for everything the `saetta` command does around the engine: it runs the server, downloads and manages models, shows the monitor, and runs coding agents in its window. It sits beside the command line. Both use the same server and the same files, so a server started in a terminal shows up in the app and the other way round.
 
-![Saetta.app: a Claude Code session on Inkling 2 Mini adds a function to stats.py; the edit as a diff in the conversation and the file's diff in Changes](../web/assets/app/session.webp)
+![Saetta.app: a project with three agent sessions and a terminal; pi on Inkling 2 Mini adds a function to stats.py, a terminal split beside it runs the change, and Changes shows the diff](../web/assets/app/session.webp)
 
 ## Install
 

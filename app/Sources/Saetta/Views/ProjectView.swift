@@ -40,10 +40,12 @@ struct ProjectView: View {
             HSplitView {
                 ForEach(project.panes) { pane in
                     PaneView(project: project, pane: pane, showDetails: $showDetails)
-                        .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
+                        .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .frame(minWidth: 420, idealWidth: workspace.openFiles.isEmpty ? 900 : 480, maxWidth: .infinity)
+            // the composer's row (model, effort, context) needs about 520 points; below that the
+            // conversation is cut on both sides
+            .frame(minWidth: CGFloat(project.panes.count) * 520, idealWidth: workspace.openFiles.isEmpty ? 900 : 560, maxWidth: .infinity)
             if !workspace.openFiles.isEmpty {
                 EditorArea(workspace: workspace)
                     .frame(minWidth: 420, idealWidth: 760, maxWidth: .infinity)
@@ -300,6 +302,7 @@ private struct TabStrip: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .help("New terminal or agent session in this pane")
+            .padding(.leading, 4)
             .padding(.trailing, project.panes.count > 1 ? 0 : 6)
             if project.panes.count > 1 {
                 Button {

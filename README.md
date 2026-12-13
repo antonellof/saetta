@@ -41,11 +41,11 @@ By memory it picks `qwen4-35b` (Qwen4-35B-A3B, 32 GB, context up to 1M tokens) f
 ## The Mac app
 
 <p align="center">
-  <img src="web/assets/app/session.webp" width="900" alt="Saetta.app: a Claude Code session on Inkling 2 Mini, running locally, adds a mode function to stats.py; the edit shows as a diff in the conversation, and the Changes panel on the right shows the whole file's diff">
-  <br><sub>Claude Code on Inkling 2 Mini, served on this Mac, in Saetta.app: one turn in 26.6 s, the edit in the conversation and the file's diff in Changes.</sub>
+  <img src="web/assets/app/session.webp" width="900" alt="Saetta.app: the stats project with three agent sessions and a terminal in the sidebar; pi on Inkling 2 Mini has added a mode function to stats.py, a terminal split beside it shows the diff stat and runs the new function, and the Changes panel shows the file's diff">
+  <br><sub>A project in Saetta.app: pi on Inkling 2 Mini, served on this Mac, adds a function in one 52 s turn; a terminal split beside it runs the change, and Changes shows the diff.</sub>
 </p>
 
-Saetta.app puts the engine and your coding agents in one native window. It starts the server and switches its model, downloads packs, shows the monitor, and runs Saetta Code, Claude Code and pi sessions side by side (opencode opens in your terminal). Each session has the project's files and an editor, its Git changes, and the repository's pull requests and issues next to the conversation, and asks before a command or an edit when the agent wants approval. A quick setup on first launch picks the model for this Mac and finds your agents.
+Saetta.app puts the engine and your coding agents in one native window. It starts the server and switches its model, downloads packs, shows the monitor, and runs Saetta Code, Claude Code and pi sessions and terminals as tabs of a project, side by side in split panes (opencode opens in your terminal). Each project has its files and an editor, its Git changes, and the repository's pull requests and issues next to the conversation, and a session asks before a command or an edit when the agent wants approval. A quick setup on first launch picks the model for this Mac and finds your agents.
 
 ```sh
 curl -fsSL https://saetta.dev/install.sh | sh -s -- --app     # the saetta command and Saetta.app
@@ -55,8 +55,8 @@ Or [download Saetta.dmg](https://saetta.dev/download/mac). The app carries its o
 
 <table>
   <tr>
-    <td width="50%"><img src="web/assets/app/approval.webp" alt="Approval cards: Claude Code asks to run touch made.txt and to edit a.txt, with Deny, Allow for This Session and Allow"><br><sub><b>Approvals</b> for commands and edits, in the conversation.</sub></td>
-    <td width="50%"><img src="web/assets/app/editor.webp" alt="The editor: Swift source with syntax colors in a tab, the project's file tree on the right"><br><sub><b>Files and an editor</b> that reloads when the agent changes a file.</sub></td>
+    <td width="50%"><img src="web/assets/app/approval.webp" alt="An approval card: Claude Code asks to run a command that appends a median function to stats.py, with Deny, Allow for This Session and Allow, beside the project's terminal"><br><sub><b>Approvals</b> for commands and edits, in the conversation.</sub></td>
+    <td width="50%"><img src="web/assets/app/editor.webp" alt="The editor: Swift source with syntax colors in a tab next to main.c and README.md, the conversation on the left and the project's file tree on the right"><br><sub><b>Files and an editor</b> that reloads when the agent changes a file.</sub></td>
   </tr>
   <tr>
     <td><img src="web/assets/app/github.webp" alt="The GitHub panel: a pull request with its checks and the files it changes"><br><sub><b>Pull requests and issues</b> through the gh CLI; hand one to the agent.</sub></td>

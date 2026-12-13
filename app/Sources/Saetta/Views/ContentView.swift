@@ -12,8 +12,19 @@ struct ContentView: View {
                     Label(s.title, systemImage: s.symbol)
                         .tag(Selection.section(s))
                 }
-                if !app.sessions.isEmpty {
-                    SwiftUI.Section("Sessions") {
+                SwiftUI.Section {
+                    Button { app.showNewSession = true } label: {
+                        Label { Text("New Session") } icon: {
+                            Image(systemName: "plus").font(.system(size: 12, weight: .semibold))
+                                .frame(width: 24, height: 24)
+                                .background(.tint.opacity(0.18), in: .rect(cornerRadius: 6, style: .continuous))
+                                .foregroundStyle(.tint)
+                        }
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Start a coding agent in a folder (⌘N)")
+                    if !app.sessions.isEmpty {
                         ForEach(app.sessions) { s in
                             SessionRow(session: s)
                                 .tag(Selection.session(s.id))
@@ -25,6 +36,8 @@ struct ContentView: View {
                                 }
                         }
                     }
+                } header: {
+                    Text("Sessions")
                 }
             }
             .navigationSplitViewColumnWidth(min: 200, ideal: 230)

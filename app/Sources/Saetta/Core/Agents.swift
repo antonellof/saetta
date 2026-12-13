@@ -101,6 +101,8 @@ struct TranscriptItem: Identifiable, Equatable {
     var diff: String?
     /// For thinking: how long it lasted, once it ended.
     var seconds: Double?
+    /// For a message of yours: the images attached to it.
+    var images: [URL] = []
     var started = Date()
     init(_ kind: Kind, toolID: String? = nil) {
         self.id = UUID()
@@ -160,6 +162,9 @@ final class AgentSession: Identifiable {
     var items: [TranscriptItem] = []
     var contextTokens: Int?
     var contextWindow: Int?
+    /// Whether the session's model reads images (pi reports the model's input kinds). The
+    /// saetta models are text only: their server turns an image into a note.
+    var modelTakesImages = false
     var model: String?
     var sessionFile: String?
     /// Thinking effort (Saetta Code and pi): the current level and the ones the model takes.
@@ -342,17 +347,26 @@ final class AgentSession: Identifiable {
 
     // MARK: user actions
 
-    func send(_ text: String) {
+    func send(_ text: String, images: [Attachment] = []) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty, isRunning else { return }
-        items.append(TranscriptItem(.user(t)))
-        if autoName == nil, !t.hasPrefix("/") { autoName = Self.name(fromTask: t) }
+        guard !t.isEmpty || !images.isEmpty, isRunning else { return }
+        var item = TranscriptItem(.user(t))
+        item.images = images.map(\.url)
+        items.append(item)
+        if autoName == nil, !t.hasPrefix("/") { autoName = Self.name(fromTask: t.isEmpty ? "Image" : t) }
         if kind == .claude { stats.userMessages += 1 }
+        // every agent gets the files' paths, so it can read, copy or show them with its tools;
+        // a model that reads images also gets the images themselves
+        let message = Attachment.prompt(t, images)
         switch kind {
         case .code, .pi:
-            if state == .working { request(["type": "steer", "message": t]) } else { request(["type": "prompt", "message": t]) }
+            var o: [String: Any] = ["type": state == .working ? "steer" : "prompt", "message": message]
+            if modelTakesImages && !images.isEmpty {
+                o["images"] = images.compactMap { a in a.base64.map { ["type": "image", "data": $0, "mimeType": a.mime] } }
+            }
+            request(o)
         case .claude:
-            write(["type": "user", "message": ["role": "user", "content": [["type": "text", "text": t]]]])
+            write(["type": "user", "message": ["role": "user", "content": [["type": "text", "text": message]]]])
         case .opencode:
             return
         }
@@ -498,6 +512,7 @@ final class AgentSession: Identifiable {
                 modelID = m["id"] as? String
                 modelProvider = m["provider"] as? String
                 contextWindow = m["contextWindow"] as? Int
+                modelTakesImages = (m["input"] as? [String])?.contains("image") ?? false
                 items.append(TranscriptItem(.notice("Model: \(model ?? "?")")))
                 request(["type": "get_available_thinking_levels"])
             }
@@ -543,6 +558,7 @@ final class AgentSession: Identifiable {
                     modelID = m["id"] as? String
                     modelProvider = m["provider"] as? String
                     contextWindow = m["contextWindow"] as? Int
+                    modelTakesImages = (m["input"] as? [String])?.contains("image") ?? false
                 }
                 sessionFile = d["sessionFile"] as? String
                 if state == .starting { state = (d["isStreaming"] as? Bool == true) ? .working : .idle }
@@ -914,6 +930,74 @@ enum ProcessInfoReader {
         guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return nil }
         return withUnsafePointer(to: &info.pvi_cdir.vip_path) {
             $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
+        }
+    }
+}
+
+/// An image attached to a message: a copy in ~/.saetta/attachments, so the path the agent is
+/// given stays valid (a screenshot's own file is often moved or deleted).
+struct Attachment: Identifiable, Equatable {
+    let id = UUID()
+    let url: URL
+    var mime: String {
+        switch url.pathExtension.lowercased() {
+        case "jpg", "jpeg": "image/jpeg"
+        case "gif": "image/gif"
+        case "webp": "image/webp"
+        default: "image/png"
+        }
+    }
+    var base64: String? { (try? Data(contentsOf: url))?.base64EncodedString() }
+
+    nonisolated static var folder: URL { CLI.home.appending(path: ".saetta/attachments") }
+    static let maxBytes = 20 << 20
+
+    /// A copy of an image file (png, jpeg, gif, webp kept as they are; others made png).
+    static func copy(_ src: URL) throws -> Attachment {
+        let size = (try? src.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        if size > maxBytes { throw Failure.tooBig(src.lastPathComponent) }
+        let ext = src.pathExtension.lowercased()
+        if ["png", "jpg", "jpeg", "gif", "webp"].contains(ext) {
+            let dst = try newURL(base: src.deletingPathExtension().lastPathComponent, ext: ext)
+            try FileManager.default.copyItem(at: src, to: dst)
+            return Attachment(url: dst)
+        }
+        guard let img = NSImage(contentsOf: src) else { throw Failure.notImage(src.lastPathComponent) }
+        return try save(img, base: src.deletingPathExtension().lastPathComponent)
+    }
+
+    /// An image from the clipboard or a drag, written as png.
+    static func save(_ img: NSImage, base: String = "pasted") throws -> Attachment {
+        guard let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
+              let png = rep.representation(using: .png, properties: [:]) else { throw Failure.notImage(base) }
+        if png.count > maxBytes { throw Failure.tooBig(base) }
+        let dst = try newURL(base: base, ext: "png")
+        try png.write(to: dst)
+        return Attachment(url: dst)
+    }
+
+    private static func newURL(base: String, ext: String) throws -> URL {
+        let day = folder.appending(path: Date().formatted(.iso8601.year().month().day()))
+        try FileManager.default.createDirectory(at: day, withIntermediateDirectories: true)
+        let safe = base.replacingOccurrences(of: "/", with: "-").prefix(60)
+        return day.appending(path: "\(safe)-\(UUID().uuidString.prefix(6)).\(ext)")
+    }
+
+    /// The message an agent receives: the text, then the attached files by path.
+    static func prompt(_ text: String, _ images: [Attachment]) -> String {
+        guard !images.isEmpty else { return text }
+        let list = images.map { "- \($0.url.path)" }.joined(separator: "\n")
+        let head = images.count == 1 ? "Attached image:" : "Attached images:"
+        return (text.isEmpty ? "" : text + "\n\n") + head + "\n" + list
+    }
+
+    enum Failure: LocalizedError {
+        case tooBig(String), notImage(String)
+        var errorDescription: String? {
+            switch self {
+            case .tooBig(let n): "\(n) is over 20 MB"
+            case .notImage(let n): "\(n) is not an image"
+            }
         }
     }
 }

@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// One agent session, laid out like a coding agent's window: the conversation in a centered
 /// column, the composer floating at the bottom on Liquid Glass (the one custom glass control),
@@ -197,11 +198,20 @@ struct ItemView: View {
         case .user(let t):
             HStack {
                 Spacer(minLength: 80)
-                Text(t)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .background(.fill.tertiary, in: .rect(cornerRadius: 16))
+                VStack(alignment: .trailing, spacing: 6) {
+                    if !item.images.isEmpty {
+                        HStack(spacing: 6) {
+                            ForEach(item.images, id: \.self) { Thumbnail(url: $0, size: 96) }
+                        }
+                    }
+                    if !t.isEmpty {
+                        Text(t)
+                            .textSelection(.enabled)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(.fill.tertiary, in: .rect(cornerRadius: 16))
+                    }
+                }
             }
             .padding(.top, 6)
         case .assistant(let t):
@@ -347,6 +357,10 @@ struct Composer: View {
     @Environment(AppModel.self) private var app
     let session: AgentSession
     @State private var draft = ""
+    @State private var attachments: [Attachment] = []
+    @State private var attachError: String?
+    @State private var dropTarget = false
+    @State private var pasteMonitor: Any?
     @State private var history: [String] = []
     @State private var historyIndex: Int?
     @State private var confirmPack: ModelList.Model?
@@ -396,6 +410,9 @@ struct Composer: View {
             }
             GlassEffectContainer(spacing: 8) {
                 VStack(alignment: .leading, spacing: 8) {
+                    if !attachments.isEmpty || attachError != nil {
+                        attachmentStrip
+                    }
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         if isShell {
                             Text("shell").font(.caption.weight(.semibold)).foregroundStyle(.orange)
@@ -427,13 +444,33 @@ struct Composer: View {
                 .padding(.top, 12)
                 .padding(.bottom, 9)
                 .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 20))
+                .overlay {
+                    if dropTarget {
+                        RoundedRectangle(cornerRadius: 20).strokeBorder(.tint, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                    }
+                }
+                .dropDestination(for: URL.self) { urls, _ in
+                    let images = urls.filter { u in UTType(filenameExtension: u.pathExtension)?.conforms(to: .image) ?? false }
+                    guard !images.isEmpty else { return false }
+                    attach(images)
+                    return true
+                } isTargeted: { dropTarget = $0 }
             }
         }
         .padding(.horizontal, 24)
         .padding(.bottom, 14)
         .frame(maxWidth: 820)
         .frame(maxWidth: .infinity)
-        .onAppear { focused = true }
+        .onAppear {
+            focused = true
+            // ⌘V with an image (and no text) on the clipboard attaches it; text pastes as usual
+            pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
+                guard focused, e.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+                      e.charactersIgnoringModifiers == "v", pasteImage() else { return e }
+                return nil
+            }
+        }
+        .onDisappear { if let m = pasteMonitor { NSEvent.removeMonitor(m); pasteMonitor = nil } }
         .onChange(of: session.composerInsert) { _, t in
             guard let t else { return }
             draft = draft.isEmpty ? t : draft + "\n\n" + t
@@ -450,6 +487,12 @@ struct Composer: View {
     }
 
     @ViewBuilder private var controls: some View {
+        Button { chooseImages() } label: {
+            Image(systemName: "paperclip")
+        }
+        .buttonStyle(.borderless)
+        .help(session.modelTakesImages ? "Attach images (or paste or drop them here)"
+              : "Attach images (or paste or drop them here). This model reads text only: the agent gets the files' paths, to use with its tools")
         modelMenu
         if !session.thinkingLevels.isEmpty {
             Menu {
@@ -568,8 +611,72 @@ struct Composer: View {
         return .handled
     }
 
+    private var attachmentStrip: some View {
+        HStack(spacing: 8) {
+            ForEach(attachments) { a in
+                ZStack(alignment: .topTrailing) {
+                    Thumbnail(url: a.url, size: 54)
+                    Button {
+                        attachments.removeAll { $0.id == a.id }
+                    } label: {
+                        Image(systemName: "xmark.circle.fill").symbolRenderingMode(.palette)
+                            .foregroundStyle(.white, .black.opacity(0.7))
+                    }
+                    .buttonStyle(.plain)
+                    .offset(x: 5, y: -5)
+                    .help("Remove")
+                }
+            }
+            if let attachError {
+                Label(attachError, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+            } else if !session.modelTakesImages {
+                Text("The model reads text: \(session.kind.title) gets the image files by path.")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 4)
+    }
+
+    private func chooseImages() {
+        let p = NSOpenPanel()
+        p.allowedContentTypes = [.image]
+        p.allowsMultipleSelection = true
+        p.canChooseDirectories = false
+        p.prompt = "Attach"
+        if p.runModal() == .OK { attach(p.urls) }
+        focused = true
+    }
+
+    private func attach(_ urls: [URL]) {
+        attachError = nil
+        for u in urls {
+            do { attachments.append(try Attachment.copy(u)) } catch { attachError = error.localizedDescription }
+        }
+    }
+
+    /// Attaches the clipboard's image when it holds one and no text; false otherwise.
+    private func pasteImage() -> Bool {
+        let pb = NSPasteboard.general
+        if pb.string(forType: .string) != nil { return false }
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingContentsConformToTypes: [UTType.image.identifier]]) as? [URL], !urls.isEmpty {
+            attach(urls)
+            return true
+        }
+        guard let img = NSImage(pasteboard: pb) else { return false }
+        attachError = nil
+        do { attachments.append(try Attachment.save(img)) } catch { attachError = error.localizedDescription }
+        return true
+    }
+
     private func submit() {
         let t = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.isEmpty && !attachments.isEmpty {
+            draft = ""
+            session.send("", images: attachments)
+            attachments = []
+            return
+        }
         guard !t.isEmpty else { return }
         if t.hasPrefix("/"), let c = commands.first(where: { $0.name == t.lowercased() }) ?? (matching.count == 1 ? matching.first : nil) {
             draft = ""
@@ -592,8 +699,31 @@ struct Composer: View {
             let cmd = String(t.dropFirst()).trimmingCharacters(in: .whitespaces)
             if !cmd.isEmpty { session.shell(cmd) }
         } else {
-            session.send(t)
+            session.send(t, images: attachments)
+            attachments = []
+            attachError = nil
         }
+    }
+}
+
+/// A small preview of an image file, rounded; a click opens the file.
+struct Thumbnail: View {
+    let url: URL
+    var size: CGFloat = 54
+    var body: some View {
+        Group {
+            if let img = NSImage(contentsOf: url) {
+                Image(nsImage: img).resizable().scaledToFill()
+            } else {
+                Image(systemName: "photo").foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(.rect(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary))
+        .contentShape(.rect)
+        .onTapGesture { NSWorkspace.shared.open(url) }
+        .help(url.lastPathComponent)
     }
 }
 

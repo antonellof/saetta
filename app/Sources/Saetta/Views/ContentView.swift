@@ -29,8 +29,16 @@ struct ContentView: View {
             }
             .navigationSplitViewColumnWidth(min: 200, ideal: 230)
             .safeAreaInset(edge: .bottom) {
-                ServerFooter()
-                    .padding(10)
+                HStack(spacing: 6) {
+                    ServerFooter()
+                    Button { openSettings() } label: {
+                        Image(systemName: "gearshape").font(.system(size: 15)).frame(width: 26, height: 26).contentShape(.rect)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Settings (⌘,)")
+                    .accessibilityLabel("Settings")
+                }
+                .padding(10)
             }
         } detail: {
             detail

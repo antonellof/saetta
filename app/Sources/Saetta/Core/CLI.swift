@@ -57,9 +57,19 @@ enum CLI {
     static var environment: [String: String] {
         var env = ProcessInfo.processInfo.environment
         var path = loginPath
+        // folders agent installers use, often added to PATH only in ~/.zshrc, which a login
+        // shell does not read: without them an agent the app shows as installed is not found
+        let have = Set(path.split(separator: ":").map(String.init))
+        for d in agentDirs where !have.contains(d) && FileManager.default.fileExists(atPath: d) { path += ":" + d }
         if let dir = binary?.deletingLastPathComponent().path { path = dir + ":" + path }
         env["PATH"] = path
         return env
+    }
+
+    /// Where the agents' installers put them (claude, pi: ~/.local/bin; opencode: ~/.opencode/bin).
+    static var agentDirs: [String] {
+        let home = home.path
+        return ["\(home)/.local/bin", "\(home)/.opencode/bin", "\(home)/.bun/bin", "\(home)/.npm-global/bin", "/opt/homebrew/bin", "/usr/local/bin"]
     }
 
     /// How a person types the binary in their terminal: `saetta` when their login PATH has one,

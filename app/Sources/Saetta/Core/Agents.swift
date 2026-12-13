@@ -47,9 +47,8 @@ enum AgentKind: String, CaseIterable, Identifiable, Codable {
         guard let c = command else { return true }
         // the login PATH is read once per launch: an installer that adds its own folder to the
         // shell's rc file (claude: ~/.local/bin, opencode: ~/.opencode/bin) is found here too
-        let home = CLI.home.path
-        let extra = ["\(home)/.local/bin", "\(home)/.opencode/bin", "\(home)/.bun/bin", "\(home)/.npm-global/bin", "/opt/homebrew/bin", "/usr/local/bin"]
-        return (CLI.loginPath.split(separator: ":").map(String.init) + extra).contains {
+        // CLI.environment adds the same folders to every child's PATH
+        return (CLI.environment["PATH"] ?? "").split(separator: ":").map(String.init).contains {
             FileManager.default.isExecutableFile(atPath: URL(filePath: $0).appending(path: c).path)
         }
     }

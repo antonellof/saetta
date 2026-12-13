@@ -1,6 +1,6 @@
 // Batched decode (model_step_batch, decode lanes) against the same conversations stepped alone
 // (model_step). Needs SAETTA_PACK (a Flash-family pack: Qwen4-35B-A3B, Qwen3.8-Flash-Next or the
-// Coder; skipped for the others): four prompts of different lengths (four places in LICENSE, one past
+// Coder, or Inkling 2 Mini; skipped for the others; run from saetta_public, it reads LICENSE): four prompts of different lengths (four places in LICENSE, one past
 // the indexer's budget and one crossing it while it decodes) are read into four conversations; each
 // one's greedy tokens from model_step are the reference. The lanes are then fed those tokens (teacher
 // forced, 128 steps) and every row is checked: the same argmax as model_step (another only at a
@@ -429,9 +429,9 @@ TEST(batch_spec_matches_solo) {
     EXPECT_OK(gpu_init(&arena, &pack, &g));
     Model *m;
     EXPECT_OK(model_load(&arena, &pack, &g, &m));
-    if (model_batch_max(m) < MODEL_BATCH_MAX || !model_has_mtp(m)) {
+    if (model_batch_max(m) < MODEL_BATCH_MAX || !model_has_mtp(m) || !model_batch_spec(m)) {
         gpu_deinit(&g);
-        SKIP("SAETTA_PACK's model has no batched decode or no MTP head");
+        SKIP("SAETTA_PACK's model has no batched decode, no batched speculation or no MTP head");
     }
     Tokenizer tk;
     EXPECT_OK(tokenizer_load(&arena, dir, &tk));

@@ -988,13 +988,28 @@ static void enc_lora(Model *m, Enc *c, size_t li, const int *ks, const sx_arg *x
     }
 }
 
-// One visit v of T tokens at positions pos0.. with n block states.
-static void enc_visit(Model *m, InkSession *d, Enc *c, size_t v, uint32_t T, uint32_t pos0, uint32_t n) {
+// The sequences of a pass: rows [r, r + T) of the chunk are session d's tokens at positions pos0..
+// A prompt or verification chunk is one lane at row 0; a batched decode step (model_step_batch) one
+// row per lane. The weight ops run once over all rows; the per-sequence cores (q / r scaling at
+// the row's position, the key, value and residual convs with their states, attention and the KV
+// store) run once per lane on its own rows and conversation buffers, in order on the serial encoder
+// (the attention's partials are shared scratch).
+typedef struct {
+    InkSession *d;
+    uint32_t r, T, pos0;
+} Lane;
+
+// The conv states of visit v in lane l's conversation.
+static sx_arg lane_conv(const Lane *l, size_t v) { return AT(l->d->bk, v * CONV_VIS * 4); }
+
+// One visit v of the chunk's T rows (the lanes' rows) with n block states.
+static void enc_visit(Model *m, Enc *c, size_t v, uint32_t T, uint32_t n, const Lane *ln, size_t nl) {
     const size_t li = vis_layer[v];
     const ILayer *L = &m->L[li];
     const bool msg = vis_pass[v] > 0, boundary = li % NBLK == 0, full = L->full;
     const uint32_t PH = PCH * H; // stride of the block-state planes
-    const sx_arg h = reg(m, R_H), bs = reg(m, R_BS), conv = AT(d->bk, v * CONV_VIS * 4);
+    const sx_arg h = reg(m, R_H), bs = reg(m, R_BS);
+    const uint32_t pos0 = ln[0].pos0; // the reference's routes (one lane: verify)
     m->xh_of = (sx_arg){0};
     // the messages of this loop layer from the previous pass's states (M:1407, 145-173)
     if (msg) {
@@ -1058,27 +1073,31 @@ static void enc_visit(Model *m, InkSession *d, Enc *c, size_t v, uint32_t T, uin
     // the adapter on the raw q, k, v (before the clip and the convs below)
     enc_lora(m, c, li, (const int[]){IL_Q, IL_K, IL_V}, (const sx_arg[]){nq, nk, nv},
              (const sx_arg[]){reg(m, R_Q), reg(m, R_K), reg(m, R_V)}, 3, T);
-    {
-        QrP p = {NH, HD, DREL, pos0, full, CONFIG_QK_L2_CLIP_THRESHOLD, CONFIG_REL_L2_CLIP_THRESHOLD, CONFIG_LOG_SCALING_ALPHA,
+    for (size_t i = 0; i < nl; i++) {
+        const uint32_t r = ln[i].r;
+        QrP p = {NH, HD, DREL, ln[i].pos0, full, CONFIG_QK_L2_CLIP_THRESHOLD, CONFIG_REL_L2_CLIP_THRESHOLD, CONFIG_LOG_SCALING_ALPHA,
                  (float)CONFIG_LOG_SCALING_N_FLOOR};
-        DISP(c, m->p.qr, NH, T, 1, HD, reg(m, R_Q), reg(m, R_RS), L->qscale, L->rscale, BYTES(p));
+        DISP(c, m->p.qr, NH, ln[i].T, 1, HD, regt(m, R_Q, r), regt(m, R_RS, r), L->qscale, L->rscale, BYTES(p));
     }
     // keys and values: conv, clip / norm (M:478-528)
-    {
+    for (size_t i = 0; i < nl; i++) {
+        const uint32_t r = ln[i].r, Ti = ln[i].T;
         const float den = full ? sqrtf(9.0f) : sqrtf(5.0f);
-        const bool upd = T == 1 && !m->spec_chunk;
+        const bool upd = Ti == 1 && !m->spec_chunk;
         KvP pk = {KVD, HD, full, 0, upd, den, CONFIG_QK_L2_CLIP_THRESHOLD, EPS};
         KvP pv = {KVD, HD, full, 1, upd, den, CONFIG_QK_L2_CLIP_THRESHOLD, EPS};
-        const sx_arg ks = conv, vs = OFF(conv, 3 * KVD);
-        DISP(c, m->p.kv_conv, NKV, T, 1, HD, reg(m, R_K), ks, L->kw, reg(m, R_KD), reg(m, R_KN), BYTES(pk));
-        DISP(c, m->p.kv_conv, NKV, T, 1, HD, reg(m, R_V), vs, L->vw, reg(m, R_VD), reg(m, R_VN), BYTES(pv));
-        if (T > 1 && !m->spec_chunk) {
-            enc_conv_state(m, c, reg(m, R_K), ks, KVD, T);
-            enc_conv_state(m, c, reg(m, R_V), vs, KVD, T);
+        const sx_arg conv = lane_conv(&ln[i], v), ks = conv, vs = OFF(conv, 3 * KVD);
+        DISP(c, m->p.kv_conv, NKV, Ti, 1, HD, regt(m, R_K, r), ks, L->kw, regt(m, R_KD, r), regt(m, R_KN, r), BYTES(pk));
+        DISP(c, m->p.kv_conv, NKV, Ti, 1, HD, regt(m, R_V, r), vs, L->vw, regt(m, R_VD, r), regt(m, R_VN, r), BYTES(pv));
+        if (Ti > 1 && !m->spec_chunk) {
+            enc_conv_state(m, c, regt(m, R_K, r), ks, KVD, Ti);
+            enc_conv_state(m, c, regt(m, R_V, r), vs, KVD, Ti);
         }
     }
     // attention (M:111-142, 611-636)
-    {
+    for (size_t i = 0; i < nl; i++) {
+        InkSession *d = ln[i].d;
+        const uint32_t r = ln[i].r, T = ln[i].T, pos0 = ln[i].pos0; // this lane's rows
         sx_arg kc, vc;
         uint32_t ring;
         const size_t elem = d->kv_half ? 2 : 4;
@@ -1104,29 +1123,29 @@ static void enc_visit(Model *m, InkSession *d, Enc *c, size_t v, uint32_t T, uin
             const uint32_t nsplit = MIN((uint32_t)NSPLIT_DEC, MAX(1u, (range + 255) / 256));
             const uint32_t span = (range + nsplit - 1) / nsplit;
             AttP p = {NH, NKV, HD, DREL, EXT, pos0, full ? 0 : WIN, ring, nsplit, span, T, scale};
-            DISP(c, d->kv_half ? m->p.attn_part_h : m->p.attn_part, NKV, nsplit, T, 128, reg(m, R_Q), reg(m, R_RS), L->proj, kc, vc,
-                 reg(m, R_KN), reg(m, R_VN), B(m->part), BYTES(p));
-            DISP(c, m->p.attn_merge, NH, T, 1, HD, B(m->part), reg(m, R_SK), reg(m, R_GT), reg(m, R_ATT), BYTES(p));
+            DISP(c, d->kv_half ? m->p.attn_part_h : m->p.attn_part, NKV, nsplit, T, 128, regt(m, R_Q, r), regt(m, R_RS, r), L->proj, kc, vc,
+                 regt(m, R_KN, r), regt(m, R_VN, r), B(m->part), BYTES(p));
+            DISP(c, m->p.attn_merge, NH, T, 1, HD, B(m->part), regt(m, R_SK, r), regt(m, R_GT, r), regt(m, R_ATT, r), BYTES(p));
         } else if (m->half_prefill && d->kv_half) {
             // prompt chunks on the tensor ops (f16 cache): queries per head and the chunk's keys
             // and values in half, 32 queries a threadgroup
             AttP p = {NH, NKV, HD, DREL, EXT, pos0, full ? 0 : WIN, ring, 1, 0, T, scale};
             const uint32_t rows = PCH, tq = (T + 31) / 32, n = T * KVD;
-            DISP(c, m->p.im_attq, tq * 32, NH, 1, HD, reg(m, R_Q), B(m->qh), BYTES(p), BYTES(rows));
-            DISP(c, m->p.im_half, (n + 255) / 256, 1, 1, 256, reg(m, R_KN), B(m->kvh), BYTES(n));
-            DISP(c, m->p.im_half, (n + 255) / 256, 1, 1, 256, reg(m, R_VN), AT(m->kvh, (size_t)PCH * KVD * 2), BYTES(n));
-            DISP(c, m->p.im_attn, tq, NH, 1, 128, B(m->qh), reg(m, R_RS), AT(m->projt, li * (EXT + 1) * 16 * 4), kc, vc, B(m->kvh),
-                 AT(m->kvh, (size_t)PCH * KVD * 2), reg(m, R_SK), reg(m, R_GT), reg(m, R_ATT), BYTES(p), BYTES(rows));
+            DISP(c, m->p.im_attq, tq * 32, NH, 1, HD, regt(m, R_Q, r), B(m->qh), BYTES(p), BYTES(rows));
+            DISP(c, m->p.im_half, (n + 255) / 256, 1, 1, 256, regt(m, R_KN, r), B(m->kvh), BYTES(n));
+            DISP(c, m->p.im_half, (n + 255) / 256, 1, 1, 256, regt(m, R_VN, r), AT(m->kvh, (size_t)PCH * KVD * 2), BYTES(n));
+            DISP(c, m->p.im_attn, tq, NH, 1, 128, B(m->qh), regt(m, R_RS, r), AT(m->projt, li * (EXT + 1) * 16 * 4), kc, vc, B(m->kvh),
+                 AT(m->kvh, (size_t)PCH * KVD * 2), regt(m, R_SK, r), regt(m, R_GT, r), regt(m, R_ATT, r), BYTES(p), BYTES(rows));
         } else {
             // prompt chunks: key tiles shared by blocks of 16 queries
             AttP p = {NH, NKV, HD, DREL, EXT, pos0, full ? 0 : WIN, ring, 1, 0, T, scale};
             // (f16 cache: simdgroup matrices, 6 simdgroups; f32: the exact scalar tiles, 8)
-            DISP(c, d->kv_half ? m->p.attn_flash_h : m->p.attn_flash, NKV, (T + 15) / 16, 1, d->kv_half ? 192 : 256, reg(m, R_Q),
-                 reg(m, R_RS), L->proj, kc, vc, reg(m, R_KN), reg(m, R_VN), reg(m, R_SK), reg(m, R_GT), reg(m, R_ATT), BYTES(p));
+            DISP(c, d->kv_half ? m->p.attn_flash_h : m->p.attn_flash, NKV, (T + 15) / 16, 1, d->kv_half ? 192 : 256, regt(m, R_Q, r),
+                 regt(m, R_RS, r), L->proj, kc, vc, regt(m, R_KN, r), regt(m, R_VN, r), regt(m, R_SK, r), regt(m, R_GT, r), regt(m, R_ATT, r), BYTES(p));
         }
         if (!m->spec_chunk) {
             StP sp = {KVD, pos0, ring, T};
-            DISP(c, d->kv_half ? m->p.kv_store_h : m->p.kv_store, KVD / 256, T, 1, 256, reg(m, R_KN), reg(m, R_VN), kc, vc, BYTES(sp));
+            DISP(c, d->kv_half ? m->p.kv_store_h : m->p.kv_store, KVD / 256, T, 1, 256, regt(m, R_KN, r), regt(m, R_VN, r), kc, vc, BYTES(sp));
         }
     }
     m->xh_of = (sx_arg){0};
@@ -1134,11 +1153,13 @@ static void enc_visit(Model *m, InkSession *d, Enc *c, size_t v, uint32_t T, uin
     enc_lora(m, c, li, (const int[]){IL_O}, (const sx_arg[]){reg(m, R_ATT)}, (const sx_arg[]){reg(m, R_A)}, 1, T);
     m->xh_of = (sx_arg){0};
     // post-attention conv and the residual (M:899-905)
-    {
-        CrP p = {H, boundary, T == 1 && !m->spec_chunk, sqrtf(5.0f)};
-        const sx_arg as = OFF(conv, 6 * KVD);
-        DISP(c, m->p.conv_res, H / 256, T, 1, 256, reg(m, R_A), as, L->aw, h, reg(m, R_R), OFF(bs, n * PH), BYTES(p));
-        if (T > 1 && !m->spec_chunk) enc_conv_state(m, c, reg(m, R_A), as, H, T);
+    for (size_t i = 0; i < nl; i++) {
+        const uint32_t r = ln[i].r, Ti = ln[i].T;
+        CrP p = {H, boundary, Ti == 1 && !m->spec_chunk, sqrtf(5.0f)};
+        const sx_arg as = OFF(lane_conv(&ln[i], v), 6 * KVD);
+        DISP(c, m->p.conv_res, H / 256, Ti, 1, 256, regt(m, R_A, r), as, L->aw, OFF(h, r * H), regt(m, R_R, r), OFF(bs, n * PH + r * H),
+             BYTES(p));
+        if (Ti > 1 && !m->spec_chunk) enc_conv_state(m, c, regt(m, R_A, r), as, H, Ti);
     }
     const uint32_t n2 = n + boundary;
     // MLP input (M:907-908, 990-993)
@@ -1200,11 +1221,13 @@ static void enc_visit(Model *m, InkSession *d, Enc *c, size_t v, uint32_t T, uin
         }
     }
     // post-MLP conv and the layer output (M:909-910)
-    {
-        CrP p = {H, 0, T == 1 && !m->spec_chunk, sqrtf(5.0f)};
-        const sx_arg ms = OFF(conv, 6 * KVD + 3 * H);
-        DISP(c, m->p.conv_res, H / 256, T, 1, 256, reg(m, R_YSUM), ms, L->mw, reg(m, R_R), reg(m, R_HN), reg(m, R_HN), BYTES(p));
-        if (T > 1 && !m->spec_chunk) enc_conv_state(m, c, reg(m, R_YSUM), ms, H, T);
+    for (size_t i = 0; i < nl; i++) {
+        const uint32_t r = ln[i].r, Ti = ln[i].T;
+        CrP p = {H, 0, Ti == 1 && !m->spec_chunk, sqrtf(5.0f)};
+        const sx_arg ms = OFF(lane_conv(&ln[i], v), 6 * KVD + 3 * H);
+        DISP(c, m->p.conv_res, H / 256, Ti, 1, 256, regt(m, R_YSUM, r), ms, L->mw, regt(m, R_R, r), regt(m, R_HN, r), regt(m, R_HN, r),
+             BYTES(p));
+        if (Ti > 1 && !m->spec_chunk) enc_conv_state(m, c, regt(m, R_YSUM, r), ms, H, Ti);
     }
     // a verification chunk keeps this visit's rows for its commit
     if (m->spec_chunk) {
@@ -1223,9 +1246,9 @@ static void enc_embed(Model *m, Enc *c, uint32_t T);
 // The whole forward pass of T tokens (token ids in Model.toks) at s->pos: hidden states after
 // each visit to trace rows (v * tstride + trow) when trace is set; logits of the last row (all
 // rows when all_logits) into Model.logits.
-static void enc_forward(Model *m, InkSession *d, Enc *c, uint32_t T, sx_buffer *trace, size_t trow, size_t tstride,
+static void enc_forward(Model *m, Enc *c, uint32_t T, const Lane *ln, size_t nl, sx_buffer *trace, size_t trow, size_t tstride,
                         bool all_logits) {
-    const uint32_t pos0 = (uint32_t)d->pos, PH = PCH * H;
+    const uint32_t PH = PCH * H;
     const sx_arg h = reg(m, R_H), bs = reg(m, R_BS);
     enc_embed(m, c, T);
     enc_norm(m, c, B(m->stage), H, m->embed_norm, true, h, T); // M:1240-1246
@@ -1247,7 +1270,7 @@ static void enc_forward(Model *m, InkSession *d, Enc *c, uint32_t T, sx_buffer *
         if (m->ds.on)
             for (uint32_t k = 0; k < 3; k++)
                 if (v == config_mtp_target_layers[k]) enc_copy(m, c, h, OFF(reg(m, R_TAP), k * PH), T * H);
-        enc_visit(m, d, c, v, T, pos0, n);
+        enc_visit(m, c, v, T, n, ln, nl);
         n += li % NBLK == 0;
         if (trace) {
             uint32_t nn = T * H;
@@ -1259,10 +1282,10 @@ static void enc_forward(Model *m, InkSession *d, Enc *c, uint32_t T, sx_buffer *
     enc_mix(m, c, n, h, m->final_q, 1, reg(m, R_HM), H, T, bs, PH);
     enc_norm(m, c, reg(m, R_HM), H, m->final_norm, true, reg(m, R_XM), T);
     if (m->ds.on) enc_copy(m, c, reg(m, R_XM), OFF(reg(m, R_TAP), 3 * PH), T * H); // and the final norm's output (visit 48)
-    const uint32_t nl = all_logits ? T : 1;
+    const uint32_t nlg = all_logits ? T : 1;
     const sx_arg xl = all_logits ? reg(m, R_XM) : regt(m, R_XM, T - 1);
-    enc_lin(m, c, &m->lm_head, NO_RES, xl, B(m->logits), nl, VOCAB);
-    CapP cp = {nl * VOCAB, CONFIG_FINAL_LOGIT_SOFTCAPPING};
+    enc_lin(m, c, &m->lm_head, NO_RES, xl, B(m->logits), nlg, VOCAB);
+    CapP cp = {nlg * VOCAB, CONFIG_FINAL_LOGIT_SOFTCAPPING};
     DISP(c, m->p.softcap, (cp.n + 255) / 256, 1, 1, 256, B(m->logits), BYTES(cp));
 }
 
@@ -1309,7 +1332,8 @@ static Err run_chunk(Model *m, Session *s, const uint32_t *toks, uint32_t T, sx_
     if (ctx) ds_rope_rows(m, 0, s->pos, T);
     Enc enc = {sx_cmd_begin(m->g->dev), m->g}, *c = &enc;
     if (!c->cmd) return "GpuFailed";
-    enc_forward(m, d, c, T, trace, trow, tstride, all_logits);
+    const Lane one = {d, 0, T, (uint32_t)s->pos};
+    enc_forward(m, c, T, &one, 1, trace, trow, tstride, all_logits);
     if (ctx) {
         enc_ds_ctx(m, d, c, T, (uint32_t)s->pos);
         m->ds.tap_t = T;
@@ -1454,9 +1478,16 @@ static void ds_rope_rows(Model *m, size_t row0, size_t pos0, size_t T) {
         }
 }
 
-// Context keys and values of chunk rows 0..T-1 (their taps in R_TAP) at positions pos0.., and the
-// last row's taps kept for f_rnn. The host wrote their RoPE rows 0..T-1.
+// Context keys and values of chunk rows 0..T-1 (their taps in R_TAP), each lane's rows at its
+// positions, and the last row's taps kept for f_rnn: in the model's DA_FTAP for one sequence, in
+// each lane's hid for a batched step (session_lane_leave hands them back). The host wrote their
+// RoPE rows 0..T-1.
+static void enc_ds_ctx_lanes(Model *m, Enc *c, uint32_t T, const Lane *ln, size_t nl, bool lanes);
 static void enc_ds_ctx(Model *m, Session *d, Enc *c, uint32_t T, uint32_t pos0) {
+    const Lane one = {d, 0, T, pos0};
+    enc_ds_ctx_lanes(m, c, T, &one, 1, false);
+}
+static void enc_ds_ctx_lanes(Model *m, Enc *c, uint32_t T, const Lane *ln, size_t nl, bool lanes) {
     const Ds *ds = &m->ds;
     const uint32_t PH = PCH * H;
     for (size_t l = 0; l < DS_L; l++) {
@@ -1466,13 +1497,23 @@ static void enc_ds_ctx(Model *m, Session *d, Enc *c, uint32_t T, uint32_t pos0) 
         ds_lin(m, c, ds->vc[l], H, 0, H, KVD, dsa(m, DA_CTX), H, dsa(m, DA_VC), KVD, T);
         struct { uint32_t heads, hd, xs, norm; float eps; } rp = {NKV, HD, KVD, 1, EPS};
         DISP(c, m->p.ds_rope, NKV, T, 1, HD / 2, dsa(m, DA_KC), dsw(m, ds->kcn[l]), B(ds->cs), BYTES(rp));
-        sx_arg kc, vc;
-        uint32_t ring;
-        ds_planes(d, l, &kc, &vc, &ring);
-        StP sp = {KVD, pos0, ring, T};
-        DISP(c, d->kv_half ? m->p.kv_store_h : m->p.kv_store, KVD / 256, T, 1, 256, dsa(m, DA_KC), dsa(m, DA_VC), kc, vc, BYTES(sp));
+        for (size_t i = 0; i < nl; i++) {
+            const Session *d = ln[i].d;
+            sx_arg kc, vc;
+            uint32_t ring;
+            ds_planes(d, l, &kc, &vc, &ring);
+            StP sp = {KVD, ln[i].pos0, ring, ln[i].T};
+            DISP(c, d->kv_half ? m->p.kv_store_h : m->p.kv_store, KVD / 256, ln[i].T, 1, 256, OFF(dsa(m, DA_KC), ln[i].r * KVD),
+                 OFF(dsa(m, DA_VC), ln[i].r * KVD), kc, vc, BYTES(sp));
+        }
     }
-    for (uint32_t k = 0; k < 4; k++) enc_copy(m, c, OFF(reg(m, R_TAP), k * PH + (T - 1) * H), OFF(dsa(m, DA_FTAP), k * H), H);
+    if (!lanes)
+        for (uint32_t k = 0; k < 4; k++) enc_copy(m, c, OFF(reg(m, R_TAP), k * PH + (T - 1) * H), OFF(dsa(m, DA_FTAP), k * H), H);
+    else
+        for (size_t i = 0; i < nl; i++)
+            for (uint32_t k = 0; k < 4; k++)
+                enc_copy(m, c, OFF(reg(m, R_TAP), k * PH + (ln[i].r + ln[i].T - 1) * H),
+                         ln[i].d->lane ? AT(ln[i].d->hid, k * H * 4) : OFF(dsa(m, DA_FTAP), k * H), H);
 }
 
 // SAETTA_DS_DUMP=<dir>: the first draft's inputs and outputs as raw files (for checking the
@@ -2399,7 +2440,161 @@ void session_push_history(Session *s, uint32_t token) { (void)s, (void)token; }
 // StateUnsupported for it.
 bool session_state_layout(const Session *s, size_t slot, size_t n, StLayout *out) { (void)s, (void)slot, (void)n, (void)out; return false; }
 
-const ModelArch inkling_arch = MODEL_ARCH_TABLE({
+
+// ---- batched decode (model.h model_step_batch, decode lanes) -----------------------------------
+
+static_assert(MODEL_BATCH_MAX <= KMAX, "batch rows: the per-row (decode) kernels and KMAX logits rows");
+
+// The model whose drafter a lane's taps belong to (one model per process): session_lane_leave copies
+// them into its DA_FTAP.
+static Model *lane_model;
+
+// A lane: no conversation buffers of its own (it holds those of the session it entered from: the
+// full visits' KV, the sliding rings and the conv states are the whole per-sequence state), and the
+// drafter's taps of its last row (hid, 4 x H floats).
+Err session_new_lane(const Session *base, Gpu *g, Session **out) {
+    Session *s = xcalloc(1, sizeof *s);
+    s->arch = base->arch;
+    s->lane = true;
+    s->kv_half = base->kv_half;
+    s->max_cap = base->max_cap;
+    s->roll = SESSION_NO_ROLL;
+    s->dev = g->dev;
+    Err err = gpu_new_buffer(g, (size_t)4 * H * 4, &s->hid);
+    if (err) {
+        free(s);
+        return err;
+    }
+    *out = s;
+    return OK;
+}
+
+void session_lane_enter(Session *lane, const Session *src) {
+    if (!lane->lane || src->lane || lane->kv != NULL) die("session_lane_enter: not an empty lane from a session\n");
+    lane->kv_half = src->kv_half;
+    lane->cap = src->cap;
+    lane->pos = src->pos;
+    lane->roll = SESSION_NO_ROLL;
+    lane->chunk_t = 0;
+    lane->mtp_ok = false; // its taps: none until its first batched step
+    lane->kv = sx_buffer_retain(src->kv);
+    lane->ixk = sx_buffer_retain(src->ixk);
+    lane->bk = sx_buffer_retain(src->bk);
+}
+
+static void lane_drop_conv(Session *lane) {
+    if (lane->kv) {
+        sx_buffer_release(lane->kv);
+        sx_buffer_release(lane->ixk);
+        sx_buffer_release(lane->bk);
+    }
+    lane->kv = lane->ixk = lane->bk = NULL;
+    lane->cap = 0;
+    lane->pos = 0;
+    lane->roll = SESSION_NO_ROLL;
+    lane->chunk_t = 0;
+    lane->mtp_ok = false;
+}
+
+void session_lane_leave(Session *lane, Session *dst) {
+    if (!lane->lane || dst->lane || lane->kv == NULL) die("session_lane_leave: not a lane in use into a session\n");
+    if (dst->kv != lane->kv || dst->ixk != lane->ixk || dst->bk != lane->bk || dst->cap != lane->cap)
+        die("session_lane_leave: the session's active conversation is not the lane's\n");
+    dst->pos = lane->pos;
+    dst->roll = SESSION_NO_ROLL;
+    dst->chunk_t = 0; // no verification chunk of this path to roll back into
+    keep_points(dst); // the live state moved: a restore point without its own copy stops holding
+    // a failed pass half-wrote the live state: no restore point may claim it
+    if (lane->lane_bad) dst->ck[1].tokens.len = 0;
+    // the drafter drafts from the lane's last row (its taps into the model's DA_FTAP)
+    if (lane->mtp_ok && !lane->lane_bad && lane_model && lane_model->ds.on) {
+        sx_copy op = {lane->hid, 0, lane_model->ds.a, lane_model->ds.off[DA_FTAP] * 4, (size_t)4 * H * 4};
+        char err[256];
+        if (!(dst->dev && sx_copy_sync(dst->dev, &op, 1, err, sizeof err) == 0))
+            memcpy((uint8_t *)sx_buffer_contents(op.dst) + op.dst_off, sx_buffer_contents(op.src), op.len);
+    }
+    if (lane->lane_bad) {
+        session_invalidate_from(dst, lane->lane_bad_from);
+        lane->lane_bad = false;
+    }
+    lane_drop_conv(lane);
+}
+
+void session_free_lane(Session *lane) {
+    if (!lane->lane) die("session_free_lane: not a lane\n");
+    lane_drop_conv(lane);
+    if (lane->hid) sx_buffer_release(lane->hid);
+    free(lane);
+}
+
+// B lanes one token each in one pass: the forward of a B-row chunk with each lane's cores on its own
+// row (enc_visit), every row's logits; the drafter's context per lane. The adapter is off for the
+// pass (the server batches only conversations without one) and the reference's routes unused.
+Err model_step_batch(Model *m, Session *const *lanes, size_t B, const uint32_t *toks, float **logits) {
+    if (B < 1 || B > MODEL_BATCH_MAX) die("model_step_batch: %zu lanes\n", B);
+    for (size_t r = 0; r < B; r++) {
+        if (!lanes[r]->kv) die("model_step_batch: row %zu holds no conversation\n", r);
+        for (size_t q = 0; q < r; q++)
+            if (lanes[q]->kv == lanes[r]->kv) die("model_step_batch: one conversation in two lanes\n");
+        if (lanes[r]->pos + 1 > lanes[r]->cap) return "ContextFull";
+    }
+    // a session (not a lane) may take part, as in model_step (at most one: its taps go to the
+    // drafter's DA_FTAP)
+    size_t plain = 0;
+    for (size_t r = 0; r < B; r++) plain += !lanes[r]->lane;
+    if (plain > 1) die("model_step_batch: %zu sessions that are not lanes\n", plain);
+    lane_model = m;
+    m->ds.tap_t = 0; // R_TAP holds no one chunk's rows now (SAETTA_DS_DUMP)
+    TRY(stage_tokens(m, toks, B));
+    for (size_t r = 0; r < B; r++)
+        if (!lanes[r]->lane) lanes[r]->ck[1].tokens.len = 0; // as run_chunk: the live state moves
+    Lane ln[MODEL_BATCH_MAX];
+    for (size_t r = 0; r < B; r++) ln[r] = (Lane){lanes[r], (uint32_t)r, 1, (uint32_t)lanes[r]->pos};
+    const bool ctx = m->ds.on;
+    if (ctx)
+        for (size_t r = 0; r < B; r++) ds_rope_rows(m, r, lanes[r]->pos, 1);
+    const int lora = m->lora_on;
+    const bool ref = m->route_ref, spec = m->spec_chunk;
+    m->lora_on = -1;
+    m->route_ref = false;
+    m->spec_chunk = false;
+    Enc enc = {sx_cmd_begin(m->g->dev), m->g}, *c = &enc;
+    Err err = OK;
+    if (!c->cmd) err = "GpuFailed";
+    else {
+        enc_forward(m, c, (uint32_t)B, ln, B, NULL, 0, 1, true);
+        if (ctx) enc_ds_ctx_lanes(m, c, (uint32_t)B, ln, B, true);
+        char msg[512];
+        if (sx_cmd_finish(c->cmd, msg, sizeof msg) != 0) {
+            dbg("command buffer: %s\n", msg);
+            err = "GpuFailed";
+        }
+    }
+    m->lora_on = lora;
+    m->route_ref = ref;
+    m->spec_chunk = spec;
+    for (size_t r = 0; r < B; r++) {
+        Session *s = lanes[r];
+        if (err) {
+            if (!s->lane) { // the session itself: its state past pos is gone now (ck[1] was cleared)
+                session_invalidate_from(s, s->pos);
+                continue;
+            }
+            s->lane_bad_from = s->lane_bad ? MIN(s->lane_bad_from, s->pos) : s->pos;
+            s->lane_bad = true;
+            s->mtp_ok = false;
+            continue;
+        }
+        s->pos += 1;
+        s->chunk_t = 0;
+        if (s->lane) s->mtp_ok = ctx;
+        else keep_points(s);
+        logits[r] = gpu_floats(m->logits) + r * VOCAB;
+    }
+    return err;
+}
+
+const ModelArch inkling_arch = MODEL_ARCH_TABLE_STEP_BATCH({
     .model_type = CONFIG_MODEL_TYPE,
     .id = "inkling-2-mini",
     .name = "Inkling 2 Mini",

@@ -38,7 +38,7 @@ Qwen4-35B-A3B (a 35B mixture of experts with 3B active, context up to 1M tokens,
 
 ## Can two agents use the model at once?
 
-Through the server, yes: several sessions of Claude Code, pi, opencode or Saetta Code share one server and take turns, and up to 4 conversations keep their state. A model loaded inside Saetta Code's own process serves only that agent; to share it, start a server first (`saetta serve coder`) and `saetta start code` joins it.
+Through the server, yes: several sessions of Claude Code, pi, opencode or Saetta Code share one server, and up to 4 conversations keep their state. Each prompt is read in turn; with Qwen4-35B-A3B and Inkling 2 Mini the replies of up to 4 sessions then decode together in one pass on the GPU, with other models one after another. A model loaded inside Saetta Code's own process serves only that agent; to share it, start a server first (`saetta serve coder`) and `saetta start code` joins it.
 
 ## Where are the logs?
 

@@ -5,6 +5,10 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+### Added
+
+- Batched decoding for Inkling 2 Mini: the replies of up to 4 requests that arrive together decode in one pass on the GPU, as Qwen4-35B-A3B's do (on by default; `SAETTA_BATCH=0` turns it off). A batched reply computes the same bits as the request answered alone.
+
 ## [0.43.0] - 2026-12-13
 
 ### Added

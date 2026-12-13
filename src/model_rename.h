@@ -106,7 +106,8 @@ void session_restore(Session *s);
 void session_push_history(Session *s, uint32_t token);
 void session_reset(Session *s);
 bool session_state_layout(const Session *s, size_t slot, size_t n, StLayout *out);
-// batched decode: only the models whose table is MODEL_ARCH_TABLE_BATCH define these
+// batched decode: only the models whose table is MODEL_ARCH_TABLE_BATCH (all of these) or
+// MODEL_ARCH_TABLE_STEP_BATCH (all but model_spec_batch and model_spec_batch_pick) define these
 Err model_step_batch(Model *m, Session *const *lanes, size_t B, const uint32_t *toks, float **logits);
 Err session_new_lane(const Session *base, Gpu *g, Session **out);
 void session_lane_enter(Session *lane, const Session *src);
@@ -127,6 +128,15 @@ Err model_spec_batch_pick(Model *m, Session *lane, const float *rows, SpecPick p
       .s_free_lane = session_free_lane, \
       .spec_batch = model_spec_batch, \
       .spec_batch_pick = model_spec_batch_pick, \
+    }
+// Batched decode without batched speculation (Inkling 2: model_step_batch and the lanes only).
+#define MODEL_ARCH_TABLE_STEP_BATCH(...) \
+    { .info = __VA_ARGS__, MODEL_ARCH_FIELDS_ \
+      .step_batch = model_step_batch, \
+      .s_new_lane = session_new_lane, \
+      .s_lane_enter = session_lane_enter, \
+      .s_lane_leave = session_lane_leave, \
+      .s_free_lane = session_free_lane, \
     }
 #define MODEL_ARCH_FIELDS_ \
       .load = model_load, \

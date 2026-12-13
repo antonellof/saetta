@@ -247,8 +247,10 @@ Err model_step(Model *m, Session *s, uint32_t token, float **logits);
 // its own lane or session. Sessions and lanes listed must be distinct; none in a speculation chunk.
 #define MODEL_BATCH_MAX 4
 // The most lanes model_step_batch takes for the loaded model; 0 when it has no batched decode
-// (only the Flash family: Qwen3.8-Flash-Next, the Coder, Qwen4-35B-A3B).
+// (the Flash family: Qwen3.8-Flash-Next, the Coder, Qwen4-35B-A3B; and Inkling 2).
 size_t model_batch_max(const Model *m);
+// Whether its batched decode drafts too (model_spec_batch; Inkling 2 batches plain steps only).
+bool model_batch_spec(const Model *m);
 // Runs toks[b] at position lanes[b]->pos for b < B (1..model_batch_max): the projections, norms,
 // residuals, experts and the LM head over the B rows at once (the kernels of a verification
 // chunk), the recurrent and attention cores per lane on its own state and conversation buffers.

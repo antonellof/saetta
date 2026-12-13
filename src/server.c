@@ -684,8 +684,8 @@ static bool point_room(Engine *e) {
 // A request decodes alone holding the engine's turn, as without batching. At a plain step boundary
 // (no accepted drafts queued) it joins the group when another request waits for the turn
 // (group_join: its conversation moves into a lane, the turn is given up); from then on each of its
-// steps is a pass with the other members' (group_step): with speculation on and an MTP head, the
-// head drafts one token for each member and every member's token and draft are verified in one pass
+// steps is a pass with the other members' (group_step): with speculation on, an MTP head and batched
+// speculation (model_batch_spec; not Inkling 2), the head drafts one token for each member and every member's token and draft are verified in one pass
 // (model_spec_batch; no depth or gate controller there), else one plain row each. A member accepts its
 // draft by the solo round's rules on its own thread, with its own sampler, grammar, budget and stop
 // strings, and the accepted tokens queue as in the solo loop. A pass runs once every member submitted
@@ -697,13 +697,13 @@ static bool point_room(Engine *e) {
 #define GROUP_WAIT_MS 20
 
 // SAETTA_BATCH: 0 off, 1 on for every model with batched decode; unset: on where it was checked
-// against decoding alone (Qwen4-35B-A3B; Qwen3.8-Flash-Next shares the code but its packs were not
-// checked yet).
+// against decoding alone (Qwen4-35B-A3B; Inkling 2 Mini, plain steps: its rows are bitwise model_step's;
+// Qwen3.8-Flash-Next shares Qwen4's code but its packs were not checked yet).
 static bool batching_switch(const Model *m) {
     const char *v = getenv("SAETTA_BATCH");
     if (v && v[0]) return strcmp(v, "0") != 0;
     const char *mt = model_info(m)->model_type;
-    return mt && !strcmp(mt, "qwen4_moe_text");
+    return mt && (!strcmp(mt, "qwen4_moe_text") || !strcmp(mt, "inkling2_loop_text"));
 }
 
 // In the engine's turn, with conversation ci active at a plain step boundary: joins the group (a
@@ -1909,7 +1909,7 @@ static Err generate_reply(Engine *e, Arena *a, Conn *c, Req *h, Work *w, JValue 
             const float *row;
             size_t gnd;
             uint32_t gdraft;
-            DTRY(group_step(e, slot, t, spec_on && model_has_mtp(e->m), &row, &gnd, &gdraft));
+            DTRY(group_step(e, slot, t, spec_on && model_has_mtp(e->m) && model_batch_spec(e->m), &row, &gnd, &gdraft));
             g_steps++;
             if (gnd == 0) {
                 pl_none++;

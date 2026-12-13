@@ -148,6 +148,7 @@ void model_set_fast_prefill(Model *m, bool on) { arch_of(m)->set_fast_prefill(m,
 
 Err model_step(Model *m, Session *s, uint32_t token, float **logits) { return arch_of(m)->step(m, s, token, logits); }
 size_t model_batch_max(const Model *m) { return arch_of(m)->step_batch ? MODEL_BATCH_MAX : 0; }
+bool model_batch_spec(const Model *m) { return arch_of(m)->spec_batch != NULL; }
 Err model_step_batch(Model *m, Session *const *lanes, size_t B, const uint32_t *toks, float **logits) {
     const ModelArch *A = arch_of(m);
     return A->step_batch ? A->step_batch(m, lanes, B, toks, logits) : "NotImplemented";

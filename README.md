@@ -51,7 +51,7 @@ Saetta.app puts the engine and your coding agents in one native window. It start
 curl -fsSL https://saetta.dev/install.sh | sh -s -- --app     # the saetta command and Saetta.app
 ```
 
-Or [download Saetta.dmg](https://saetta.dev/download/mac). The app carries its own saetta binary and needs macOS 26 or later. The DMG is not notarized yet: the first time, allow it in System Settings, Privacy & Security, Open Anyway (the installer's copy opens directly). More in [Mac app](docs/mac-app.md).
+Or [download Saetta.dmg](https://saetta.dev/download/mac). The app carries its own saetta binary and needs macOS 26 or later. The DMG is signed and notarized. More in [Mac app](docs/mac-app.md).
 
 <table>
   <tr>

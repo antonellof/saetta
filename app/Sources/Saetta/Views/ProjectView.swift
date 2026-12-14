@@ -11,7 +11,10 @@ struct ProjectView: View {
     @State private var github: GitHubRepo
     @State private var showDetails = false
     /// The panel's width as last laid out: it comes back at that width, not at its minimum.
-    @State private var panelWidth: CGFloat = 340
+    /// Kept out of SwiftUI's state (a plain box): it changes while the divider is dragged,
+    /// inside a layout pass, and panelFits reading it as state would hide the panel in that
+    /// same pass, a layout loop AppKit stops with an exception.
+    @State private var panelWidth = WidthBox()
     @AppStorage("showChanges") private var showChanges = true
     @AppStorage("inspectorTab") private var inspectorTab = "changes"
     @AppStorage("editorFontSize") private var editorFontSize = 12.0
@@ -77,7 +80,7 @@ struct ProjectView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in if w > 0 { panelWidth = w } }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in if w > 0 { panelWidth.value = w } }
             .inspectorColumnWidth(min: ProjectLayout.inspector, ideal: 340, max: 640)
         }
         .toolbar { toolbar }
@@ -108,7 +111,7 @@ struct ProjectView: View {
     /// Room for the panel, at the width it had, beside the sidebar and the panes at their narrowest.
     private var panelFits: Bool {
         let content = ProjectLayout.content(panes: project.panes.count, editor: !workspace.openFiles.isEmpty)
-        return ProjectLayout.panelFits(window: app.windowWidth, sidebar: app.sidebarShown ? app.sidebarWidth : 0, content: content, panel: panelWidth)
+        return ProjectLayout.panelFits(window: app.windowWidth, sidebar: app.sidebarShown ? app.sidebarWidth : 0, content: content, panel: panelWidth.value)
     }
 
     private var font: NSFont { AppFonts.nsCode(codeFamily, size: editorFontSize) }
@@ -460,4 +463,9 @@ enum ProjectLayout {
     static func panelFits(window: CGFloat, sidebar: CGFloat, content: CGFloat, panel: CGFloat) -> Bool {
         window - sidebar - content >= max(inspector, panel)
     }
+}
+
+/// A width remembered without invalidating any view when it changes.
+final class WidthBox {
+    var value: CGFloat = 340
 }

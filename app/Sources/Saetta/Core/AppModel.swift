@@ -109,7 +109,10 @@ final class AppModel {
     var windowWidth: CGFloat = 1100 {
         didSet { if !sidebarSqueezed { sidebarForced = false } }
     }
-    var sidebarWidth: CGFloat = 230
+    /// Not observed: it changes during a divider drag, inside a layout pass, and a view that
+    /// read it would re-render and show or hide a column in that same pass, a layout loop
+    /// AppKit stops with an exception. Read again on the next window resize or toggle.
+    @ObservationIgnored var sidebarWidth: CGFloat = 230
     /// The sidebar hidden by the user (its toolbar button, ⌃⌘S).
     var sidebarHidden = false
     /// The sidebar shown by the user while squeezed: the panes go narrower, down to

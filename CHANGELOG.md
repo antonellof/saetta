@@ -13,6 +13,7 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ### Fixed
 
+- Saetta.app: a crash when dragging the divider of the panel on the right (or the sidebar's) in a project: the width it reported changed during the layout pass and hid or showed a column in that same pass.
 - Saetta.app: the Server screen no longer shows a "Server" header under its title, or the same message twice when the server cannot start.
 
 ## [0.44.0] - 2026-12-14

@@ -314,10 +314,18 @@ struct Composer: View {
                             .onKeyPress(.upArrow) { recall(-1) }
                             .onKeyPress(.downArrow) { recall(1) }
                     }
-                    HStack(spacing: 10) {
-                        controls
-                        Spacer(minLength: 8)
-                        sendButton
+                    // a narrow pane drops the labels of effort and context, then shortens the model
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) {
+                            controls(compact: false)
+                            Spacer(minLength: 8)
+                            sendButton
+                        }
+                        HStack(spacing: 8) {
+                            controls(compact: true)
+                            Spacer(minLength: 4)
+                            sendButton
+                        }
                     }
                     .background {
                         // Escape stops the turn even while a steer is being typed
@@ -372,14 +380,14 @@ struct Composer: View {
         }
     }
 
-    @ViewBuilder private var controls: some View {
+    @ViewBuilder private func controls(compact: Bool) -> some View {
         Button { chooseImages() } label: {
             Image(systemName: "paperclip")
         }
         .buttonStyle(.borderless)
         .help(session.modelTakesImages ? "Attach images (or paste or drop them here)"
               : "Attach images (or paste or drop them here). This model reads text only: the agent gets the files' paths, to use with its tools")
-        modelMenu
+        modelMenu(compact: compact)
         if !session.thinkingLevels.isEmpty {
             Menu {
                 ForEach(session.thinkingLevels, id: \.self) { l in
@@ -390,19 +398,23 @@ struct Composer: View {
                     }
                 }
             } label: {
-                Label((session.thinkingLevel ?? "auto").capitalized, systemImage: "brain")
+                if compact {
+                    Image(systemName: "brain")
+                } else {
+                    Label((session.thinkingLevel ?? "auto").capitalized, systemImage: "brain")
+                }
             }
             .menuStyle(.button)
             .buttonStyle(.borderless)
             .font(.caption)
             .fixedSize()
-            .help("Thinking effort")
+            .help("Thinking effort: \((session.thinkingLevel ?? "auto").capitalized)")
         }
         Button {
             session.refreshStats()
             showContext.toggle()
         } label: {
-            ContextMeter(used: session.contextTokens ?? 0, window: session.contextWindow)
+            ContextMeter(used: session.contextTokens ?? 0, window: session.contextWindow, compact: compact)
         }
         .buttonStyle(.borderless)
         .help("Context details")
@@ -413,7 +425,7 @@ struct Composer: View {
 
     /// The model: this session's choices (Saetta Code and pi switch among the loaded model and
     /// their models.json providers), and the local packs the server can switch to.
-    private var modelMenu: some View {
+    private func modelMenu(compact: Bool) -> some View {
         Menu {
             if session.canSteer && session.availableModels.count > 1 {
                 SwiftUI.Section("This session") {
@@ -443,13 +455,15 @@ struct Composer: View {
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: session.kind.symbol)
-                Text(app.switchingModel.map { "Switching to \($0)…" } ?? session.model ?? session.kind.title).lineLimit(1)
+                Text(app.switchingModel.map { "Switching to \($0)…" } ?? session.model ?? session.kind.title)
+                    .lineLimit(1).truncationMode(.middle)
             }
         }
         .menuStyle(.button)
         .buttonStyle(.borderless)
         .font(.caption)
-        .fixedSize()
+        .fixedSize(horizontal: !compact, vertical: true)
+        .frame(maxWidth: compact ? 130 : nil, alignment: .leading)
         .help(app.server.isUp ? "Switch the model" : "This session shares a model Saetta Code holds; switch it there")
     }
 
@@ -617,6 +631,8 @@ struct Thumbnail: View {
 struct ContextMeter: View {
     let used: Int
     let window: Int?
+    /// Only the ring, when there is a window to fill (a narrow composer).
+    var compact = false
     var body: some View {
         let frac = window.map { min(1, Double(used) / Double(max($0, 1))) }
         HStack(spacing: 5) {
@@ -629,14 +645,16 @@ struct ContextMeter: View {
                 }
                 .frame(width: 12, height: 12)
             }
-            Text(window.map { "\(Fmt.tokens(used)) of \(Fmt.tokens($0))" } ?? "\(Fmt.tokens(used)) tokens")
-                .monospacedDigit()
-                .lineLimit(1)
-                .fixedSize()
+            if !(compact && frac != nil) {
+                Text(window.map { "\(Fmt.tokens(used)) of \(Fmt.tokens($0))" } ?? "\(Fmt.tokens(used)) tokens")
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize()
+            }
         }
         .font(.caption)
         .foregroundStyle(.secondary)
-        .help("Context used by the conversation")
+        .help(window.map { "Context used by the conversation: \(Fmt.tokens(used)) of \(Fmt.tokens($0))" } ?? "Context used by the conversation")
     }
 }
 

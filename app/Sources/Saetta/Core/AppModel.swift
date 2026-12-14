@@ -90,6 +90,38 @@ final class AppModel {
     func closeAllTerminals() {
         projects.forEach { $0.closeAllTerminals() }
     }
+    /// The main window's width and the sidebar's, as laid out: a project gives up its panel,
+    /// then the sidebar, when its panes would not fit beside them (ProjectLayout).
+    var windowWidth: CGFloat = 1100 {
+        didSet { if !sidebarSqueezed { sidebarForced = false } }
+    }
+    var sidebarWidth: CGFloat = 230
+    /// The sidebar hidden by the user (its toolbar button, ⌃⌘S).
+    var sidebarHidden = false
+    /// The sidebar shown by the user while squeezed: the panes go narrower, down to
+    /// ProjectLayout.floor, until the window has room again.
+    var sidebarForced = false
+    /// The width the selected project's panes and editor need, 0 for the other views.
+    var detailMinWidth: CGFloat {
+        switch selection {
+        case .session(let id): project(of: .agent(id)).map(projectMinWidth) ?? 0
+        case .terminal(let id): project(of: .terminal(id)).map(projectMinWidth) ?? 0
+        default: 0
+        }
+    }
+    private func projectMinWidth(_ p: Project) -> CGFloat {
+        let files = workspaceStore[p.folder.standardizedFileURL.path]?.openFiles.isEmpty == false
+        return ProjectLayout.content(panes: p.panes.count, editor: files)
+    }
+    /// No room for the sidebar beside the project's panes: it hides until the window widens.
+    var sidebarSqueezed: Bool { ProjectLayout.squeezed(window: windowWidth, sidebar: sidebarWidth, content: detailMinWidth) }
+    var sidebarShown: Bool { !sidebarHidden && (!sidebarSqueezed || sidebarForced) }
+    /// The sidebar's toolbar button and menu item.
+    func setSidebar(shown: Bool) {
+        sidebarHidden = !shown
+        sidebarForced = shown && sidebarSqueezed
+    }
+
     var selection: Selection? = .section(.overview) {
         didSet { if case .session(let id) = selection { unseen.remove(id) } }
     }
@@ -167,6 +199,8 @@ final class AppModel {
                 try? await Task.sleep(for: .seconds(3))
                 for spec in specs.split(separator: "|") {
                     let p = spec.split(separator: ":", maxSplits: 2).map(String.init)
+                    // "terminal:<folder>" opens a terminal there instead of an agent
+                    if p.count >= 2, p[0] == "terminal" { _ = self.newTerminal(in: URL(filePath: p[1])); continue }
                     guard p.count >= 2, let kind = AgentKind(rawValue: p[0]) else { continue }
                     if let e = self.startSession(.init(kind: kind, folder: URL(filePath: p[1]), approve: false, extraArgs: (env["SAETTA_APP_START_ARGS"] ?? "").split(separator: " ").map(String.init), prompt: p.count > 2 ? p[2] : "")) {
                         NSLog("SAETTA_APP_START: %@", e)

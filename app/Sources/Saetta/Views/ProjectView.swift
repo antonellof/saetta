@@ -10,6 +10,8 @@ struct ProjectView: View {
     @State private var workspace: Workspace
     @State private var github: GitHubRepo
     @State private var showDetails = false
+    /// The panel's width as last laid out: it comes back at that width, not at its minimum.
+    @State private var panelWidth: CGFloat = 340
     @AppStorage("showChanges") private var showChanges = true
     @AppStorage("inspectorTab") private var inspectorTab = "changes"
     @AppStorage("editorFontSize") private var editorFontSize = 12.0
@@ -40,21 +42,21 @@ struct ProjectView: View {
             HSplitView {
                 ForEach(project.panes) { pane in
                     PaneView(project: project, pane: pane, showDetails: $showDetails)
-                        .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
+                        .frame(minWidth: ProjectLayout.floor, maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            // the composer's row (model, effort, context) needs about 520 points; below that the
-            // conversation is cut on both sides
-            .frame(minWidth: CGFloat(project.panes.count) * 520, idealWidth: workspace.openFiles.isEmpty ? 900 : 560, maxWidth: .infinity)
+            .frame(minWidth: CGFloat(project.panes.count) * ProjectLayout.floor, idealWidth: workspace.openFiles.isEmpty ? 900 : 560, maxWidth: .infinity)
             if !workspace.openFiles.isEmpty {
                 EditorArea(workspace: workspace)
-                    .frame(minWidth: 420, idealWidth: 760, maxWidth: .infinity)
+                    .frame(minWidth: ProjectLayout.floor, idealWidth: 760, maxWidth: .infinity)
                     .layoutPriority(1)
             }
         }
         .navigationTitle(project.name)
         .navigationSubtitle(subtitle)
-        .inspector(isPresented: $showChanges) {
+        // the panel hides while the window has no room for it beside the panes, and comes back
+        // when it widens; showChanges keeps the user's choice
+        .inspector(isPresented: Binding(get: { showChanges && panelFits }, set: { v in if panelFits { showChanges = v } })) {
             VStack(spacing: 0) {
                 Picker("Panel", selection: $inspectorTab) {
                     Text("Files").tag("files")
@@ -75,7 +77,8 @@ struct ProjectView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .inspectorColumnWidth(min: 260, ideal: 340, max: 640)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in if w > 0 { panelWidth = w } }
+            .inspectorColumnWidth(min: ProjectLayout.inspector, ideal: 340, max: 640)
         }
         .toolbar { toolbar }
         .task { await changes.refresh() }
@@ -100,6 +103,12 @@ struct ProjectView: View {
                 try? await Task.sleep(for: .seconds(2))
             }
         }
+    }
+
+    /// Room for the panel, at the width it had, beside the sidebar and the panes at their narrowest.
+    private var panelFits: Bool {
+        let content = ProjectLayout.content(panes: project.panes.count, editor: !workspace.openFiles.isEmpty)
+        return ProjectLayout.panelFits(window: app.windowWidth, sidebar: app.sidebarShown ? app.sidebarWidth : 0, content: content, panel: panelWidth)
     }
 
     private var font: NSFont { AppFonts.nsCode(codeFamily, size: editorFontSize) }
@@ -174,7 +183,13 @@ struct ProjectView: View {
                 Label("More", systemImage: "ellipsis")
             }
             Button {
-                showChanges.toggle()
+                if showChanges && panelFits {
+                    showChanges = false
+                } else {
+                    // hidden for want of room: the sidebar makes way for it
+                    showChanges = true
+                    if !panelFits && app.sidebarShown { app.sidebarHidden = true }
+                }
             } label: {
                 Label("Files, Changes and GitHub", systemImage: "sidebar.trailing")
             }
@@ -419,5 +434,30 @@ private struct TabItem: View {
         case .agent(let id): if let s = app.session(id) { app.close(s) }
         case .terminal(let id): app.closeTerminal(id)
         }
+    }
+}
+
+/// The narrowest a project's columns get. The window's own minimum leaves room for one pane and
+/// the sidebar; past that the panel on the right hides first, then the sidebar, so the panes
+/// keep these widths instead of pushing the columns out of the window. Shown again by the user,
+/// the sidebar takes its room from the panes, down to floor.
+enum ProjectLayout {
+    static let pane: CGFloat = 300
+    static let editor: CGFloat = 300
+    static let inspector: CGFloat = 240
+    /// What a pane or the editor can be squeezed to when the user shows the sidebar anyway.
+    static let floor: CGFloat = 210
+
+    /// The panes and the editor side by side.
+    static func content(panes: Int, editor files: Bool) -> CGFloat {
+        CGFloat(panes) * pane + (files ? editor : 0)
+    }
+    /// No room for the sidebar beside content.
+    static func squeezed(window: CGFloat, sidebar: CGFloat, content: CGFloat) -> Bool {
+        window - sidebar < content
+    }
+    /// Room for the panel, at the width it had, beside the sidebar (0 when hidden) and content.
+    static func panelFits(window: CGFloat, sidebar: CGFloat, content: CGFloat, panel: CGFloat) -> Bool {
+        window - sidebar - content >= max(inspector, panel)
     }
 }

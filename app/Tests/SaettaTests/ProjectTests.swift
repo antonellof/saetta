@@ -60,4 +60,20 @@ struct ProjectTests {
         #expect(p.replace(b, with: n))
         #expect(p.panes[0].tabs == [a, n, c])
     }
+
+    @Test func narrowWindowsHideThePanelThenTheSidebar() {
+        // one pane and the editor, sidebar 230, panel 340: room for all at 1200, not at 1150
+        let c = ProjectLayout.content(panes: 1, editor: true)
+        #expect(c == 600)
+        #expect(ProjectLayout.panelFits(window: 1200, sidebar: 230, content: c, panel: 340))
+        #expect(!ProjectLayout.panelFits(window: 1150, sidebar: 230, content: c, panel: 340))
+        // the panel comes back at its own width, at least its minimum
+        #expect(ProjectLayout.panelFits(window: 1070, sidebar: 230, content: c, panel: 100))
+        #expect(!ProjectLayout.squeezed(window: 860, sidebar: 230, content: c))
+        // a split: the sidebar too, at the window's minimum
+        let two = ProjectLayout.content(panes: 2, editor: true)
+        #expect(ProjectLayout.squeezed(window: 860, sidebar: 230, content: two))
+        // shown anyway, two panes and the editor still fit at their floor
+        #expect(860 - 230 >= 3 * ProjectLayout.floor)
+    }
 }

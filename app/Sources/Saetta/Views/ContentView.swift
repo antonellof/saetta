@@ -9,7 +9,10 @@ struct ContentView: View {
 
     var body: some View {
         @Bindable var app = app
-        NavigationSplitView {
+        // the sidebar hides while the selected project's panes need its room (AppModel.sidebarSqueezed)
+        NavigationSplitView(columnVisibility: Binding(
+            get: { app.sidebarShown ? .all : .detailOnly },
+            set: { v in app.setSidebar(shown: v != .detailOnly) })) {
             List(selection: $app.selection) {
                 ForEach(Section.allCases) { s in
                     Label(s.title, systemImage: s.symbol)
@@ -62,6 +65,7 @@ struct ContentView: View {
                 }
             }
             .navigationSplitViewColumnWidth(min: 200, ideal: 230)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in if w > 0 { app.sidebarWidth = w } }
             .safeAreaInset(edge: .bottom) {
                 HStack(spacing: 6) {
                     ServerFooter()
@@ -94,6 +98,9 @@ struct ContentView: View {
                 .help("Start a coding agent in a folder (⌘N)")
             }
         }
+        // the window's width, not the content's: content wider than the window would hide the
+        // overflow it is meant to detect
+        .background(WindowWidthReader { app.windowWidth = $0 })
         .fontDesign(AppFonts.design(interface))
         .environment(\.textFontFamily, textFamily)
         .environment(\.codeFontFamily, codeFamily)
@@ -344,4 +351,33 @@ struct TerminalRow: View {
         }
         .padding(.vertical, 2)
     }
+}
+
+/// Reports its window's content width now and after every resize.
+private struct WindowWidthReader: NSViewRepresentable {
+    let changed: (CGFloat) -> Void
+
+    final class Probe: NSView {
+        var changed: (CGFloat) -> Void = { _ in }
+        private var token: NSObjectProtocol?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let token { NotificationCenter.default.removeObserver(token) }
+            token = nil
+            guard let w = window else { return }
+            report(w)
+            token = NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: w, queue: .main) { [weak self] n in
+                guard let w = n.object as? NSWindow else { return }
+                MainActor.assumeIsolated { self?.report(w) }
+            }
+        }
+        private func report(_ w: NSWindow) {
+            let width = w.contentLayoutRect.width
+            DispatchQueue.main.async { [changed] in changed(width) }
+        }
+        deinit { if let token { NotificationCenter.default.removeObserver(token) } }
+    }
+
+    func makeNSView(context: Context) -> Probe { let p = Probe(); p.changed = changed; return p }
+    func updateNSView(_ v: Probe, context: Context) { v.changed = changed }
 }

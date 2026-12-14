@@ -5,6 +5,8 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+## [0.44.1] - 2026-12-14
+
 ### Added
 
 - Saetta.app: the Server screen has a Stop button for a Saetta Code running the model in its own process and for each agent started in a terminal. Start Server offers to stop that Saetta Code first instead of failing.

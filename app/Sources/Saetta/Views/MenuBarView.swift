@@ -4,7 +4,6 @@ import SwiftUI
 /// the server and the window.
 struct MenuBarView: View {
     @Environment(AppModel.self) private var app
-    @Environment(\.openWindow) private var openWindow
     @AppStorage(Prefs.interfaceFont) private var interface = "default"
 
     var body: some View {
@@ -26,8 +25,7 @@ struct MenuBarView: View {
                 Divider()
                 ForEach(app.sessions.filter(\.isRunning)) { s in
                     Button {
-                        openWindow(id: "main")
-                        NSApp.activate()
+                        app.showMainWindow()
                         app.selection = .session(s.id)
                     } label: {
                         SessionRow(session: s).frame(maxWidth: .infinity, alignment: .leading)
@@ -50,15 +48,13 @@ struct MenuBarView: View {
                 Spacer()
                 if app.server.isUp && app.server.healthy {
                     Button("New Session…") {
-                        openWindow(id: "main")
-                        NSApp.activate()
+                        app.showMainWindow()
                         app.showNewSession = true
                     }
                     .help("Run an agent on the model")
                 }
                 Button("Open Saetta") {
-                    openWindow(id: "main")
-                    NSApp.activate()
+                    app.showMainWindow()
                 }
                 .buttonStyle(.borderedProminent)
             }

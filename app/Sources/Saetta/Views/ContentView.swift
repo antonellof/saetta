@@ -3,6 +3,7 @@ import SwiftUI
 struct ContentView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
     @AppStorage(Prefs.textFont) private var textFamily = ""
     @AppStorage(Prefs.codeFont) private var codeFamily = ""
     @AppStorage(Prefs.interfaceFont) private var interface = "default"
@@ -81,6 +82,7 @@ struct ContentView: View {
         } detail: {
             detail
         }
+        .onAppear { app.openMainAction = { [openWindow] in openWindow(id: "main") } }
         .task {
             // development: SAETTA_APP_SETTINGS=<pane> opens Settings on that pane
             if let pane = ProcessInfo.processInfo.environment["SAETTA_APP_SETTINGS"] {

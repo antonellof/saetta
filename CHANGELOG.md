@@ -15,6 +15,7 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 - Saetta.app on smaller screens: a project's columns no longer push the sidebar and the Files, Changes and GitHub panel out of the window. A narrow window hides the panel first, then the sidebar, and shows them again as it widens; the sidebar's button still shows it, taking its room from the panes. Panes need 300 points instead of 520 (the composer drops the effort and context labels when narrow), and the editor 300 instead of 420.
 - Saetta.app: Monitor's "No server running" sits in the middle of the page.
+- Saetta.app crashed when a split divider was dragged while an agent worked (seen on an M2 Pro, macOS 26.7): the menu bar icon changed inside the window's layout. The menu bar item is now AppKit's and changes its icon outside layout.
 
 ## [0.43.0] - 2026-12-13
 

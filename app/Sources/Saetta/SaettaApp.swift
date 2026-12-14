@@ -28,14 +28,6 @@ struct SaettaApp: App {
         .defaultSize(width: 1100, height: 720)
         .commands { AppCommands(app: app) }
 
-        MenuBarExtra {
-            MenuBarView()
-                .environment(app)
-        } label: {
-            MenuBarLabel(state: app.server.engineState)
-        }
-        .menuBarExtraStyle(.window)
-
         Settings {
             SettingsView()
                 .environment(app)
@@ -44,7 +36,10 @@ struct SaettaApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+    private var statusItem: StatusItemController?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        statusItem = MainActor.assumeIsolated { StatusItemController(app: AppModel.shared) }
         UNUserNotificationCenter.current().delegate = self
         // a write to an agent that just exited fails with EPIPE instead of killing the app
         signal(SIGPIPE, SIG_IGN)
@@ -109,19 +104,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 return .terminateLater
             }
             return .terminateNow
-        }
-    }
-}
-
-/// The bolt as a template image, so the system tints it; the engine's state is a small dot.
-struct MenuBarLabel: View {
-    let state: String
-    var body: some View {
-        switch state {
-        case "generating": Image(systemName: "bolt.fill")
-        case "reading": Image(systemName: "bolt.badge.clock.fill")
-        case "stopped": Image(systemName: "bolt.slash")
-        default: Image(systemName: "bolt")
         }
     }
 }

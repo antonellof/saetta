@@ -90,6 +90,20 @@ final class AppModel {
     func closeAllTerminals() {
         projects.forEach { $0.closeAllTerminals() }
     }
+    /// Opens the main window (SwiftUI's openWindow, kept by ContentView) or brings it forward,
+    /// and closes the menu bar popover: the popover is AppKit's and has no scene to open from.
+    var openMainAction: (() -> Void)?
+    var closeMenuBar: (() -> Void)?
+    func showMainWindow() {
+        closeMenuBar?()
+        if let w = NSApp.windows.first(where: { $0.identifier?.rawValue == "main" || $0.frameAutosaveName == "main" }) {
+            w.makeKeyAndOrderFront(nil)
+        } else {
+            openMainAction?()
+        }
+        NSApp.activate()
+    }
+
     /// The main window's width and the sidebar's, as laid out: a project gives up its panel,
     /// then the sidebar, when its panes would not fit beside them (ProjectLayout).
     var windowWidth: CGFloat = 1100 {

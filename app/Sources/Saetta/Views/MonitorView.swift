@@ -42,6 +42,8 @@ struct MonitorView: View {
                 } else {
                     ContentUnavailableView("No server running", systemImage: "bolt.slash",
                                            description: Text("Start the server to see its requests and speeds."))
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 24)
                 }
             }
             .padding(20)

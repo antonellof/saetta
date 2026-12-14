@@ -5,13 +5,16 @@ All notable changes to saetta and Saetta Code (`saetta code`), newest first. The
 
 ## [Unreleased]
 
+## [0.44.0] - 2026-12-14
+
 ### Added
 
-- Batched decoding for Inkling 2 Mini: the replies of up to 4 requests that arrive together decode in one pass on the GPU, as Qwen4-35B-A3B's do (on by default; `SAETTA_BATCH=0` turns it off). A batched reply computes the same bits as the request answered alone.
+- Batched decoding for Inkling 2 Mini: the replies of up to 4 requests that arrive together decode in one pass on the GPU, as Qwen4-35B-A3B's do (on by default; `SAETTA_BATCH=0` turns it off). A batched reply computes the same bits as the request answered alone. Four recorded pi sessions run at once on one server finished in 228.3 s instead of 243.9 s, with turns 18% faster on average.
 
 ### Fixed
 
 - Saetta.app on smaller screens: a project's columns no longer push the sidebar and the Files, Changes and GitHub panel out of the window. A narrow window hides the panel first, then the sidebar, and shows them again as it widens; the sidebar's button still shows it, taking its room from the panes. Panes need 300 points instead of 520 (the composer drops the effort and context labels when narrow), and the editor 300 instead of 420.
+- Saetta.app: Monitor's "No server running" sits in the middle of the page.
 
 ## [0.43.0] - 2026-12-13
 

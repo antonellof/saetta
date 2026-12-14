@@ -37,7 +37,7 @@
     "description": "Saetta is a local coding agent in C that runs Qwen4, Qwen3.8, Ternary Bonsai 2.5, Inkling 2 Mini, Ornith-1.5 and DeepSeek-V4.1-Flash coding models in its own process on Apple Silicon Macs. Its open-source inference engine, in C and hand-written Metal, also serves Claude Code, pi and opencode.",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "macOS 26 or later, Apple Silicon (M1 or later), 32 GB of memory or more",
-    "softwareVersion": "0.43.0",
+    "softwareVersion": "0.44.0",
     "license": "https://opensource.org/licenses/MIT",
     "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
     "downloadUrl": "https://github.com/antonellof/saetta/releases/latest",
@@ -150,7 +150,7 @@
     <div class="wrap">
       <a class="brand" href="#top">
         <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><path d="M18.5 3 7 18h7.5L12 29l13-16h-7.8z" fill="currentColor"/></svg>
-        Saetta <span class="ver">v0.43.0</span>
+        Saetta <span class="ver">v0.44.0</span>
       </a>
       <nav class="links">
         <button class="icon-btn nav-menu" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav-pages">
@@ -179,7 +179,7 @@
     <section class="hero">
       <canvas id="hero-bg" class="hero-bg" aria-hidden="true"></canvas>
       <div class="wrap">
-        <a class="pill" href="#app">New in Saetta 0.43: projects, split panes and terminals in Saetta.app <span aria-hidden="true">&rarr;</span></a>
+        <a class="pill" href="#parallel">New in Saetta 0.44: Inkling 2 Mini answers several agent sessions in one batch <span aria-hidden="true">&rarr;</span></a>
         <h1>Saetta: a local coding agent with built-in inference.</h1>
         <p class="lede">A fully native local coding agent in C, combining an inference engine and agent harness in a single runtime, with no Python, Node or server. A port of pi, built for Apple Silicon (M1 or later with 32 GB of memory or more), running Qwen4-35B-A3B with a context of up to 1M tokens, and Qwen3.8, Ternary Bonsai 2.5, Inkling 2 Mini, Ornith-1.5 and DeepSeek-V4.1-Flash.</p>
         <div class="code hero-cmd install">
@@ -468,7 +468,7 @@ saetta code --mode json -p "list the TODOs"</pre>
         <div class="wrap">
           <h2>Parallel agents, rpc mode and adapters</h2>
           <div class="nope">
-            <div><h3>Sessions that share one model</h3><p>A <code>saetta start code</code> in another terminal uses the model the first one loaded, each session in its own conversation.</p></div>
+            <div><h3>Sessions that share one model</h3><p>A <code>saetta start code</code> in another terminal uses the model the first one loaded, each session in its own conversation. With Qwen4-35B-A3B and Inkling 2 Mini, up to four replies decode together in one pass on the GPU.</p></div>
             <div><h3>Subagents</h3><p><code>--subagents</code> gives the model a tool that hands self-contained tasks to child agents, up to 3 at once. Off by default, which keeps the prompt pi's.</p></div>
             <div><h3>RPC mode</h3><p><code>saetta code --mode rpc</code> speaks pi's JSON protocol on stdin and stdout, so tools built on pi's rpc client drive it.</p></div>
             <div><h3>LoRA adapters</h3><p><code>saetta start code --pack 27b-8bit --lora-modules qwen3.8-pi=27b-pi</code> loads adapters with the model in process, on the 27B and on Inkling 2 Mini (<code>inkling-pi</code>). <code>/model</code> lists them under their base model and downloads the others.</p></div>

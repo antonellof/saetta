@@ -17,7 +17,7 @@ struct MenuBarView: View {
                 }
             }
             if let m = app.server.metrics {
-                Text("\(m.requests) requests · \(Fmt.tokens(m.output_tokens)) tokens out · port \(m.port)")
+                Text("\(m.requests) requests · \(Fmt.tokens(m.output_tokens)) tokens out · port \(String(m.port))")
                     .font(.caption).foregroundStyle(.secondary)
             }
             let n = app.sessions.filter(\.isRunning).count

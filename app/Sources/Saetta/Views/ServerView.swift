@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 /// The server: its state, the model it runs, and start, stop or switch. With no model
 /// downloaded, it leads to the download of the one that fits this Mac.
@@ -6,6 +7,7 @@ struct ServerView: View {
     @Environment(AppModel.self) private var app
     @State private var pick: String = ""
     @State private var confirmSwitch = false
+    @State private var stopping: Set<Int32> = []
 
     var body: some View {
         Form {
@@ -37,12 +39,16 @@ struct ServerView: View {
                     LabeledContent("Started by", value: s.autostop ? "saetta start (stops after its last session)" : app.server.startedPack != nil ? "this app" : "saetta serve")
                 }
                 if let i = app.server.status?.inproc {
-                    LabeledContent("In-process engine", value: "Saetta Code (pid \(i.pid)) runs \(i.model ?? "a model") itself, \(i.state)")
+                    LabeledContent("In-process engine") {
+                        HStack(spacing: 10) {
+                            Text("Saetta Code (pid \(String(i.pid))) runs \(i.model ?? "a model"), \(i.state)")
+                            stopButton(pid: i.pid, help: "Stop this Saetta Code (SIGTERM) and free the model's memory")
+                        }
+                    }
                 }
-            } header: {
-                Text("Server")
             } footer: {
-                if case .failed(let msg) = app.server.phase { Text(msg).foregroundStyle(.red) }
+                // while the server is down the State row already shows the failure
+                if app.server.isUp, case .failed(let msg) = app.server.phase { Text(msg).foregroundStyle(.red) }
             }
 
             SwiftUI.Section("Model") {
@@ -63,7 +69,7 @@ struct ServerView: View {
                                 .disabled(pick.isEmpty || isCurrent(pick))
                                 .buttonStyle(.borderedProminent)
                         } else {
-                            Button("Start Server") { app.server.start(pack: pick) }
+                            Button("Start Server") { startServer() }
                                 .disabled(pick.isEmpty || app.server.phase == .starting)
                                 .buttonStyle(.borderedProminent)
                         }
@@ -83,7 +89,12 @@ struct ServerView: View {
                     .help("Show this session")
                 }
                 ForEach(app.externalSessions, id: \.self) { s in
-                    LabeledContent(AgentKind(rawValue: s.agent)?.title ?? s.agent, value: "from a terminal, pid \(s.pid)")
+                    LabeledContent(AgentKind(rawValue: s.agent)?.title ?? s.agent) {
+                        HStack(spacing: 10) {
+                            Text("from a terminal, pid \(String(s.pid))")
+                            stopButton(pid: s.pid, help: "Stop this agent (SIGTERM)")
+                        }
+                    }
                 }
                 if app.server.isUp || app.server.phase == .starting || app.server.phase == .loading {
                     AgentLauncher(ready: app.server.isUp && app.server.healthy,
@@ -109,6 +120,9 @@ struct ServerView: View {
     }
 
     private var stateText: String {
+        if !app.server.isUp, app.server.phase == .stopped || app.server.phase == .stopping, app.server.status?.inproc != nil {
+            return "Saetta Code runs the model in its own process"
+        }
         guard app.server.isUp else { return app.server.phase.label }
         switch app.server.engineState {
         case "generating": return "Answering, \(Fmt.rate(app.server.metrics?.tok_s ?? 0)) tok/s"
@@ -122,6 +136,40 @@ struct ServerView: View {
         let n = app.sessions.filter(\.isRunning).count + app.externalSessions.count
         return n == 0 ? "The server restarts with the other model." :
             "The server restarts with the other model. \(n) agent session\(n == 1 ? "" : "s") using it will lose the connection."
+    }
+
+    /// Starts the server; when a Saetta Code holds the model in its own process, asks to stop it first.
+    private func startServer() {
+        guard let i = app.server.status?.inproc else { app.server.start(pack: pick); return }
+        let a = NSAlert()
+        a.messageText = "Stop Saetta Code and start the server?"
+        a.informativeText = "Saetta Code (pid \(String(i.pid))) runs \(i.model ?? "a model") in its own process, so a server cannot load one beside it. Stopping it ends its turn in progress; sessions sharing its model move to the server."
+        a.addButton(withTitle: "Stop and Start")
+        a.addButton(withTitle: "Cancel")
+        a.buttons.first?.hasDestructiveAction = true
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        Task { await app.server.stopInprocAndStart(pack: pick) }
+    }
+
+    /// A small Stop button for a process this app did not start, asking first.
+    private func stopButton(pid: Int32, help: String) -> some View {
+        Button(stopping.contains(pid) ? "Stopping" : "Stop", role: .destructive) {
+            let a = NSAlert()
+            a.messageText = "Stop process \(String(pid))?"
+            a.informativeText = "It gets SIGTERM and exits; a turn in progress stops."
+            a.addButton(withTitle: "Stop")
+            a.addButton(withTitle: "Cancel")
+            a.buttons.first?.hasDestructiveAction = true
+            guard a.runModal() == .alertFirstButtonReturn else { return }
+            stopping.insert(pid)
+            Task {
+                await app.server.terminate(pid: pid)
+                stopping.remove(pid)
+            }
+        }
+        .controlSize(.small)
+        .disabled(stopping.contains(pid))
+        .help(help)
     }
 
     /// The running server's pack when there is one, else the one to start next.

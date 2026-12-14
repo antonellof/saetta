@@ -106,6 +106,8 @@ final class ServerController {
             if phase != .stopping { phase = healthy ? .running : .loading }
         } else if phase == .running || phase == .loading {
             phase = .stopped
+        } else if case .failed = phase, process == nil, status?.inproc == nil, restarts == 0 {
+            phase = .stopped
         }
     }
 
@@ -202,6 +204,36 @@ final class ServerController {
         if let p = process, p.isRunning { p.terminate() }
         await pollStatus()
         phase = isUp ? .failed("The server did not stop") : .stopped
+    }
+
+    /// Stops a process this app did not start (a Saetta Code holding the model in its own
+    /// process, or an agent started in a terminal): SIGTERM, then up to 10 s for it to exit.
+    /// Saetta Code restores its terminal and exits on SIGTERM; sessions sharing its model load
+    /// it again on their next request. Returns whether it exited.
+    @discardableResult
+    func terminate(pid: Int32) async -> Bool {
+        guard pid > 1, pid != getpid() else { return false }
+        if kill(pid, SIGTERM) != 0 && errno == ESRCH { await pollStatus(); return true }
+        for _ in 0..<50 {
+            try? await Task.sleep(for: .milliseconds(200))
+            if kill(pid, 0) != 0 && errno == ESRCH { break }
+        }
+        let gone = kill(pid, 0) != 0 && errno == ESRCH
+        if !gone { lastError = "Process \(pid) did not exit after SIGTERM." }
+        await pollStatus()
+        return gone
+    }
+
+    /// Stops the in-process engine, then starts the server on pack.
+    func stopInprocAndStart(pack: String) async {
+        guard let i = status?.inproc else { start(pack: pack); return }
+        phase = .stopping
+        guard await terminate(pid: i.pid), status?.inproc == nil else {
+            phase = .failed("Saetta Code (pid \(i.pid)) did not stop.")
+            return
+        }
+        phase = .stopped
+        start(pack: pack)
     }
 
     /// Stops the server and starts it on pack (agents connected to it lose their connection).
